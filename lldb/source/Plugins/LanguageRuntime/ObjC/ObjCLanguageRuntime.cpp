@@ -134,6 +134,20 @@ lldb::addr_t ObjCLanguageRuntime::LookupInMethodCache(lldb::addr_t class_addr,
   return LLDB_INVALID_ADDRESS;
 }
 
+static bool IsCompleteObjCClass(Type &type) {
+  CompilerType fwd_type = type.GetForwardCompilerType();
+  if (TypeSystemClang::IsObjCObjectOrInterfaceType(fwd_type))
+    return TypePayloadClang(type.GetPayload()).IsCompleteObjCClass();
+  // TypeSystemClike models ObjC classes as ObjCInterfaceType (not a
+  // clang::ObjCInterfaceType) and does not use the clang type payload.
+  // Accept any ObjC struct/union type whose full definition is available.
+  const uint32_t type_info = fwd_type.GetTypeInfo();
+  if (!(type_info & lldb::eTypeIsObjC) ||
+      !(type_info & lldb::eTypeIsStructUnion))
+    return false;
+  return type.GetFullCompilerType().IsCompleteType();
+}
+
 lldb::TypeSP
 ObjCLanguageRuntime::LookupInCompleteClassCache(ConstString &name) {
   CompleteClassMap::iterator complete_class_iter =
@@ -172,12 +186,9 @@ ObjCLanguageRuntime::LookupInCompleteClassCache(ConstString &name) {
     TypeResults results;
     module_sp->FindTypes(query, results);
     for (const TypeSP &type_sp : results.GetTypeMap().Types()) {
-      if (TypeSystemClang::IsObjCObjectOrInterfaceType(
-              type_sp->GetForwardCompilerType())) {
-        if (TypePayloadClang(type_sp->GetPayload()).IsCompleteObjCClass()) {
-          m_complete_class_cache[name] = type_sp;
-          return type_sp;
-        }
+      if (IsCompleteObjCClass(*type_sp)) {
+        m_complete_class_cache[name] = type_sp;
+        return type_sp;
       }
     }
   }
