@@ -51,15 +51,24 @@ class CppBitfieldsTestCase(TestBase):
         )
         self.expect_expr("lbc.c", result_type="unsigned int", result_value="4")
 
-        # Accessing LargeBitsD.
-        self.expect_expr(
-            "lbd",
-            result_children=[
+        # LargeBitsD: the gap between `arr` (ends at byte 3) and `a` (bit 64)
+        # is 40 bits. TypeSystemClike fills it with an 8-bit and a 32-bit
+        # unnamed bitfield; TypeSystemClang rounds the gap start up to bit 32
+        # and describes only bits 32-64 as a single padding field.
+        if self.dbg.GetSetting("symbols.experimental.enable-typesystem-clike").GetBooleanValue():
+            lbd_children = [
+                ValueCheck(name="arr", type="char[3]", summary='"ab"'),
+                ValueCheck(name="", type="int:8"),
+                ValueCheck(name="", type="int:32"),
+                ValueCheck(name="a", type="unsigned int:20", value="5"),
+            ]
+        else:
+            lbd_children = [
                 ValueCheck(name="arr", type="char[3]", summary='"ab"'),
                 ValueCheck(name="", type="int:32"),
                 ValueCheck(name="a", type="unsigned int:20", value="5"),
-            ],
-        )
+            ]
+        self.expect_expr("lbd", result_children=lbd_children)
         self.expect_expr("lbd.a", result_type="unsigned int", result_value="5")
 
         # Test BitfieldsInStructInUnion.

@@ -38,5 +38,12 @@ class TestCase(TestBase):
             error=True,
             substrs=["Top-level code needs to be inserted into a runnable target"],
         )
+
+        # The rest of the test needs the persistent template `$V` declared above
+        # to survive into the next expression. TypeSystemClike doesn't implement
+        # persistent `$`-declarations (see TestDefaultTemplateArgs), so skip it.
+        if self.dbg.GetSetting("symbols.experimental.enable-typesystem-clike").GetBooleanValue():
+            return
+
         result = self.expect_expr("$V<::Struct> s; s", result_type="$V< ::Struct>")
         self.assertEqual(result.GetTypeName(), "$V<Struct>")
