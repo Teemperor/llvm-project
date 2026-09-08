@@ -501,7 +501,19 @@ ObjCLanguageRuntime::GetRuntimeType(CompilerType base_type) {
   CompilerType class_type;
   bool is_pointer_type = false;
 
-  if (TypeSystemClang::IsObjCObjectPointerType(base_type, &class_type))
+  // Check eTypeIsObjC so this also covers TypeSystemClike's ObjCInterfaceType,
+  // which the TypeSystemClang checks below reject. `id`/`Class` are excluded as
+  // they have no concrete interface to look up.
+  CompilerType pointee;
+  if (base_type.IsPointerType(&pointee) && pointee.IsValid() &&
+      (pointee.GetTypeInfo() & lldb::eTypeIsObjC) &&
+      (pointee.GetTypeInfo() & lldb::eTypeIsStructUnion)) {
+    class_type = pointee;
+    is_pointer_type = true;
+  } else if ((base_type.GetTypeInfo() & lldb::eTypeIsObjC) &&
+             (base_type.GetTypeInfo() & lldb::eTypeIsStructUnion)) {
+    class_type = base_type;
+  } else if (TypeSystemClang::IsObjCObjectPointerType(base_type, &class_type))
     is_pointer_type = true;
   else if (TypeSystemClang::IsObjCObjectOrInterfaceType(base_type))
     class_type = base_type;
