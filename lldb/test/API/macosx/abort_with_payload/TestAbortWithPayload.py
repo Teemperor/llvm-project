@@ -14,12 +14,14 @@ class TestAbortWithPayload(TestBase):
     NO_DEBUG_INFO_TESTCASE = True
 
     @skipUnlessAppleSilicon
+    @add_test_categories(["typesystem-clike"])
     def test_abort_with_payload(self):
         """There can be many tests in a test case - describe this test here."""
         self.build()
         self.abort_with_test(True)
 
     @skipUnlessAppleSilicon
+    @add_test_categories(["typesystem-clike"])
     def test_abort_with_reason(self):
         """There can be many tests in a test case - describe this test here."""
         self.build()
