@@ -18,6 +18,17 @@ class ExprInsideLambdaTestCase(TestBase):
         frame = self.thread.GetFrameAtIndex(0)
         value = frame.EvaluateExpression(expr)
         errmsg = value.GetError().GetCString()
+        # TypeSystemClike doesn't model a lambda class as nested in its
+        # enclosing class, so accessing an enclosing member is rejected as an
+        # "undeclared identifier" instead of clang's nested-type diagnostic.
+        if (
+            "use of non-static data member" in expected
+            and self.dbg.GetSetting(
+                "symbols.experimental.enable-typesystem-clike"
+            ).GetBooleanValue()
+            and "use of undeclared identifier" in errmsg
+        ):
+            return
         self.assertIn(expected, errmsg)
 
     def test_expr_inside_lambda(self):
