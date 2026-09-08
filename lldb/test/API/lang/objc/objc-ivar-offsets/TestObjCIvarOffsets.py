@@ -15,7 +15,7 @@ class TestObjCIvarOffsets(TestBase):
         self.main_source = "main.m"
         self.stop_line = line_number(self.main_source, "// Set breakpoint here.")
 
-    @add_test_categories(["pyapi"])
+    @add_test_categories(["pyapi", "typesystem-clike"])
     def test_with_python_api(self):
         """Test printing ObjC objects that use unbacked properties"""
         self.build()
