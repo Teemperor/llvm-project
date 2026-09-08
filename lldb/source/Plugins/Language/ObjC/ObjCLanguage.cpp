@@ -935,7 +935,10 @@ ObjCLanguage::GetPossibleFormattersMatches(ValueObject &valobj,
   bool canBeObjCDynamic =
       compiler_type.IsPossibleDynamicType(nullptr, check_cpp, check_objc);
 
-  if (canBeObjCDynamic && ClangUtil::IsClangType(compiler_type)) {
+  // canBeObjCDynamic already rejects types that can't be dynamic ObjC types and
+  // the body only uses TypeSystem-neutral APIs, so this also works for
+  // TypeSystemClike types.
+  if (canBeObjCDynamic) {
     do {
       lldb::ProcessSP process_sp = valobj.GetProcessSP();
       if (!process_sp)
