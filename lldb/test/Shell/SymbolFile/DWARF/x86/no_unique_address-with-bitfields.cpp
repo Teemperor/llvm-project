@@ -1,5 +1,9 @@
+// Force TypeSystemClang: TypeSystemClike reconstructs the unnamed bitfields
+// between the no_unique_address members and the named bitfields (see the
+// FIXMEs below), adding FieldDecls the checks don't expect.
+//
 // RUN: %clangxx --target=x86_64-apple-macosx -c -gdwarf -o %t %s
-// RUN: %lldb %t \
+// RUN: %lldb -O "settings set symbols.experimental.enable-typesystem-clike false" %t \
 // RUN:   -o "target var global" \
 // RUN:   -o "target var global2" \
 // RUN:   -o "target var global3" \
