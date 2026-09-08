@@ -38,8 +38,6 @@
 #include "lldb/ValueObject/ValueObjectConstResult.h"
 #include "clang/AST/Type.h"
 
-#include "Plugins/TypeSystem/Clang/TypeSystemClang.h"
-
 #include "llvm/Support/Error.h"
 
 #include <vector>
@@ -114,22 +112,30 @@ AppleObjCRuntime::GetObjectDescription(Stream &strm, Value &value,
     return llvm::createStringError("no print function");
 
   Target *target = exe_ctx.GetTargetPtr();
+
+  // The scratch type system may be a TypeSystemClang or a TypeSystemClike, so
+  // only use the generic CompilerType / TypeSystem API.
+  auto scratch_ts_or_err =
+      target->GetScratchTypeSystemForLanguage(lldb::eLanguageTypeObjC);
+  if (!scratch_ts_or_err) {
+    llvm::consumeError(scratch_ts_or_err.takeError());
+    return llvm::createStringError("no scratch type system");
+  }
+  lldb::TypeSystemSP scratch_ts_sp = *scratch_ts_or_err;
+
   CompilerType compiler_type = value.GetCompilerType();
   if (compiler_type) {
-    if (!TypeSystemClang::IsObjCObjectPointerType(compiler_type))
+    const uint32_t objc_pointer = lldb::eTypeIsObjC | lldb::eTypeIsPointer;
+    if ((compiler_type.GetTypeInfo() & objc_pointer) != objc_pointer)
       return llvm::createStringError(
           "Value doesn't point to an ObjC object.\n");
   } else {
     // If it is not a pointer, see if we can make it into a pointer.
-    TypeSystemClangSP scratch_ts_sp =
-        ScratchTypeSystemClang::GetForTarget(*target);
-    if (!scratch_ts_sp)
-      return llvm::createStringError("no scratch type system");
-
-    CompilerType opaque_type = scratch_ts_sp->GetBasicType(eBasicTypeObjCID);
+    CompilerType opaque_type =
+        scratch_ts_sp->GetBasicTypeFromAST(eBasicTypeObjCID);
     if (!opaque_type)
       opaque_type =
-          scratch_ts_sp->GetBasicType(eBasicTypeVoid).GetPointerType();
+          scratch_ts_sp->GetBasicTypeFromAST(eBasicTypeVoid).GetPointerType();
     // value.SetContext(Value::eContextTypeClangType, opaque_type_ptr);
     value.SetCompilerType(opaque_type);
   }
@@ -137,13 +143,9 @@ AppleObjCRuntime::GetObjectDescription(Stream &strm, Value &value,
   ValueList arg_value_list;
   arg_value_list.PushValue(value);
 
-  // This is the return value:
-  TypeSystemClangSP scratch_ts_sp =
-      ScratchTypeSystemClang::GetForTarget(*target);
-  if (!scratch_ts_sp)
-    return llvm::createStringError("no scratch type system");
-
-  CompilerType return_compiler_type = scratch_ts_sp->GetCStringType(true);
+  // This is the return value: a C string (char *).
+  CompilerType return_compiler_type =
+      scratch_ts_sp->GetBasicTypeFromAST(eBasicTypeChar).GetPointerType();
   Value ret;
   //    ret.SetContext(Value::eContextTypeClangType, return_compiler_type);
   ret.SetCompilerType(return_compiler_type);
@@ -524,11 +526,18 @@ ThreadSP AppleObjCRuntime::GetBacktraceThreadFromException(
   if (!reserved_dict)
     return FailExceptionParsing("Failed to get synthetic value.");
 
-  TypeSystemClangSP scratch_ts_sp =
-      ScratchTypeSystemClang::GetForTarget(*exception_sp->GetTargetSP());
+  auto scratch_ts_or_err =
+      exception_sp->GetTargetSP()->GetScratchTypeSystemForLanguage(
+          lldb::eLanguageTypeObjC);
+  if (!scratch_ts_or_err) {
+    llvm::consumeError(scratch_ts_or_err.takeError());
+    return FailExceptionParsing("Failed to get scratch AST.");
+  }
+  lldb::TypeSystemSP scratch_ts_sp = *scratch_ts_or_err;
   if (!scratch_ts_sp)
     return FailExceptionParsing("Failed to get scratch AST.");
-  CompilerType objc_id = scratch_ts_sp->GetBasicType(lldb::eBasicTypeObjCID);
+  CompilerType objc_id =
+      scratch_ts_sp->GetBasicTypeFromAST(lldb::eBasicTypeObjCID);
   ValueObjectSP return_addresses;
 
   auto objc_object_from_address = [&exception_sp, &objc_id](uint64_t addr,
