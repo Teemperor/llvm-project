@@ -10,10 +10,28 @@ from lldbsuite.test import lldbutil
 
 
 class TestCase(TestBase):
+    @add_test_categories(["typesystem-clike"])
     @skipIf(debug_info=no_match(["dwarf", "dwo", "dsym", "gmodules"]))
     def test_dwarf(self):
         self.build()
         target = self.dbg.CreateTarget(self.getBuildArtifact("a.out"))
+
+        if self.is_clike_typesystem_enabled():
+            # FIXME: TypeSystemClike keeps the specializations apart, but parses
+            # the argument as the integral member offset, so the display name
+            # differs from the DWARF name.
+            for var, name, offset in [("t1", "a", 0), ("t2", "b", 4)]:
+                t = target.FindFirstGlobalVariable(var).GetType()
+                self.assertEqual(t.GetName(), "traits<&S::%s>" % name)
+                self.assertEqual(t.GetNumberOfTemplateArguments(), 1)
+                self.assertEqual(
+                    t.GetTemplateArgumentKind(0), lldb.eTemplateArgumentKindIntegral
+                )
+                self.expect(
+                    "target variable " + var,
+                    substrs=["(traits<%d>) %s" % (offset, var), "v = 0"],
+                )
+            return
 
         # FIXME: LLDB doesn't support pointer-to-member non-type template
         # arguments and parses them as type arguments of the member pointer
