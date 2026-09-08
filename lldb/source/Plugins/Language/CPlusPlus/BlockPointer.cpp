@@ -43,16 +43,11 @@ public:
       return;
     }
 
-    auto type_system_or_err = target_sp->GetScratchTypeSystemForLanguage(
-        lldb::eLanguageTypeC_plus_plus);
-    if (auto err = type_system_or_err.takeError()) {
-      LLDB_LOG_ERROR(GetLog(LLDBLog::DataFormatters), std::move(err),
-                     "Failed to get scratch TypeSystemClang: {0}");
-      return;
-    }
-
-    auto clang_ast_context =
-        block_pointer_type.GetTypeSystem<TypeSystemClang>();
+    // The block-literal struct is a Clang ABI detail, so always build it in the
+    // target's (possibly auxiliary) Clang scratch AST rather than the block
+    // pointer's own type system, which may be TypeSystemClike.
+    TypeSystemClangSP clang_ast_context =
+        ScratchTypeSystemClang::GetForTarget(*target_sp);
     if (!clang_ast_context)
       return;
 
@@ -66,6 +61,12 @@ public:
     const CompilerType reserved_type =
         clang_ast_context->GetBasicType(lldb::eBasicTypeInt);
     const char *const FuncPtr_name("__FuncPtr");
+    // A function type of another type system can't be a field of this struct.
+    if (function_pointer_type.GetTypeSystem<TypeSystemClang>() !=
+        clang_ast_context)
+      function_pointer_type =
+          clang_ast_context->GetBasicType(lldb::eBasicTypeVoid)
+              .GetPointerType();
 
     m_block_struct_type = clang_ast_context->CreateStructForIdentifier(
         llvm::StringRef(), {{isa_name, isa_type},
