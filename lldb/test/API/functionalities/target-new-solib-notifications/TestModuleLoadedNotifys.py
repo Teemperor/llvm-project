@@ -38,6 +38,7 @@ class ModuleLoadedNotifysTestCase(TestBase):
         )
         self.default_path = path
 
+    @add_test_categories(["typesystem-clike"])
     def test_launch_notifications(self):
         """Test that lldb broadcasts newly loaded libraries in batches."""
 
