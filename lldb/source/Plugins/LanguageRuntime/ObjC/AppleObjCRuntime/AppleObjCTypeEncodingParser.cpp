@@ -33,13 +33,15 @@ using namespace lldb_private;
 
 AppleObjCTypeEncodingParser::AppleObjCTypeEncodingParser(
     ObjCLanguageRuntime &runtime)
-    : ObjCLanguageRuntime::EncodingToType(), m_runtime(runtime) {
-  if (m_scratch_ast_ctx_sp)
-    return;
+    : ObjCLanguageRuntime::EncodingToType(), m_runtime(runtime) {}
 
-  m_scratch_ast_ctx_sp = std::make_shared<TypeSystemClang>(
-      "AppleObjCTypeEncodingParser ASTContext",
-      runtime.GetProcess()->GetTarget().GetArchitecture().GetTriple());
+CompilerType AppleObjCTypeEncodingParser::RealizeType(const char *name,
+                                                      bool for_expression) {
+  if (!m_scratch_ast_ctx_sp)
+    m_scratch_ast_ctx_sp = ScratchTypeSystemClang::GetAuxiliaryForTarget(
+        m_runtime.GetProcess()->GetTarget());
+
+  return ObjCLanguageRuntime::EncodingToType::RealizeType(name, for_expression);
 }
 
 std::string AppleObjCTypeEncodingParser::ReadStructName(llvm::StringRef &type) {
