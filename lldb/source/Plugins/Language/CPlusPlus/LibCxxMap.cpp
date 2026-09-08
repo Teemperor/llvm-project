@@ -19,6 +19,7 @@
 #include "lldb/lldb-enumerations.h"
 #include "lldb/lldb-forward.h"
 #include "llvm/Support/ErrorExtras.h"
+#include "llvm/Support/MathExtras.h"
 #include <cstdint>
 #include <locale>
 #include <optional>
@@ -124,6 +125,16 @@ public:
   }
 
 private:
+  /// Upper bound on the length of a root-to-leaf walk: a red-black tree with N
+  /// nodes is at most 2 * log2(N + 1) high. Unlike the node count, this stays
+  /// small when __size_ is garbage (e.g. an uninitialized map), which matters
+  /// as each step adds a ValueObject parent, making a walk of M steps O(M^2).
+  size_t max_tree_height() const {
+    if (m_max_depth == 0)
+      return 0;
+    return 2 * (llvm::Log2_64(m_max_depth) + 1) + 1;
+  }
+
   /// Mimicks libc++'s __tree_next algorithm, which libc++ uses
   /// in its __tree_iteartor::operator++.
   void next() {
@@ -135,6 +146,7 @@ private:
       return;
     }
     size_t steps = 0;
+    const size_t max_steps = max_tree_height();
     while (!is_left_child(m_entry)) {
       if (m_entry.error()) {
         m_error = true;
@@ -142,7 +154,7 @@ private:
       }
       m_entry.SetEntry(m_entry.parent());
       steps++;
-      if (steps > m_max_depth) {
+      if (steps > max_steps) {
         m_entry = MapEntry();
         return;
       }
@@ -156,6 +168,7 @@ private:
       return MapEntry();
     MapEntry left(x.left());
     size_t steps = 0;
+    const size_t max_steps = max_tree_height();
     while (!left.null()) {
       if (left.error()) {
         m_error = true;
@@ -164,7 +177,7 @@ private:
       x = left;
       left.SetEntry(x.left());
       steps++;
-      if (steps > m_max_depth)
+      if (steps > max_steps)
         return MapEntry();
     }
     return x;
