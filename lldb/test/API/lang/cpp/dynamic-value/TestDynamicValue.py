@@ -27,7 +27,7 @@ class DynamicValueTestCase(TestBase):
             "pass-to-base.cpp", "// Break here and get real address of reallyA."
         )
 
-    @add_test_categories(["pyapi"])
+    @add_test_categories(["pyapi", "typesystem-clike"])
     def test_get_dynamic_vals(self):
         """Test fetching C++ dynamic values from pointers & references."""
         self.build()
@@ -262,6 +262,7 @@ class DynamicValueTestCase(TestBase):
 
         self.assertLess(contained_b_addr, contained_b_static_addr)
 
+    @add_test_categories(["typesystem-clike"])
     def test_from_forward_decl(self):
         """Test fetching C++ dynamic values forward-declared types. It's
         imperative that this is a separate test so that we don't end up parsing
