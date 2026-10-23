@@ -25,6 +25,7 @@ add_lldb_library(lldbPluginTypeSystemClike PLUGIN
   C/StructType.cpp
   C/TypedefType.cpp
   Cpp/Namespace.cpp
+  ObjC/Interface.cpp
 
   LINK_COMPONENTS
     Support
@@ -33,6 +34,8 @@ add_lldb_library(lldbPluginTypeSystemClike PLUGIN
     lldbSymbol
     lldbTarget
     lldbUtility
+    lldbPluginSymbolFileDWARF
+    lldbPluginObjCRuntime
   CLANG_LIBS
     clangBasic
 )

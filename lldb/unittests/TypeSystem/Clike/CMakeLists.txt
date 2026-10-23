@@ -29,6 +29,7 @@ add_lldb_unittest(TypeSystemClikeUnitTests
   C/StructTypeTest.cpp
   C/TypedefTypeTest.cpp
   Cpp/NamespaceTest.cpp
+  ObjC/InterfaceTest.cpp
 
   LINK_LIBS
     lldbCore
@@ -38,5 +39,7 @@ add_lldb_unittest(TypeSystemClikeUnitTests
     lldbUtility
     lldbUtilityHelpers
     lldbPluginTypeSystemClike
+    lldbPluginObjCLanguage
+    lldbPluginObjCRuntime
     LLVMTestingSupport
   )
