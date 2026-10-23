@@ -45,6 +45,7 @@
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/DebugInfo/DWARF/DWARFTypePrinter.h"
 
@@ -845,6 +846,38 @@ TypeSP DWARFASTParserClike::ParseTypedef(const DWARFDIE &die) {
   SymbolFileDWARF *dwarf = die.GetDWARF();
   ConstString name(GetDIEQualifiedName(die));
 
+  // Debug info only forward-declares the pointee records of the ObjC `id`,
+  // `Class` and `SEL` typedefs, so map them onto the builtin types whose
+  // pointees are complete (empty) records and can be dereferenced.
+  if (Language::LanguageIsObjC(SymbolFileDWARF::GetLanguage(*die.GetCU())) &&
+      name) {
+    std::optional<lldb::BasicType> basic_type;
+    if (name == "id")
+      basic_type = lldb::eBasicTypeObjCID;
+    else if (name == "Class")
+      basic_type = lldb::eBasicTypeObjCClass;
+    else if (name == "SEL")
+      basic_type = lldb::eBasicTypeObjCSel;
+    if (basic_type) {
+      // Reachable both as a fresh top-level DWARF parse and nested inside a
+      // record completion (e.g. resolving a member's type), so pick the
+      // lock-free entry point when we know we're already nested (tracked by
+      // m_completion_depth -- see CompleteTypeFromDWARF).
+      CompilerType basic =
+          m_completion_depth > 0
+              ? m_ts.GetBasicTypeFromASTAssumingWriteLocked(*basic_type)
+              : m_ts.GetBasicTypeFromAST(*basic_type);
+      if (basic) {
+        Declaration decl = GetDIEDeclaration(die);
+        return dwarf->MakeType(
+            die.GetID(), name,
+            llvm::expectedToOptional(basic.GetByteSize(nullptr)),
+            /*context=*/nullptr, LLDB_INVALID_UID, Type::eEncodingIsUID, decl,
+            basic, Type::ResolveState::Full);
+      }
+    }
+  }
+
   // Resolve the aliased type. A typedef can alias an incomplete type, so use
   // its forward-declared CompilerType.
   DWARFDIE underlying_die = die.GetAttributeValueAsReferenceDIE(DW_AT_type);
@@ -1574,6 +1607,11 @@ void DWARFASTParserClike::AddRecordMember(clike::Builder &ts,
 
 bool DWARFASTParserClike::CompleteTypeFromDWARF(
     const DWARFDIE &die, Type *type, const CompilerType &compiler_type) {
+  // GetCompleteType already holds the write lock on this thread; see
+  // m_completion_depth.
+  ++m_completion_depth;
+  llvm::scope_exit depth_guard([&] { --m_completion_depth; });
+
   if (!die)
     return false;
 
@@ -1653,6 +1691,12 @@ void DWARFASTParserClike::CompleteMemberFunctionsFromDWARF(clike::Type &type) {
   if (!record_ptr)
     return;
   clike::RecordType &record = *record_ptr;
+
+  // Same reentrancy tracking as CompleteTypeFromDWARF: entering here always
+  // means TypeSystemClike::CompleteMemberFunctions already holds the write
+  // lock on this same thread.
+  ++m_completion_depth;
+  llvm::scope_exit depth_guard([&] { --m_completion_depth; });
 
   // Serialize under the type-system lock, matching CompleteTypeFromDWARF. Parse
   // the member functions at most once (parsing again would append duplicates),
