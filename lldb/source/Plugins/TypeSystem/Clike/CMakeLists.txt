@@ -6,6 +6,7 @@ add_lldb_library(lldbPluginTypeSystemClike PLUGIN
   LanguageOpts.cpp
   Locking.cpp
   Namespace.cpp
+  ObjCMethodSignature.cpp
   RecordType.cpp
   ScratchTypeSystemClike.cpp
   SugarType.cpp
