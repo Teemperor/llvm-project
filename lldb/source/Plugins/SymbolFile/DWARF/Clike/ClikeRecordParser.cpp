@@ -34,6 +34,7 @@
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/ScopeExit.h"
 
 #include <algorithm>
 #include <vector>
@@ -494,6 +495,11 @@ void ClikeRecordParser::AddRecordMember(clike::Builder &ts,
 
 bool ClikeRecordParser::CompleteTypeFromDWARF(
     const DWARFDIE &die, Type *type, const CompilerType &compiler_type) {
+  // GetCompleteType already holds the write lock on this thread; see
+  // m_completion_depth.
+  ++m_parser.m_completion_depth;
+  llvm::scope_exit depth_guard([&] { --m_parser.m_completion_depth; });
+
   if (!die)
     return false;
 
@@ -572,6 +578,12 @@ void ClikeRecordParser::CompleteMemberFunctionsFromDWARF(clike::Type &type) {
   if (!record_ptr)
     return;
   clike::RecordType &record = *record_ptr;
+
+  // Same reentrancy tracking as CompleteTypeFromDWARF: entering here always
+  // means TypeSystemClike::CompleteMemberFunctions already holds the write
+  // lock on this same thread.
+  ++m_parser.m_completion_depth;
+  llvm::scope_exit depth_guard([&] { --m_parser.m_completion_depth; });
 
   // Parse the member functions at most once (parsing again would append
   // duplicates), so mark them parsed up front.
