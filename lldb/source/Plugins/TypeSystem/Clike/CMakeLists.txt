@@ -26,6 +26,7 @@ add_lldb_library(lldbPluginTypeSystemClike PLUGIN
   C/TypedefType.cpp
   Cpp/Namespace.cpp
   ObjC/Interface.cpp
+  ObjC/ObjCMethodSignature.cpp
 
   LINK_COMPONENTS
     Support

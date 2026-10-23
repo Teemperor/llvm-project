@@ -156,6 +156,12 @@ private:
   lldb_private::TypeSystemClike &m_ts;
   /// Parses and completes record types.
   std::unique_ptr<ClikeRecordParser> m_record_parser;
+
+  /// Nonzero inside CompleteTypeFromDWARF/CompleteMemberFunctionsFromDWARF,
+  /// i.e. while this thread holds TypeSystemClike's write lock. Call sites
+  /// reachable both with and without the lock use this to pick the
+  /// "AssumingWriteLocked" entry point instead of deadlocking.
+  unsigned m_completion_depth = 0;
 };
 
 #endif // LLDB_SOURCE_PLUGINS_SYMBOLFILE_DWARF_CLIKE_DWARFASTPARSERCLIKE_H
