@@ -16,5 +16,8 @@
 
 int main(void) {
   Foo *foo = [Foo new];
+  id obj = foo;
+  Class cls = [Foo class];
+  SEL sel = @selector(classMethod);
   return [foo addInt:1 char:2]; // break here
 }

@@ -200,6 +200,12 @@ private:
 
   lldb_private::TypeSystemClike &m_ts;
 
+  /// Nonzero inside CompleteTypeFromDWARF/CompleteMemberFunctionsFromDWARF,
+  /// i.e. while this thread holds TypeSystemClike's write lock. Call sites
+  /// reachable both with and without the lock use this to pick the
+  /// "AssumingWriteLocked" entry point instead of deadlocking.
+  unsigned m_completion_depth = 0;
+
   /// Maps each record completed via CompleteTypeFromDWARF to its defining DIE
   /// for CompleteMemberFunctionsFromDWARF. SymbolFileDWARF's forward-decl map
   /// can't be used as it's erased once completion starts.

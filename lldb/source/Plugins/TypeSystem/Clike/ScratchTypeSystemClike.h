@@ -48,14 +48,10 @@ public:
   static bool classof(const TypeSystem *ts) { return ts->isA(&ID); }
 
 protected:
-  /// The scratch instance holds the types the expression evaluator and the data
-  /// formatters build, and those are routinely assembled *around* types the
-  /// module that parsed them still owns -- a reconstructed `T *` whose pointee
-  /// belongs to a module, an elaborated spelling over a module's typedef (see
-  /// ClangTypeConverter). So rather than try to enumerate which modules those
-  /// are, take the lot: every module in the target and the Clang modules their
-  /// debug info imports (which are not target images), plus whatever the base
-  /// contributes.
+  /// Scratch types are routinely built around module-owned types (e.g. a `T *`
+  /// whose pointee a module owns), and modules call in here for ObjC runtime
+  /// types, so lock every module in the target, the Clang modules they import,
+  /// and whatever the base contributes.
   void
   AppendLockOrder(llvm::SmallVectorImpl<TypeSystemClike *> &out) const override;
 
