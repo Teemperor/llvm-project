@@ -323,6 +323,12 @@ public:
   CompilerType GetDirectNestedTypeWithName(lldb::opaque_compiler_type_t type,
                                            llvm::StringRef name) override;
 
+  /// Get-or-create in this scratch context an ObjCInterfaceType for
+  /// \p class_name with ivars populated from the ObjC runtime.
+  CompilerType CreateRuntimeObjCInterface(ConstString class_name,
+                                          Process &process,
+                                          ObjCLanguageRuntime &runtime);
+
 private:
   friend class clike::Builder;
   friend class ::DWARFASTParserClike;
@@ -416,10 +422,28 @@ private:
   /// type is cv-unqualified (see the definition for details).
   clike::Type &GetFullyUnqualifiedTypeImpl(clike::Type &type);
 
+  /// For an ObjC interface whose ivars aren't in the debug info, build them
+  /// from the ObjC runtime in the target's scratch TypeSystemClike, leaving the
+  /// shared module type \p t untouched. Returns the scratch type, or an empty
+  /// CompilerType when no redirection applies.
+  CompilerType GetRuntimeCompletedObjCType(clike::Type &t,
+                                           const ExecutionContext *exe_ctx);
   clike::Context m_context;
 
-  /// Protects m_context (and thus every Type it owns). See the locking note
-  /// above GetTypeForWrite/GetTypeForRead.
+  /// ObjC interfaces whose ivars were built from the runtime, keyed by class
+  /// name. Only populated on a scratch context (see
+  /// CreateRuntimeObjCInterface), so process-specific runtime layout never
+  /// leaks into a shared module type.
+  llvm::StringMap<clike::Type *> m_runtime_objc_types;
+
+  /// The most recent live process seen through an ExecutionContext. Fallback
+  /// ObjC runtime source for queries without an exe_ctx. An explicit exe_ctx
+  /// always wins.
+  lldb::ProcessWP m_last_seen_process_wp;
+
+  /// Protects m_context (and thus every Type it owns) plus m_runtime_objc_types
+  /// and m_last_seen_process_wp above. See the locking note above
+  /// GetTypeForWrite/GetTypeForRead.
   mutable llvm::sys::RWMutex m_mutex;
   /// LockSet acquires and releases m_mutex.
   friend class clike::LockSet;
