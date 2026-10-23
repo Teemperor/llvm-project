@@ -84,51 +84,11 @@ public:
     return static_cast<const clike::DeclarationContext *>(opaque_decl_ctx);
   }
 
-  /// Locking. TypeSystemClike protects its Type/Context state with a single
-  /// reader/writer lock -- but a query is not confined to one instance. A type
-  /// may reference a type another instance owns (a `TypeRef` names a node, and
-  /// the node records its owner -- see clike::Type::
-  /// GetOwningContext), and every query method walks such references freely:
-  /// through a pointee, an element, a base class, a field, a template
-  /// argument. Two things create those references:
-  ///
-  ///   - `-gmodules` debug info, where each `.pcm` is its own Module with its
-  ///     own TypeSystemClike: a record in one module has a field, base class,
-  ///     typedef target or Objective-C superclass owned by another.
-  ///   - the expression evaluator and data formatters, which build types in
-  ///     the target's *scratch* instance around types the module that parsed
-  ///     them still owns (see ClangTypeConverter).
-  ///
-  /// So a query has to hold the lock of every instance it might reach, and it
-  /// has to take them all up front: acquiring them one at a time as the walk
-  /// arrives would let two queries over overlapping sets each end up holding
-  /// what the other is waiting for. GetLockOrder() answers which instances
-  /// those are (see there), and LockSet takes them in ascending instance
-  /// address -- one global order, which is what makes any two sets safe to
-  /// acquire however they overlap.
-  ///
-  /// GetTypeForWrite/GetTypeForRead below are the ONLY sanctioned way for a
-  /// query method to turn an opaque_compiler_type_t into a Type* -- the
-  /// returned RAII object bundles the locks together with the pointer so they
-  /// can't be dropped while the pointer is still in use, and a read lock only
-  /// ever hands out a `const Type *`, so it is impossible to mutate through it
-  /// (mutation happens only through clike::Builder, which requires
-  /// a non-const Type* / TypeSystemClike&).
-  ///
-  /// The locks are intentionally non-recursive (see llvm::sys::RWMutex): every
-  /// public method that needs them takes them exactly once, at its own entry
-  /// point, and delegates to a private "*Impl" (or, for the completion family,
-  /// "*AssumingWriteLocked") method that assumes they are already held and
-  /// never re-locks -- including when it recurses onto a *different* Type*
-  /// reachable from the first, whether that type belongs to this instance or
-  /// to another one in the set. That extends to calling *another*
-  /// TypeSystemClike: an entry point there would try to re-take a lock this
-  /// thread already holds, so those calls go to the non-locking entry points
-  /// too. DWARFASTParserClike is a friend for the same reason: its
-  /// CompleteTypeFromDWARF/CompleteMemberFunctionsFromDWARF only ever run
-  /// nested inside GetCompleteType/CompleteMemberFunctions, which already hold
-  /// the locks.
-  ///
+  /// Locking: a query may reach types owned by other instances (`-gmodules`,
+  /// scratch types), so it takes the locks of all instances in GetLockOrder()
+  /// up front, in one global order. The locks are non-recursive: public
+  /// methods lock once and delegate to *Impl/*AssumingWriteLocked helpers
+  /// that never re-lock, also not when calling into another instance.
   /// @{
 
   using LockSet = clike::LockSet;
@@ -390,6 +350,14 @@ public:
   CompilerType GetDirectNestedTypeWithName(lldb::opaque_compiler_type_t type,
                                            llvm::StringRef name) override;
 
+  /// Get-or-create in this scratch context an ObjCInterfaceType for
+  /// \p class_name with ivars populated from the ObjC runtime. Public for
+  /// ClikeExpressionDeclMap::LookupType, which must also resolve ObjC classes
+  /// without any debug info.
+  CompilerType CreateRuntimeObjCInterface(ConstString class_name,
+                                          Process &process,
+                                          ObjCLanguageRuntime &runtime);
+
 private:
   friend class clike::Builder;
   friend class ::DWARFASTParserClike;
@@ -425,8 +393,8 @@ private:
   void CompleteForAlignmentAssumingWriteLocked(clike::Type *type);
 
   /// GetBasicTypeFromAST, assuming the write lock is already held. Used by
-  /// query methods that already hold the lock themselves (e.g.
-  /// GetPromotedIntegerType).
+  /// DWARFASTParserClike::ParseTypedef when nested inside a completion, as the
+  /// id/Class/SEL case allocates and can't go through the locking entry point.
   CompilerType
   GetBasicTypeFromASTAssumingWriteLocked(lldb::BasicType basic_type);
 
@@ -496,12 +464,31 @@ private:
   /// type is cv-unqualified (see the definition for details).
   clike::Type *GetFullyUnqualifiedTypeImpl(clike::Type *type);
 
+  /// For an ObjC interface whose ivars aren't in the debug info, build them
+  /// from the ObjC runtime in the target's scratch TypeSystemClike, leaving the
+  /// shared module type \p t untouched. Returns the scratch type, or an empty
+  /// CompilerType when no redirection applies.
+  CompilerType GetRuntimeCompletedObjCType(clike::Type *t,
+                                           const ExecutionContext *exe_ctx);
   std::string m_display_name;
   llvm::Triple m_triple;
   clike::Context m_context;
 
-  /// Protects m_context (and thus every Type it owns). See the locking note
-  /// above GetTypeForWrite/GetTypeForRead.
+  /// ObjC interfaces whose ivars were built from the runtime, keyed by class
+  /// name. Only populated on a scratch context (see
+  /// CreateRuntimeObjCInterface), so process-specific runtime layout never
+  /// leaks into a shared module type.
+  llvm::StringMap<clike::Type *> m_runtime_objc_types;
+
+  /// The most recent live process seen through an ExecutionContext. Fallback
+  /// ObjC runtime source for queries without an exe_ctx, e.g.
+  /// GetIndexOfChildMemberWithName finding a hidden ivar for
+  /// SBFrame::GetValueForVariablePath. An explicit exe_ctx always wins.
+  lldb::ProcessWP m_last_seen_process_wp;
+
+  /// Protects m_context (and thus every Type it owns) plus m_runtime_objc_types
+  /// and m_last_seen_process_wp above. See the locking note above
+  /// GetTypeForWrite/GetTypeForRead.
   mutable llvm::sys::RWMutex m_mutex;
   /// LockSet acquires and releases m_mutex.
   friend class clike::LockSet;
