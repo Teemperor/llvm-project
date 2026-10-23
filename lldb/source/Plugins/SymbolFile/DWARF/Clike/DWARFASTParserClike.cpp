@@ -504,6 +504,38 @@ TypeSP DWARFASTParserClike::ParseTypedef(const DWARFDIE &die) {
   SymbolFileDWARF *dwarf = die.GetDWARF();
   std::string name = GetDIEQualifiedName(die);
 
+  // Debug info only forward-declares the pointee records of the ObjC `id`,
+  // `Class` and `SEL` typedefs, so map them onto the builtin types whose
+  // pointees are complete (empty) records and can be dereferenced.
+  if (Language::LanguageIsObjC(SymbolFileDWARF::GetLanguage(*die.GetCU())) &&
+      !name.empty()) {
+    std::optional<lldb::BasicType> basic_type;
+    if (name == "id")
+      basic_type = lldb::eBasicTypeObjCID;
+    else if (name == "Class")
+      basic_type = lldb::eBasicTypeObjCClass;
+    else if (name == "SEL")
+      basic_type = lldb::eBasicTypeObjCSel;
+    if (basic_type) {
+      // Reachable both as a fresh top-level DWARF parse and nested inside a
+      // record completion (e.g. resolving a member's type), so pick the
+      // lock-free entry point when we know we're already nested (tracked by
+      // m_completion_depth -- see CompleteTypeFromDWARF).
+      CompilerType basic =
+          m_completion_depth > 0
+              ? m_ts.GetBasicTypeFromASTAssumingWriteLocked(*basic_type)
+              : m_ts.GetBasicTypeFromAST(*basic_type);
+      if (basic) {
+        Declaration decl = GetDIEDeclaration(die);
+        return dwarf->MakeType(
+            die.GetID(), name,
+            llvm::expectedToOptional(basic.GetByteSize(nullptr)),
+            /*context=*/nullptr, LLDB_INVALID_UID, Type::eEncodingIsUID, decl,
+            basic, Type::ResolveState::Full);
+      }
+    }
+  }
+
   // Resolve the aliased type. A typedef can alias an incomplete type, so use
   // its forward-declared CompilerType.
   DWARFDIE underlying_die = die.GetAttributeValueAsReferenceDIE(DW_AT_type);

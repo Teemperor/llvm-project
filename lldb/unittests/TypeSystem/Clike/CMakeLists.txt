@@ -32,6 +32,7 @@ add_lldb_unittest(TypeSystemClikeUnitTests
   C/TypedefTypeTest.cpp
   Cpp/NamespaceTest.cpp
   ObjC/InterfaceTest.cpp
+  ObjC/ObjCMethodSignatureTest.cpp
 
   LINK_LIBS
     lldbCore
