@@ -27,3 +27,16 @@ class TestCase(TestBase):
         self.assertEqual(method.GetName(), "classMethod")
         self.assertEqual(method.GetKind(), lldb.eMemberFunctionKindStaticMethod)
         self.assertEqual(method.GetReturnType().GetName(), "float")
+
+    @skipUnlessDarwin
+    @add_test_categories(["typesystem-clike"])
+    def test_builtin_types(self):
+        """`id`, `Class` and `SEL` are pointers to complete types."""
+        self.build_and_run()
+        for var_name, type_name in [("obj", "id"), ("cls", "Class"), ("sel", "SEL")]:
+            var = self.frame().FindVariable(var_name, lldb.eNoDynamicValues)
+            t = var.GetType()
+            self.assertEqual(t.GetName(), type_name)
+            pointee = t.GetCanonicalType().GetPointeeType()
+            self.assertTrue(pointee.IsValid(), type_name)
+            self.assertTrue(pointee.IsTypeComplete(), type_name)
