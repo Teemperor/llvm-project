@@ -9,6 +9,7 @@ add_lldb_unittest(TypeSystemClikeUnitTests
   TypeNameTest.cpp
   TypeSystemClikeBasicQueriesTest.cpp
   TypeSystemClikeNameTest.cpp
+  TypeSystemClikeThreadSafetyTest.cpp
   TypeTest.cpp
 
   LINK_LIBS
