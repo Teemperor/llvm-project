@@ -28,6 +28,7 @@ add_lldb_unittest(TypeSystemClikeUnitTests
   C/PtrAuthTypeTest.cpp
   C/StructTypeTest.cpp
   C/TypedefTypeTest.cpp
+  Cpp/NamespaceTest.cpp
 
   LINK_LIBS
     lldbCore

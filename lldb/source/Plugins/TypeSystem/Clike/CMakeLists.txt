@@ -24,6 +24,7 @@ add_lldb_library(lldbPluginTypeSystemClike PLUGIN
   C/PtrAuthType.cpp
   C/StructType.cpp
   C/TypedefType.cpp
+  Cpp/Namespace.cpp
 
   LINK_COMPONENTS
     Support
