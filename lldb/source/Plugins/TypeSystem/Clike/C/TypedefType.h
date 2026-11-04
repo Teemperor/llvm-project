@@ -38,6 +38,7 @@ public:
     return SugarType::GetTypeInfo() | lldb::eTypeIsTypedef;
   }
   Type *GetTypedefedType() const override { return GetUnderlyingType(); }
+  bool SpellsCVQualifiersInCanonicalName() const override { return false; }
 };
 
 } // namespace clike
