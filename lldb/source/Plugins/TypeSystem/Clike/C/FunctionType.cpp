@@ -1,0 +1,53 @@
+//===----------------------------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "Plugins/TypeSystem/Clike/C/FunctionType.h"
+
+#include "llvm/ADT/Twine.h"
+
+using namespace lldb_private::clike;
+
+// Storage for the LLVM RTTI discriminator. The address (not the value) is what
+// identifies the class, so the initializer is irrelevant.
+char FunctionType::ID = 0;
+
+std::string FunctionType::GetDeclaratorName(llvm::StringRef decl) const {
+  // A function that returns nothing returns the `void` builtin, so there is
+  // always a return type to name.
+  std::string ret = GetReturnType()->GetDisplayName();
+  std::string params;
+  for (const TypeRef &param : m_params) {
+    if (!params.empty())
+      params += ", ";
+    params += param.Get().GetDisplayName();
+  }
+  if (m_is_variadic)
+    params += params.empty() ? "..." : ", ...";
+  // An empty prototyped parameter list prints as `()` in C++ but `(void)` in C,
+  // where `()` means unspecified parameters. Unprototyped functions are
+  // modelled as variadic and print as `(...)`.
+  else if (params.empty() && m_use_void_for_empty_params)
+    params = "void";
+  return ret + " " + decl.str() + "(" + params + ")";
+}
+
+std::string FunctionType::GetDisplayName() const {
+  return GetDeclaratorName("");
+}
+
+// Function types and pointers to them need C declarator syntax
+// (`int (*)(const char *)`), which the display name already produces.
+std::string FunctionType::GetName() const { return GetDisplayName(); }
+
+std::string FunctionType::GetPointeeDisplayName(llvm::StringRef sigil) const {
+  return GetDeclaratorName(("(" + sigil + ")").str());
+}
+
+std::string FunctionType::GetPointeeName(llvm::StringRef sigil) const {
+  return GetPointeeDisplayName(sigil);
+}
