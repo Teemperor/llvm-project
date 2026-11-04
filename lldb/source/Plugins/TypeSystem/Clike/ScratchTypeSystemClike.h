@@ -15,6 +15,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace lldb_private {
 
@@ -45,6 +46,29 @@ public:
     return ClassID == &ID || TypeSystemClike::isA(ClassID);
   }
   static bool classof(const TypeSystem *ts) { return ts->isA(&ID); }
+
+protected:
+  /// The scratch instance holds the types the expression evaluator and the data
+  /// formatters build, and those are routinely assembled *around* types the
+  /// module that parsed them still owns -- a reconstructed `T *` whose pointee
+  /// belongs to a module, an elaborated spelling over a module's typedef (see
+  /// ClangTypeConverter). So rather than try to enumerate which modules those
+  /// are, take the lot: every module in the target and the Clang modules their
+  /// debug info imports (which are not target images), plus whatever the base
+  /// contributes.
+  void
+  AppendLockOrder(llvm::SmallVectorImpl<TypeSystemClike *> &out) const override;
+
+  /// Images can join the target with an existing TypeSystemClike, which the
+  /// global lock-order epoch wouldn't notice. So compare the images against
+  /// AppendLockOrder's snapshot and bump the epoch when they differ.
+  bool IsLockOrderStale() const override;
+
+private:
+  lldb::TargetWP m_target_wp;
+  /// The target's images as of the last AppendLockOrder. Guarded by
+  /// m_lock_order_mutex (only touched from AppendLockOrder/IsLockOrderStale).
+  mutable std::vector<Module *> m_lock_order_images;
 };
 
 } // namespace lldb_private
