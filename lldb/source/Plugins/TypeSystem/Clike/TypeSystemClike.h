@@ -28,6 +28,8 @@
 #include <mutex>
 #include <shared_mutex>
 
+class DWARFASTParserClike;
+
 namespace lldb_private {
 
 /// A TypeSystem for C-like languages such as C, C++ and Objective-C.
@@ -103,7 +105,9 @@ public:
   /// to another one in the set. That extends to calling *another*
   /// TypeSystemClike: an entry point there would try to re-take a lock this
   /// thread already holds, so those calls go to the non-locking entry points
-  /// too.
+  /// too. DWARFASTParserClike is a friend for the same reason: its
+  /// CompleteTypeFromDWARF only ever runs nested inside GetCompleteType, which
+  /// already holds the locks.
   ///
   /// @{
 
@@ -343,6 +347,7 @@ public:
 
 private:
   friend class clike::Builder;
+  friend class ::DWARFASTParserClike;
 
   /// Acquire the locks (see GetLockOrder) without an associated Type* yet, for
   /// methods that allocate/complete a *new* node rather than starting from an
