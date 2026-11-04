@@ -39,6 +39,13 @@ public:
   /// DW_AT_type, so the parser uses this to fill in the underlying type of a
   /// cv-qualified or typedef'd `void` (e.g. the pointee of a `const void *`).
   CompilerType GetVoidType();
+  /// Create a record type declared in \p decl_context, named \p name (without
+  /// the enclosing scopes). Its members are added during completion.
+  CompilerType CreateRecordType(const DeclarationContext &decl_context,
+                                llvm::StringRef name,
+                                std::optional<uint64_t> byte_size,
+                                bool is_union = false,
+                                bool is_class_keyword = false);
   /// Create a pointer to \p pointee_type (an empty CompilerType denotes a
   /// `void *`).
   CompilerType CreatePointerType(CompilerType pointee_type);
@@ -64,6 +71,23 @@ public:
   /// The global scope of the Context (see Context::GetGlobalScope), i.e. the
   /// declaration context of types that are not nested in any scope.
   const DeclarationContext &GetGlobalScope();
+
+  // Structural completion of a record type.
+  void SetRecordComplete(RecordType &record);
+  /// Record the size of \p record, created from a forward declaration (which
+  /// carries no size), from the definition it is completed against.
+  void SetRecordByteSize(RecordType &record, uint64_t byte_size);
+  /// Record an alignment for \p record that the debug info specified
+  /// explicitly (see RecordType::GetExplicitAlignmentInBits).
+  void SetRecordExplicitAlignmentInBits(RecordType &record, uint64_t align);
+  /// Record how \p record is passed/returned by value (from DWARF's
+  /// DW_AT_calling_convention); see RecordType::ArgPassingKind.
+  void SetRecordArgPassingKind(RecordType &record,
+                               RecordType::ArgPassingKind kind);
+  void AddField(RecordType &record, Identifier name, Type *type,
+                uint64_t byte_offset, uint32_t bitfield_bit_size = 0,
+                uint32_t bitfield_bit_offset = 0);
+  void AddNestedType(RecordType &record, Identifier name, Type *type);
 
 private:
   /// Wrap \p type into a TypeRef, or std::nullopt for an empty CompilerType or
