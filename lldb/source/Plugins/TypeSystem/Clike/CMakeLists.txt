@@ -12,6 +12,7 @@ add_lldb_library(lldbPluginTypeSystemClike PLUGIN
   TypeName.cpp
   TypeSystemClike.cpp
 
+  C/CVQualifiedType.cpp
   C/TypedefType.cpp
 
   LINK_COMPONENTS
