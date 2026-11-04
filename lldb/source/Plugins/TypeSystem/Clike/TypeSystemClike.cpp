@@ -54,7 +54,10 @@ TypeSystemClike::TypeSystemClike(llvm::StringRef name, clike::LanguageOpts opts)
     : m_display_name(name.str()), m_triple(opts.GetTriple()),
       m_context(std::move(opts)) {}
 
-TypeSystemClike::~TypeSystemClike() = default;
+TypeSystemClike::~TypeSystemClike() {
+  // The parsers refer to the members of this type system.
+  ClearSymbolFileParsers();
+}
 
 //===----------------------------------------------------------------------===//
 // Cross-instance locking (see the locking note in TypeSystemClike.h).
