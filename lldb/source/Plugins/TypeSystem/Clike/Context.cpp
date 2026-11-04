@@ -30,6 +30,24 @@ BuiltinType *Context::GetBuiltinType(llvm::StringRef name,
       builtin_types.GetAlignmentInBits(encoding, byte_size), encoding, format));
 }
 
+// The name of an unnamed record, like clang's TagDecl::printName.
+static std::string GetUnnamedRecordName(bool is_union, bool is_class_keyword) {
+  llvm::StringRef kind =
+      is_union ? "union" : (is_class_keyword ? "class" : "struct");
+  return ("(unnamed " + kind + ")").str();
+}
+
+RecordType *Context::CreateRecordType(const DeclarationContext &decl_context,
+                                      llvm::StringRef name,
+                                      std::optional<uint64_t> byte_size,
+                                      bool is_union, bool is_class_keyword) {
+  bool is_unnamed = name.empty();
+  Identifier id = GetIdentifier(
+      is_unnamed ? GetUnnamedRecordName(is_union, is_class_keyword) : name);
+  return Track(std::make_unique<StructType>(
+      id, decl_context, byte_size, is_union, is_class_keyword, is_unnamed));
+}
+
 PointerType *Context::CreatePointerType(TypeRef pointee_type) {
   // Unique pointer types like clang does, so independently formed `T *` types
   // compare equal (CompilerType equality is identity).
