@@ -1,4 +1,5 @@
 add_lldb_unittest(TypeSystemClikeUnitTests
+  BuilderTest.cpp
   BuiltinTypesTest.cpp
   ByteSizedTypeTest.cpp
   ContextTest.cpp
@@ -13,6 +14,7 @@ add_lldb_unittest(TypeSystemClikeUnitTests
   TypeSystemClikeBuiltinTest.cpp
   TypeSystemClikeChildrenTest.cpp
   TypeSystemClikeNameTest.cpp
+  TypeSystemClikeRecordQueriesTest.cpp
   TypeSystemClikeTest.cpp
   TypeSystemClikeThreadSafetyTest.cpp
   TypeTest.cpp

@@ -9,6 +9,7 @@
 #include "DWARFASTParserClike.h"
 
 #include "ClikeDWARFUtils.h"
+#include "ClikeRecordParser.h"
 
 #include "Plugins/SymbolFile/DWARF/DWARFASTParser.h"
 #include "Plugins/SymbolFile/DWARF/DWARFDIE.h"
@@ -48,7 +49,9 @@ using namespace lldb_private::plugin::dwarf::clike_dwarf;
 
 char DWARFASTParserClike::ID;
 
-DWARFASTParserClike::DWARFASTParserClike(TypeSystemClike &ts) : m_ts(ts) {}
+DWARFASTParserClike::DWARFASTParserClike(TypeSystemClike &ts)
+    : m_ts(ts),
+      m_record_parser(std::make_unique<ClikeRecordParser>(*this, ts)) {}
 
 DWARFASTParserClike::~DWARFASTParserClike() = default;
 
@@ -523,6 +526,11 @@ TypeSP DWARFASTParserClike::ParseTypeFromDWARF(const SymbolContext &sc,
   case DW_TAG_base_type:
     type_sp = ParseBaseType(die);
     break;
+  case DW_TAG_structure_type:
+  case DW_TAG_class_type:
+  case DW_TAG_union_type:
+    type_sp = m_record_parser->ParseStructureType(die);
+    break;
   case DW_TAG_pointer_type:
     type_sp = ParsePointerType(die);
     break;
@@ -555,7 +563,20 @@ TypeSP DWARFASTParserClike::ParseTypeFromDWARF(const SymbolContext &sc,
   return type_sp;
 }
 
+clike::Type *
+DWARFASTParserClike::ResolveReferencedType(const DWARFDIE &referencing_die,
+                                           const DWARFDIE &type_die) {
+  if (!type_die)
+    return nullptr;
+
+  Type *resolved = referencing_die.ResolveTypeUID(type_die);
+  if (!resolved)
+    return nullptr;
+  CompilerType forward = resolved->GetForwardCompilerType();
+  return TypeSystemClike::GetClikeType(forward.GetOpaqueQualType());
+}
+
 bool DWARFASTParserClike::CompleteTypeFromDWARF(
     const DWARFDIE &die, Type *type, const CompilerType &compiler_type) {
-  return false;
+  return m_record_parser->CompleteTypeFromDWARF(die, type, compiler_type);
 }
