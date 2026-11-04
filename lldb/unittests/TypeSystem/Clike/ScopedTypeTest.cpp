@@ -27,6 +27,7 @@ TEST(ScopedTypeTest, GlobalScope) {
   EXPECT_EQ(type.GetName(), "vector<int>");
   EXPECT_EQ(type.GetUnqualifiedName().GetName(), "vector<int>");
   EXPECT_EQ(&type.GetDeclContext(), &context.GetGlobalScope());
+  EXPECT_FALSE(type.IsUnnamed());
 }
 
 // An unnamed type (e.g. `enum { A } x;`) has an empty name and is not
