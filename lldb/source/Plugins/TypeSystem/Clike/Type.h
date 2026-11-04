@@ -233,6 +233,13 @@ public:
   /// The user-facing spelling of this type.
   virtual std::string GetDisplayName() const;
 
+  /// The display name of a pointer to this type, where \p sigil is the
+  /// pointer declarator (e.g. `*`).
+  virtual std::string GetPointeeDisplayName(llvm::StringRef sigil) const;
+
+  /// The name of a pointer to this type (see GetPointeeDisplayName).
+  virtual std::string GetPointeeName(llvm::StringRef sigil) const;
+
   /// Whether the name of a cv-qualified version of this type spells the
   /// cv-qualifiers. Matching TypeSystemClang's GetTypeName, they are only
   /// spelled for types whose name is printed from the QualType (builtins,
