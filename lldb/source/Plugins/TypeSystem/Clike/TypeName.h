@@ -42,6 +42,13 @@ class Type;
 /// (`int (*)(const char *)`), which have no "raw DWARF name" to preserve.
 std::string BuildDisplayName(const Type &t);
 
+/// Render a function signature in C declarator form, placing \p decl (e.g. ""
+/// for a plain function, "(*)" for a function pointer, "(^)" for a block
+/// pointer) between the return type and the parameter list:
+/// `int (*)(const char *)`. \p fn must be a function type (see
+/// Type::IsFunction).
+std::string BuildFunctionName(const Type &fn, llvm::StringRef decl);
+
 } // namespace clike
 } // namespace lldb_private
 
