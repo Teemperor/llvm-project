@@ -158,6 +158,7 @@ public:
   bool CanPassInRegisters(const CompilerType &type) override;
   bool SupportsLanguage(lldb::LanguageType language) override;
   bool GetCompleteType(lldb::opaque_compiler_type_t type) override;
+  bool IsForcefullyCompleted(lldb::opaque_compiler_type_t type) override;
   uint32_t GetPointerByteSize() override;
   CompilerType GetPointerDiffType(bool is_signed) override;
   CompilerType GetSizeType() override;
@@ -285,6 +286,9 @@ public:
   bool IsReferenceType(lldb::opaque_compiler_type_t type,
                        CompilerType *pointee_type, bool *is_rvalue) override;
 
+  CompilerType GetDirectNestedTypeWithName(lldb::opaque_compiler_type_t type,
+                                           llvm::StringRef name) override;
+
 private:
   friend class clike::Builder;
   friend class ::DWARFASTParserClike;
@@ -299,9 +303,15 @@ private:
     return LockSet(GetLockOrder(), /*exclusive=*/false);
   }
 
-  /// Completes the type \p type desugars to, assuming the write lock is
-  /// already held by the caller, and returns the desugared type.
+  /// Completes the record \p type desugars to from the debug info, if it
+  /// isn't complete yet, assuming the write lock is already held by the
+  /// caller. Returns the desugared type.
   clike::Type *CompleteTypeAssumingWriteLocked(clike::Type *type);
+
+  /// Completes \p type and every record it contains by value (as a field or
+  /// array element), as the alignment of a record depends on the
+  /// alignment of these members. Assumes the write lock is held.
+  void CompleteForAlignmentAssumingWriteLocked(clike::Type *type);
 
   /// GetBasicTypeFromAST, assuming the write lock is already held.
   CompilerType
@@ -312,6 +322,10 @@ private:
 
   /// GetDisplayTypeName, assuming the write lock is already held.
   std::string GetDisplayTypeNameAssumingWriteLocked(clike::Type *t);
+
+  /// Helper for DumpTypeDescription; assumes the write lock is already held.
+  void AppendMemberDeclAssumingWriteLocked(Stream &s, clike::Type *field_type,
+                                           llvm::StringRef name);
 
   bool IsIntegerTypeImpl(const clike::Type *type, bool &is_signed);
 
@@ -329,6 +343,19 @@ private:
   GetPointerChild(clike::Type *t, ExecutionContext *exe_ctx, size_t idx,
                   bool transparent_pointers, bool omit_empty_base_classes,
                   bool ignore_array_bounds, ValueObject *valobj);
+  ChildTypeInfo GetFieldChild(const clike::Field &field);
+
+  llvm::Expected<uint32_t>
+  GetIndexOfChildWithNameImpl(clike::Type *type, llvm::StringRef name,
+                              bool omit_empty_base_classes);
+
+  // Recursive worker for GetIndexOfChildMemberWithName. An unnamed (anonymous
+  // union/struct) field is transparently searched, as it injects its members
+  // into its immediately enclosing record.
+  size_t
+  GetIndexOfChildMemberWithNameImpl(clike::Type *type, llvm::StringRef name,
+                                    bool omit_empty_base_classes,
+                                    std::vector<uint32_t> &child_indexes);
 
   /// Recursive worker for GetFullyUnqualifiedType: strip top-level
   /// cv-qualifiers and recurse through pointer/array pointees so the whole
