@@ -155,6 +155,7 @@ private:
 
   // Helpers of CompleteTypeFromDWARF.
   struct RecordMemberInfo;
+  struct FieldLayoutState;
   static std::vector<RecordMemberInfo>
   ParseRecordChildren(const lldb_private::plugin::dwarf::DWARFDIE &die);
   static void ParseDataMember(const lldb_private::plugin::dwarf::DWARFDIE &die,
@@ -164,7 +165,13 @@ private:
   static void AddRecordMember(lldb_private::clike::Builder &ts,
                               lldb_private::clike::RecordType &record,
                               const RecordMemberInfo &member,
-                              lldb_private::clike::Type *member_type);
+                              lldb_private::clike::Type *member_type,
+                              FieldLayoutState &layout);
+  static void AddRecordField(lldb_private::clike::Builder &ts,
+                             lldb_private::clike::RecordType &record,
+                             const RecordMemberInfo &member,
+                             lldb_private::clike::Type &member_type,
+                             FieldLayoutState &layout);
 
   lldb_private::TypeSystemClike &m_ts;
 };
