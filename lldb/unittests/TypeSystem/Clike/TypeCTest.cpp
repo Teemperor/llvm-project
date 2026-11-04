@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Plugins/TypeSystem/Clike/C/ArrayType.h"
+#include "Plugins/TypeSystem/Clike/C/BlockPointerType.h"
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
 #include "Plugins/TypeSystem/Clike/C/EnumType.h"
 #include "Plugins/TypeSystem/Clike/C/FunctionType.h"
@@ -174,6 +175,24 @@ TEST_F(TypeCTest, PointerTransparency) {
   PointerType *void_ptr = context.CreatePointerType(TypeRef(*Void()));
   EXPECT_EQ(void_ptr->GetTransparentChildPointee(), nullptr);
   EXPECT_EQ(void_ptr->GetNamedMemberPointee(), nullptr);
+}
+
+// A pointer to a function is a function pointer; a block pointer never is, even
+// though it also points at a function type.
+TEST_F(TypeCTest, FunctionPointer) {
+  FunctionType *fn =
+      context.CreateFunctionType(TypeRef(*Int()), {}, /*is_variadic=*/false);
+  PointerType *fn_ptr = context.CreatePointerType(TypeRef(*fn));
+  EXPECT_TRUE(fn_ptr->IsFunctionPointer());
+
+  PointerType *int_ptr = context.CreatePointerType(TypeRef(*Int()));
+  EXPECT_FALSE(int_ptr->IsFunctionPointer());
+
+  BlockPointerType *block = context.CreateBlockPointerType(TypeRef(*fn));
+  EXPECT_FALSE(block->IsFunctionPointer());
+  EXPECT_TRUE(block->IsBlockPointer());
+  EXPECT_TRUE(block->IsPointer());
+  EXPECT_TRUE(llvm::isa<PointerType>(static_cast<Type *>(block)));
 }
 
 // A pointer to a record is a C++ construct (so class formatters fire); a
