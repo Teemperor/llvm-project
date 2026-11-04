@@ -1,9 +1,11 @@
 add_lldb_library(lldbPluginTypeSystemClike PLUGIN
+  Builder.cpp
   BuiltinTypes.cpp
   Context.cpp
   DeclarationContext.cpp
   Identifier.cpp
   LanguageOpts.cpp
+  ScratchTypeSystemClike.cpp
   Type.cpp
   TypeName.cpp
   TypeSystemClike.cpp
