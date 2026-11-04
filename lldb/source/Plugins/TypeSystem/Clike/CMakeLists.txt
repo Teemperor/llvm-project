@@ -7,9 +7,12 @@ add_lldb_library(lldbPluginTypeSystemClike PLUGIN
   LanguageOpts.cpp
   Locking.cpp
   ScratchTypeSystemClike.cpp
+  SugarType.cpp
   Type.cpp
   TypeName.cpp
   TypeSystemClike.cpp
+
+  C/TypedefType.cpp
 
   LINK_COMPONENTS
     Support
