@@ -612,6 +612,13 @@ void TypeSystemClike::DumpTypeDescription(lldb::opaque_compiler_type_t type,
   LockedType tt = GetTypeForWrite(type);
   if (!tt)
     return;
+  // Like TypeSystemClang, a typedef only prints "typedef <name>". This is
+  // checked before desugaring, unlike the cases below.
+  if (tt->GetTypedefedType()) {
+    s.PutCString("typedef ");
+    s.PutCString(GetTypeNameAssumingWriteLocked(*tt, /*BaseOnly=*/true));
+    return;
+  }
   clike::Type *t = Desugar(tt.get());
 
   // Anything else: just print its name.
@@ -746,12 +753,16 @@ bool TypeSystemClike::IsPolymorphicClass(lldb::opaque_compiler_type_t type) {
 }
 
 bool TypeSystemClike::IsTypedefType(lldb::opaque_compiler_type_t type) {
-  return false;
+  SharedLockedType t = GetTypeForRead(type);
+  return t && t->StripElaborated()->GetTypedefedType();
 }
 
 CompilerType
 TypeSystemClike::GetTypedefedType(lldb::opaque_compiler_type_t type) {
-  return CompilerType();
+  SharedLockedType t = GetTypeForRead(type);
+  if (!t)
+    return CompilerType();
+  return GetCompilerType(t->StripElaborated()->GetTypedefedType());
 }
 
 bool TypeSystemClike::IsVectorType(lldb::opaque_compiler_type_t type,
