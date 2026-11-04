@@ -13,6 +13,7 @@
 #include "lldb/Symbol/TypeSystem.h"
 #include "llvm/TargetParser/Triple.h"
 
+#include "Builder.h"
 #include "Context.h"
 
 #include <memory>
@@ -249,6 +250,8 @@ public:
                        CompilerType *pointee_type, bool *is_rvalue) override;
 
 private:
+  friend class clike::Builder;
+
   bool IsIntegerTypeImpl(const clike::Type *type, bool &is_signed);
 
   std::string m_display_name;
