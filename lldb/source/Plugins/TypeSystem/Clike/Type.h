@@ -444,6 +444,11 @@ public:
   /// True for anonymous structs and unions (`struct { int y; };`).
   virtual bool IsAnonymousStructOrUnion() const { return false; }
 
+  /// True for a type without a name in the source, e.g. the enum in
+  /// `enum { A } x;`. Its unqualified name is then a placeholder like clang's
+  /// TagDecl::printName (e.g. "(unnamed enum)").
+  virtual bool IsUnnamed() const { return false; }
+
   virtual uint32_t GetNumFields() const { return 0; }
   virtual const Field *GetFieldAtIndex(uint32_t idx) const { return nullptr; }
 
