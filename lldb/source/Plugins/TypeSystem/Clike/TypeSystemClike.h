@@ -402,6 +402,15 @@ private:
   /// its fields.
   clike::Type *CompleteTypeAssumingWriteLocked(clike::Type *type);
 
+  /// The instance that owns \p type (whose Context created it), or null if
+  /// that Context belongs to no instance. A query can reach a type another
+  /// instance owns -- e.g. a `-gmodules` record reached through a field of one
+  /// of our types -- and anything that has to go back to the debug info for
+  /// such a type must ask the owner: the type's DIE is in the owner's symbol
+  /// file, not ours. The owner's lock is part of the caller's lock set (see
+  /// GetLockOrder).
+  static TypeSystemClike *GetOwningTypeSystem(const clike::Type &type);
+
   /// Completes \p type and every record it contains by value (as a field or
   /// array element), as the alignment of a record depends on the
   /// alignment of these members. Assumes the write lock is held.
@@ -476,28 +485,71 @@ private:
   friend class clike::LockSet;
 
 protected:
-  /// Populate \p out with the instances a query rooted here may reach, in any
-  /// order and possibly with duplicates -- GetLockOrder sorts and dedups.
-  /// Must not take any TypeSystemClike lock: it runs before they are acquired.
-  /// Called with m_lock_order_mutex held.
-  ///
-  /// The base implementation contributes this instance.
+  /// Append the instances a query rooted here may reach, in any order. Called
+  /// with m_lock_order_mutex held and must not take any TypeSystemClike lock.
+  /// The base adds `this` and the type systems of the Clang modules its symbol
+  /// file imports, which the DWARF lists without parsing any type.
   virtual void
   AppendLockOrder(llvm::SmallVectorImpl<TypeSystemClike *> &out) const;
 
-  /// Whether AppendLockOrder can return a different set over time, in which
-  /// case GetLockOrder must recompute on every call instead of caching.
-  virtual bool HasDynamicLockOrder() const { return false; }
+  /// Whether the cached lock order is stale for a reason the global epoch (see
+  /// BumpLockOrderEpoch) doesn't capture. Called on every GetLockOrder with
+  /// m_lock_order_mutex held, so it must be cheap.
+  virtual bool IsLockOrderStale() const { return false; }
+
+  /// Invalidate every instance's cached lock order (recomputing it per query
+  /// is too expensive). Called when an input to some instance's set may change:
+  /// a scratch instance (un)registers or sees its image list change, or an
+  /// instance computes its first lock order or is destroyed.
+  static void BumpLockOrderEpoch();
+
+  /// Append every TypeSystemClike \p module already has to \p out. Shared by
+  /// the base AppendLockOrder (for imported Clang modules) and the scratch
+  /// override (for the target's images).
+  static void
+  AppendClikeTypeSystemsOf(Module &module,
+                           llvm::SmallVectorImpl<TypeSystemClike *> &out);
+
+  /// Like AppendClikeTypeSystemsOf, but creates \p module's TypeSystemClike if
+  /// missing. Used for imported Clang modules, whose type system is otherwise
+  /// only created by the first query reaching into them, i.e. it would be
+  /// missing from the set exactly when it is first needed.
+  static void AppendOrCreateClikeTypeSystemOf(
+      Module &module, llvm::SmallVectorImpl<TypeSystemClike *> &out);
+
+  /// Append the type systems of the Clang modules \p ts imports, as found by
+  /// its last AppendLockOrder. Used by the scratch AppendLockOrder, so it must
+  /// not go through GetLockOrder: taking another m_lock_order_mutex there would
+  /// invert the order in which module instances take the scratch's.
+  static void
+  AppendImportedTypeSystemsOf(const TypeSystemClike &ts,
+                              llvm::SmallVectorImpl<TypeSystemClike *> &out);
+
+  /// Every live scratch instance, so a module instance can find the scratches
+  /// that may reach it before locking. A Module belongs to any number of
+  /// Targets and can't find them itself, so scratches register on creation.
+  static void RegisterScratchInstance(TypeSystemClike *scratch);
+  static void UnregisterScratchInstance(TypeSystemClike *scratch);
+  static llvm::SmallVector<TypeSystemClike *, 2> GetScratchInstances();
 
 private:
-  /// GetLockOrder's cache, used only when !HasDynamicLockOrder().
+  /// GetLockOrder's cache, valid while the global lock-order epoch still
+  /// equals m_lock_order_epoch, the symbol file is still
+  /// m_lock_order_sym_file and !IsLockOrderStale().
   mutable llvm::SmallVector<TypeSystemClike *, 4> m_lock_order;
   mutable bool m_lock_order_valid = false;
+  mutable uint64_t m_lock_order_epoch = 0;
+  mutable SymbolFile *m_lock_order_sym_file = nullptr;
 
   /// Guards m_lock_order only. Separate from m_mutex, and never held while any
   /// m_mutex is: the lock order has to be readable before the locks it
   /// describes are taken.
   mutable std::mutex m_lock_order_mutex;
+
+  /// See AppendImportedTypeSystemsOf. Guarded by m_imported_mutex, a leaf lock:
+  /// nothing else is ever acquired while holding it.
+  mutable llvm::SmallVector<TypeSystemClike *, 4> m_imported_type_systems;
+  mutable std::mutex m_imported_mutex;
 };
 
 } // namespace lldb_private
