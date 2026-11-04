@@ -100,6 +100,7 @@ class LoadUnloadTestCase(TestBase):
     @expectedFailureAll(oslist=["freebsd", "linux", "netbsd"])
     @skipIfRemote
     @requirePOSIX  # Windows doesn't have dlopen and friends, dynamic libraries work differently
+    @add_test_categories(["typesystem-clike"])
     def test_modules_search_paths(self):
         """Test target modules list after loading a different copy of the library libd.dylib, and verifies that it works with 'target modules search-paths add'."""
         if self.platformIsDarwin():
@@ -158,6 +159,7 @@ class LoadUnloadTestCase(TestBase):
     @expectedFailureAndroid  # wrong source file shows up for hidden library
     @requirePOSIX  # Windows doesn't have dlopen and friends, dynamic libraries work differently
     @skipIfDarwinEmbedded
+    @add_test_categories(["typesystem-clike"])
     def test_dyld_library_path(self):
         """Test (DY)LD_LIBRARY_PATH after moving libd.dylib, which defines d_function, somewhere else."""
         self.copy_shlibs_to_remote(hidden_dir=True)
@@ -216,6 +218,7 @@ class LoadUnloadTestCase(TestBase):
         bugnumber="llvm.org/pr25805", hostoslist=["windows"], triple=".*-android"
     )
     @expectedFailureAll(oslist=["windows"])  # process load not implemented
+    @add_test_categories(["typesystem-clike"])
     def test_lldb_process_load_and_unload_commands(self):
         self.setSvr4Support(False)
         self.run_lldb_process_load_and_unload_commands()
@@ -224,6 +227,7 @@ class LoadUnloadTestCase(TestBase):
         bugnumber="llvm.org/pr25805", hostoslist=["windows"], triple=".*-android"
     )
     @expectedFailureAll(oslist=["windows"])  # process load not implemented
+    @add_test_categories(["typesystem-clike"])
     def test_lldb_process_load_and_unload_commands_with_svr4(self):
         self.setSvr4Support(True)
         self.run_lldb_process_load_and_unload_commands()
@@ -319,11 +323,13 @@ class LoadUnloadTestCase(TestBase):
         self.runCmd("process continue")
 
     @expectedFailureAll(oslist=["windows"])  # breakpoint not hit
+    @add_test_categories(["typesystem-clike"])
     def test_load_unload(self):
         self.setSvr4Support(False)
         self.run_load_unload()
 
     @expectedFailureAll(oslist=["windows"])  # breakpoint not hit
+    @add_test_categories(["typesystem-clike"])
     def test_load_unload_with_svr4(self):
         self.setSvr4Support(True)
         self.run_load_unload()
@@ -365,10 +371,12 @@ class LoadUnloadTestCase(TestBase):
         # The breakpoint should have a hit count of 2.
         lldbutil.check_breakpoint(self, bpno=1, expected_hit_count=2)
 
+    @add_test_categories(["typesystem-clike"])
     def test_step_over_load(self):
         self.setSvr4Support(False)
         self.run_step_over_load()
 
+    @add_test_categories(["typesystem-clike"])
     def test_step_over_load_with_svr4(self):
         self.setSvr4Support(True)
         self.run_step_over_load()
@@ -411,6 +419,7 @@ class LoadUnloadTestCase(TestBase):
         remote=False,
     )
     @expectedFailureAll(oslist=["windows"], archs=["aarch64"])
+    @add_test_categories(["typesystem-clike"])
     def test_static_init_during_load(self):
         """Test that we can set breakpoints correctly in static initializers"""
         self.copy_shlibs_to_remote()
