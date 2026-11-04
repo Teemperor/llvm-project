@@ -14,11 +14,13 @@
 #include "Plugins/SymbolFile/DWARF/DWARFDIE.h"
 #include "Plugins/SymbolFile/DWARF/DWARFDeclContext.h"
 #include "Plugins/SymbolFile/DWARF/DWARFDefines.h"
+#include "Plugins/SymbolFile/DWARF/DWARFFormValue.h"
 #include "Plugins/SymbolFile/DWARF/DWARFUnit.h"
 #include "Plugins/SymbolFile/DWARF/SymbolFileDWARF.h"
 
 #include "Plugins/TypeSystem/Clike/Builder.h"
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
+#include "Plugins/TypeSystem/Clike/C/EnumType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
@@ -400,6 +402,73 @@ TypeSP DWARFASTParserClike::ParseAtomicType(const DWARFDIE &die) {
                          Type::ResolveState::Full);
 }
 
+TypeSP DWARFASTParserClike::ParseEnum(const DWARFDIE &die) {
+  SymbolFileDWARF *dwarf = die.GetDWARF();
+  std::string name = GetDIEQualifiedName(die);
+  std::optional<uint64_t> byte_size =
+      die.GetAttributeValueAsOptionalUnsigned(DW_AT_byte_size);
+  bool is_scoped = die.GetAttributeValueAsUnsigned(DW_AT_enum_class, 0) != 0;
+
+  // The enum's underlying integer type, if the producer recorded one.
+  DWARFDIE underlying_die = die.GetAttributeValueAsReferenceDIE(DW_AT_type);
+  CompilerType underlying_type;
+  if (underlying_die) {
+    if (Type *underlying = die.ResolveTypeUID(underlying_die))
+      underlying_type = underlying->GetForwardCompilerType();
+  }
+
+  // An opaque/forward-declared enum carries neither a DW_AT_byte_size nor an
+  // underlying type. C enums default to `int`, so fall back to that (mirroring
+  // TypeSystemClang) -- otherwise a pointer to such an enum has an unknown-size
+  // pointee and can't be dereferenced (e.g. to report "<parent is NULL>").
+  if (!byte_size) {
+    if (underlying_type)
+      byte_size =
+          llvm::expectedToOptional(underlying_type.GetByteSize(nullptr));
+    if (!byte_size)
+      byte_size = 4;
+  }
+
+  // An enum always has an integer type backing it (see EnumType), so supply
+  // the one C would have chosen when the producer recorded none: a signed
+  // integer of the recorded width, or plain `int` when there was no width
+  // either. Mirrors DWARFASTParserClang::ParseEnum.
+  if (!underlying_type)
+    underlying_type = m_ts.GetBuiltinTypeForEncodingAndBitSize(
+        lldb::eEncodingSint, *byte_size * 8);
+
+  CompilerType enum_type;
+  {
+    clike::Builder ts(m_ts);
+    // Enumerators are few and cheap, so parse them eagerly here rather than
+    // deferring to lazy completion.
+    std::vector<clike::Enumerator> enumerators;
+    bool is_signed = true;
+    underlying_type.IsIntegerType(is_signed);
+    for (DWARFDIE child : die.children()) {
+      if (child.Tag() != DW_TAG_enumerator)
+        continue;
+      const char *enumerator_name = child.GetName();
+      if (!enumerator_name || !enumerator_name[0])
+        continue;
+      llvm::APInt value(*byte_size * 8, 0);
+      if (std::optional<DWARFFormValue> form_value =
+              child.find(DW_AT_const_value))
+        value = ExtractConstValue(*form_value, *byte_size * 8, is_signed);
+      enumerators.emplace_back(ts.GetIdentifier(enumerator_name),
+                               std::move(value));
+    }
+    enum_type = ts.CreateEnumType(
+        ts.GetGlobalScope(), GetDIEUnqualifiedName(die), byte_size,
+        underlying_type, is_scoped, std::move(enumerators));
+  }
+
+  Declaration decl = GetDIEDeclaration(die);
+  return dwarf->MakeType(die.GetID(), name, byte_size, /*context=*/nullptr,
+                         underlying_die.GetID(), Type::eEncodingIsUID, decl,
+                         enum_type, Type::ResolveState::Full);
+}
+
 /// The oldest DWARF version TypeSystemClike supports. DWARF <4 encodes a few
 /// language features such a bitfields in a way that would make a DWARF 4/5
 /// parser produce wrong output, so reject them.
@@ -467,6 +536,9 @@ TypeSP DWARFASTParserClike::ParseTypeFromDWARF(const SymbolContext &sc,
     break;
   case DW_TAG_atomic_type:
     type_sp = ParseAtomicType(die);
+    break;
+  case DW_TAG_enumeration_type:
+    type_sp = ParseEnum(die);
     break;
   case DW_TAG_unspecified_type:
     type_sp = ParseUnspecifiedType(die);
