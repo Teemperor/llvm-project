@@ -119,6 +119,8 @@ private:
   lldb::TypeSP
   ParseUnspecifiedType(const lldb_private::plugin::dwarf::DWARFDIE &die);
   lldb::TypeSP
+  ParseStructureType(const lldb_private::plugin::dwarf::DWARFDIE &die);
+  lldb::TypeSP
   ParsePointerType(const lldb_private::plugin::dwarf::DWARFDIE &die);
   lldb::TypeSP ParseTypedef(const lldb_private::plugin::dwarf::DWARFDIE &die);
   lldb::TypeSP
@@ -126,6 +128,26 @@ private:
   lldb::TypeSP
   ParseAtomicType(const lldb_private::plugin::dwarf::DWARFDIE &die);
   lldb::TypeSP ParseEnum(const lldb_private::plugin::dwarf::DWARFDIE &die);
+
+  /// Resolve a DWARF type reference to its TypeSystemClike node, or nullptr.
+  /// May run on a worker thread while completing a record, so it accesses the
+  /// type system through TypeSystemClike's lock.
+  lldb_private::clike::Type *ResolveReferencedType(
+      const lldb_private::plugin::dwarf::DWARFDIE &referencing_die,
+      const lldb_private::plugin::dwarf::DWARFDIE &type_die);
+
+  // Helpers of CompleteTypeFromDWARF.
+  struct RecordMemberInfo;
+  static std::vector<RecordMemberInfo>
+  ParseRecordChildren(const lldb_private::plugin::dwarf::DWARFDIE &die);
+  static void ParseDataMember(const lldb_private::plugin::dwarf::DWARFDIE &die,
+                              std::vector<RecordMemberInfo> &members);
+  std::vector<lldb_private::clike::Type *>
+  ResolveMemberTypes(llvm::ArrayRef<RecordMemberInfo> members);
+  static void AddRecordMember(lldb_private::clike::Builder &ts,
+                              lldb_private::clike::RecordType &record,
+                              const RecordMemberInfo &member,
+                              lldb_private::clike::Type *member_type);
 
   lldb_private::TypeSystemClike &m_ts;
 };

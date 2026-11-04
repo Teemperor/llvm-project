@@ -30,6 +30,20 @@ struct TypeSystemClikeThreadSafetyTest : public testing::Test {
     return builder.GetBuiltinType("int", 4, lldb::eEncodingSint,
                                   lldb::eFormatDecimal);
   }
+
+  /// Create a complete record with one `int` field named `x`.
+  CompilerType MakeRecordWithField(llvm::StringRef record_name,
+                                   llvm::StringRef field_name) {
+    CompilerType record =
+        builder.CreateRecordType(builder.GetGlobalScope(), record_name, 4);
+    auto *r = llvm::cast<RecordType>(
+        static_cast<clike::Type *>(record.GetOpaqueQualType()));
+    builder.AddField(*r, builder.GetIdentifier(field_name),
+                     static_cast<clike::Type *>(GetInt().GetOpaqueQualType()),
+                     0);
+    builder.SetRecordComplete(*r);
+    return record;
+  }
 };
 } // namespace
 
@@ -59,6 +73,57 @@ TEST_F(TypeSystemClikeThreadSafetyTest, ConcurrentBuiltinQueries) {
         if (ts->GetTypeName(int_type, /*BaseOnly=*/false) != "int")
           failed = true;
         if (!ts->GetBuiltinTypeForEncodingAndBitSize(lldb::eEncodingSint, 32))
+          failed = true;
+      }
+    });
+  }
+
+  for (std::thread &t : threads)
+    t.join();
+
+  EXPECT_FALSE(failed);
+}
+
+// Writers (GetPointerType) and readers (IsPointerOrReferenceType, GetNumFields,
+// ...) run concurrently on the same record. This can't prove race freedom
+// without TSan, but lock bugs such as re-entering a lock on the same thread
+// reliably hang the test.
+TEST_F(TypeSystemClikeThreadSafetyTest, ConcurrentReadersAndWriters) {
+  CompilerType record = MakeRecordWithField("Foo", "x");
+  lldb::opaque_compiler_type_t record_type = record.GetOpaqueQualType();
+
+  constexpr int kNumWriterThreads = 4;
+  constexpr int kNumReaderThreads = 4;
+  constexpr int kIterations = 500;
+
+  std::atomic<bool> failed{false};
+  std::vector<std::thread> threads;
+
+  for (int i = 0; i < kNumWriterThreads; ++i) {
+    threads.emplace_back([&] {
+      for (int j = 0; j < kIterations; ++j) {
+        CompilerType ptr = ts->GetPointerType(record_type);
+        if (!ptr || !ts->IsPointerType(ptr.GetOpaqueQualType(), nullptr))
+          failed = true;
+      }
+    });
+  }
+  for (int i = 0; i < kNumReaderThreads; ++i) {
+    threads.emplace_back([&] {
+      for (int j = 0; j < kIterations; ++j) {
+        if (ts->IsPointerOrReferenceType(record_type, nullptr))
+          failed = true;
+        if (ts->GetTypeClass(record_type) == lldb::eTypeClassInvalid)
+          failed = true;
+        if (ts->GetNumFields(record_type) != 1)
+          failed = true;
+        std::string name;
+        uint64_t bit_offset = 0;
+        uint32_t bitfield_size = 0;
+        bool is_bitfield = false;
+        ts->GetFieldAtIndex(record_type, 0, name, &bit_offset, &bitfield_size,
+                            &is_bitfield);
+        if (name != "x")
           failed = true;
       }
     });
