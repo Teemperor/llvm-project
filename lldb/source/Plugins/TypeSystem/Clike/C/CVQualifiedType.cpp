@@ -22,6 +22,18 @@ CVQualifiedType::GetDisplayName(const DisplayNameOptions &opts) const {
   if (m_is_volatile)
     qualifier += qualifier.empty() ? "volatile" : " volatile";
   std::string underlying = GetUnderlyingType()->GetDisplayName(opts);
+  // A cv-qualifier on a pointer itself is a declarator suffix (`T *const`),
+  // not a prefix (`const T *`, which would instead qualify the pointee) --
+  // matching clang's own type printer. This only applies to the pointer
+  // directly under this qualifier: a qualified pointee (`const T *const`) has
+  // already rendered its own leading `const` as part of `underlying` (via the
+  // pointee's own CVQualifiedType), so no double-prefixing happens here.
+  if (GetUnderlyingType()->IsPointer()) {
+    // No space between the `*` and the qualifier (`T *const`), matching
+    // clang's declarator-suffix spelling.
+    const bool tight = !underlying.empty() && underlying.back() == '*';
+    return underlying + (tight ? "" : " ") + qualifier;
+  }
   return qualifier + (qualifier.empty() ? "" : " ") + underlying;
 }
 
