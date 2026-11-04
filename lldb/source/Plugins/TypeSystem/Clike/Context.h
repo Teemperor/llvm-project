@@ -18,6 +18,7 @@
 #include "C/ArrayType.h"
 #include "C/CVQualifiedType.h"
 #include "C/EnumType.h"
+#include "C/FunctionType.h"
 #include "C/PointerType.h"
 #include "C/StructType.h"
 #include "C/TypedefType.h"
@@ -123,6 +124,15 @@ public:
                            TypeRef underlying_type, bool is_scoped,
                            std::vector<Enumerator> enumerators = {},
                            Identifier unqualified_name = Identifier());
+
+  /// Create a function type. \p param_names may be shorter than \p params,
+  /// leaving the rest unnamed. See FunctionType::UseVoidForEmptyParams for
+  /// \p use_void_for_empty_params.
+  FunctionType *CreateFunctionType(TypeRef return_type,
+                                   llvm::ArrayRef<TypeRef> params,
+                                   bool is_variadic,
+                                   bool use_void_for_empty_params = false,
+                                   llvm::ArrayRef<Identifier> param_names = {});
 
   /// Structural mutation of already-created record types. These are the gated
   /// entry points for the mutations that happen during lazy completion; the
