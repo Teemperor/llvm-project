@@ -10038,6 +10038,16 @@ void ScratchTypeSystemClang::Finalize() {
 }
 
 TypeSystemClangSP
+ScratchTypeSystemClang::GetAuxiliaryForTarget(Target &target) {
+  lldb::TypeSystemSP aux_sp = target.GetOrCreateAuxiliaryClangScratchAST(
+      [&target]() -> lldb::TypeSystemSP {
+        return std::make_shared<ScratchTypeSystemClang>(
+            target, target.GetArchitecture().GetTriple());
+      });
+  return std::static_pointer_cast<TypeSystemClang>(aux_sp);
+}
+
+TypeSystemClangSP
 ScratchTypeSystemClang::GetForTarget(Target &target,
                                      std::optional<IsolatedASTKind> ast_kind,
                                      bool create_on_demand) {
@@ -10051,8 +10061,13 @@ ScratchTypeSystemClang::GetForTarget(Target &target,
   auto ts_sp = *type_system_or_err;
   ScratchTypeSystemClang *scratch_ast =
       llvm::dyn_cast_or_null<ScratchTypeSystemClang>(ts_sp.get());
-  if (!scratch_ast)
-    return nullptr;
+  if (!scratch_ast) {
+    // TypeSystemClike may own the eLanguageTypeC scratch slot. Hand out a
+    // target-scoped auxiliary Clang scratch AST without sub-ASTs instead.
+    if (ast_kind != DefaultAST || !create_on_demand)
+      return nullptr;
+    return GetAuxiliaryForTarget(target);
+  }
   // If no dedicated sub-AST was requested, just return the main AST.
   if (ast_kind == DefaultAST)
     return std::static_pointer_cast<TypeSystemClang>(ts_sp);
