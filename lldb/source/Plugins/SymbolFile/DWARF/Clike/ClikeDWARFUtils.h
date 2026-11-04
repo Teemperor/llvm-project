@@ -13,6 +13,7 @@
 
 #include "lldb/Core/Declaration.h"
 
+#include "llvm/ADT/APSInt.h"
 #include "llvm/DebugInfo/DWARF/DWARFTypePrinter.h"
 
 #include <string>
@@ -41,6 +42,11 @@ std::string GetDIEQualifiedName(const DWARFDIE &die);
 /// them (e.g. "FwdTemplateClass<int>"). TypeSystemClike stores the scope
 /// separately (see clike::ScopedType).
 std::string GetDIEUnqualifiedName(const DWARFDIE &die);
+
+/// Read the integral DW_AT_const_value \p form_value as a \p bit_width wide
+/// value. Values wider than 64 bits are encoded as a block of bytes.
+llvm::APSInt ExtractConstValue(const DWARFFormValue &form_value,
+                               unsigned bit_width, bool is_signed);
 
 } // namespace lldb_private::plugin::dwarf::clike_dwarf
 

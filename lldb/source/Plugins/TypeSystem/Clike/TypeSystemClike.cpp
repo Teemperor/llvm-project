@@ -17,6 +17,7 @@
 #include "lldb/Utility/DataExtractor.h"
 #include "lldb/Utility/Stream.h"
 #include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/MathExtras.h"
 
 #include <optional>
@@ -214,7 +215,23 @@ bool TypeSystemClike::IsIntegerTypeImpl(const clike::Type &type,
 
 bool TypeSystemClike::IsScopedEnumerationType(
     lldb::opaque_compiler_type_t type) {
-  return false;
+  SharedLockedType t = GetTypeForRead(type);
+  if (!t)
+    return false;
+  return Desugar(t.get())->IsScopedEnumeration();
+}
+
+bool TypeSystemClike::IsEnumerationType(lldb::opaque_compiler_type_t type,
+                                        bool &is_signed) {
+  is_signed = false;
+  SharedLockedType t = GetTypeForRead(type);
+  if (!t)
+    return false;
+  clike::Type *integer_type = Desugar(t.get())->GetEnumerationIntegerType();
+  if (!integer_type)
+    return false;
+  is_signed = integer_type->GetEncoding() == lldb::eEncodingSint;
+  return true;
 }
 
 bool TypeSystemClike::IsPossibleDynamicType(lldb::opaque_compiler_type_t type,
@@ -409,7 +426,39 @@ TypeSystemClike::GetCanonicalType(lldb::opaque_compiler_type_t type) {
 
 CompilerType
 TypeSystemClike::GetEnumerationIntegerType(lldb::opaque_compiler_type_t type) {
-  return CompilerType();
+  SharedLockedType t = GetTypeForRead(type);
+  if (!t)
+    return CompilerType();
+  return GetCompilerType(Desugar(t.get())->GetEnumerationIntegerType());
+}
+
+void TypeSystemClike::ForEachEnumerator(
+    lldb::opaque_compiler_type_t type,
+    std::function<bool(const CompilerType &integer_type, llvm::StringRef name,
+                       const llvm::APSInt &value)> const &callback) {
+  SharedLockedType t = GetTypeForRead(type);
+  if (!t)
+    return;
+  const clike::Type *enum_type = Desugar(t.get());
+  clike::Type *underlying = enum_type->GetEnumerationIntegerType();
+  if (!underlying)
+    return;
+
+  CompilerType integer_type = GetCompilerType(underlying);
+  const bool is_signed = underlying->GetEncoding() == lldb::eEncodingSint;
+  // Enumerator values are raw bits; extend them using the underlying type's
+  // width and signedness. Don't use integer_type.GetByteSize(), which would
+  // re-acquire the lock held above.
+  unsigned bit_width = 64;
+  if (std::optional<uint64_t> byte_size = underlying->GetByteSize())
+    bit_width = static_cast<unsigned>(*byte_size * 8);
+
+  for (const clike::Enumerator &enumerator : enum_type->GetEnumerators()) {
+    llvm::APSInt value =
+        llvm::APSInt(enumerator.GetValue(), !is_signed).extOrTrunc(bit_width);
+    if (!callback(integer_type, enumerator.GetName().GetName(), value))
+      break;
+  }
 }
 
 int TypeSystemClike::GetFunctionArgumentCount(
@@ -565,6 +614,31 @@ TypeSystemClike::GetPromotedIntegerType(lldb::opaque_compiler_type_t type) {
       GetBasicTypeFromASTAssumingWriteLocked(lldb::eBasicTypeInt);
   std::optional<uint64_t> int_size =
       GetClikeType(int_type.GetOpaqueQualType())->GetByteSize();
+
+  // Like Clang, promote an unscoped enum without fixed underlying type to int,
+  // or to unsigned int if int can't represent all enumerator values,
+  // regardless of the signedness of the DWARF underlying type.
+  const clike::Type *enum_type = Desugar(tt.get());
+  if (clike::Type *enum_integer_type = enum_type->GetEnumerationIntegerType()) {
+    bool needs_unsigned = false;
+    if (int_size) {
+      const unsigned int_bits = *int_size * 8;
+      const bool enum_signed =
+          enum_integer_type->GetEncoding() == lldb::eEncodingSint;
+      for (const clike::Enumerator &e : enum_type->GetEnumerators()) {
+        // int can represent [-2^(n-1), 2^(n-1) - 1].
+        const llvm::APInt &v = e.GetValue();
+        if (enum_signed ? !v.isSignedIntN(int_bits) : !v.isIntN(int_bits - 1)) {
+          needs_unsigned = true;
+          break;
+        }
+      }
+    }
+    if (needs_unsigned)
+      return GetBasicTypeFromASTAssumingWriteLocked(
+          lldb::eBasicTypeUnsignedInt);
+    return int_type;
+  }
 
   // The result of integer promotion is `int` if int can represent all values
   // of the source type, otherwise `unsigned int`. Compare byte sizes and
@@ -735,6 +809,113 @@ LLVM_DUMP_METHOD void
 TypeSystemClike::dump(lldb::opaque_compiler_type_t type) const {}
 #endif
 
+/// Render an enum value as an enumerator name when it matches one exactly. For
+/// a "bitfield/flag" enum (every enumerator is a single bit or a union of
+/// previously-seen bits) a combined value is decomposed into `A | B`. Mirrors
+/// TypeSystemClang's DumpEnumValue.
+static bool DumpEnumValue(const clike::Type &enum_type, Stream &s,
+                          const DataExtractor &data, lldb::offset_t byte_offset,
+                          size_t byte_size, uint32_t bitfield_bit_offset,
+                          uint32_t bitfield_bit_size) {
+  const bool is_signed = enum_type.GetEnumerationIntegerType()->GetEncoding() ==
+                         lldb::eEncodingSint;
+  const unsigned bit_width = byte_size * 8;
+  Scalar scalar;
+  if (!byte_size ||
+      scalar
+          .SetValueFromData(
+              DataExtractor(data, byte_offset, byte_size),
+              is_signed ? lldb::eEncodingSint : lldb::eEncodingUint, byte_size)
+          .Fail())
+    return false;
+  llvm::APInt value = scalar.GetAPSInt();
+  // The unsigned bits are used for flags; the (sign-extended if signed) value
+  // for matching enumerators and printing numerically.
+  llvm::APInt uvalue = value;
+  if (bitfield_bit_size) {
+    unsigned lsb = data.GetByteOrder() == lldb::eByteOrderBig
+                       ? bit_width - bitfield_bit_offset - bitfield_bit_size
+                       : bitfield_bit_offset;
+    llvm::APInt bits = value.lshr(lsb).trunc(bitfield_bit_size);
+    uvalue = bits.zext(bit_width);
+    value = is_signed ? bits.sext(bit_width) : uvalue;
+  }
+
+  bool can_be_bitfield = true;
+  llvm::APInt covered_bits(bit_width, 0);
+  int num_enumerators = 0;
+
+  // Look for an exact match while applying the bitfield heuristic: an enum is
+  // likely a flag set if every enumerator is a single bit or a superset of the
+  // bits seen so far.
+  llvm::ArrayRef<clike::Enumerator> enumerators = enum_type.GetEnumerators();
+  if (enumerators.empty())
+    can_be_bitfield = false;
+  auto get_bits = [&](const clike::Enumerator &e) {
+    return llvm::APSInt(e.GetValue(), !is_signed).extOrTrunc(bit_width);
+  };
+  for (const clike::Enumerator &enumerator : enumerators) {
+    llvm::APInt val = get_bits(enumerator);
+    if (val.popcount() != 1 && !(val & ~covered_bits).isZero())
+      can_be_bitfield = false;
+    covered_bits |= val;
+    ++num_enumerators;
+    if (val == value) {
+      s.PutCString(enumerator.GetName().GetName());
+      return true;
+    }
+  }
+
+  // No exact match and this isn't a flag enum: print the value numerically.
+  if (!can_be_bitfield) {
+    s << llvm::toString(value, 10, is_signed);
+    return true;
+  }
+
+  auto print_hex = [&s](const llvm::APInt &v) {
+    s << "0x"
+      << llvm::toString(v, 16, /*Signed=*/false,
+                        /*formatAsCLiteral=*/false,
+                        /*UpperCase=*/false);
+  };
+  if (uvalue.isZero()) {
+    // Flag enum, but the value is 0 and matched no enumerator above.
+    print_hex(uvalue);
+    return true;
+  }
+
+  llvm::APInt remaining_value = uvalue;
+  std::vector<std::pair<llvm::APInt, llvm::StringRef>> values;
+  values.reserve(num_enumerators);
+  for (const clike::Enumerator &enumerator : enumerators) {
+    llvm::APInt val = get_bits(enumerator);
+    if (!val.isZero())
+      values.emplace_back(val, enumerator.GetName().GetName());
+  }
+
+  // Sort by descending population count (stably) so that in
+  // `enum { A, B, ALL = A|B }` we emit ALL before A/B, and `A | C` keeps the
+  // declaration order for equal popcounts.
+  llvm::stable_sort(values, [](const auto &a, const auto &b) {
+    return a.first.popcount() > b.first.popcount();
+  });
+
+  for (const auto &val : values) {
+    if ((remaining_value & val.first) != val.first)
+      continue;
+    remaining_value &= ~val.first;
+    s.PutCString(val.second);
+    if (!remaining_value.isZero())
+      s.PutCString(" | ");
+  }
+
+  // Print any bits not covered by an enumerator as hex.
+  if (!remaining_value.isZero())
+    print_hex(remaining_value);
+
+  return true;
+}
+
 bool TypeSystemClike::DumpTypeValue(
     lldb::opaque_compiler_type_t type, Stream &s, lldb::Format format,
     const DataExtractor &data, lldb::offset_t data_offset,
@@ -749,6 +930,13 @@ bool TypeSystemClike::DumpTypeValue(
     return false;
   if (format == lldb::eFormatDefault)
     format = t->GetFormat();
+  // Enumerations: show the enumerator name when possible rather than the raw
+  // integer value.
+  if (t->GetEnumerationIntegerType()) {
+    if (format == lldb::eFormatEnum)
+      return DumpEnumValue(*t, s, data, data_offset, data_byte_size,
+                           bitfield_bit_offset, bitfield_bit_size);
+  }
 
   // Support larger data types as series of characters.
   uint32_t item_count = 1;
@@ -799,6 +987,25 @@ void TypeSystemClike::DumpTypeDescription(lldb::opaque_compiler_type_t type,
     return;
   }
   clike::Type *t = Desugar(tt.get());
+
+  if (clike::Type *enum_integer_type = t->GetEnumerationIntegerType()) {
+    // Scoped enums (`enum class`) print their tag so the definition matches C++
+    // source form. The class/struct distinction is not modeled, so scoped enums
+    // always use `class` (clang's default spelling).
+    const char *scope = t->IsScopedEnumeration() ? " class" : "";
+    s.Printf("enum%s %s {\n", scope,
+             GetTypeNameAssumingWriteLocked(*t, /*BaseOnly=*/false).c_str());
+    const bool is_signed =
+        enum_integer_type->GetEncoding() == lldb::eEncodingSint;
+    for (const clike::Enumerator &e : t->GetEnumerators()) {
+      llvm::SmallString<40> value;
+      e.GetValue().toString(value, /*Radix=*/10, is_signed);
+      s.Printf("    %s = %s,\n", e.GetName().GetName().str().c_str(),
+               value.c_str());
+    }
+    s.PutCString("}");
+    return;
+  }
 
   // The current type description is just type type name.
   std::string name = GetTypeNameAssumingWriteLocked(*t, /*BaseOnly=*/false);

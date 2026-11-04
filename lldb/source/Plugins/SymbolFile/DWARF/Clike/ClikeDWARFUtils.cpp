@@ -10,11 +10,15 @@
 
 #include "Plugins/SymbolFile/DWARF/DWARFDIE.h"
 #include "Plugins/SymbolFile/DWARF/DWARFDefines.h"
+#include "Plugins/SymbolFile/DWARF/DWARFFormValue.h"
 #include "Plugins/SymbolFile/DWARF/DWARFUnit.h"
 
 #include "lldb/Core/Declaration.h"
 #include "lldb/Symbol/CompileUnit.h"
+#include "lldb/Utility/DataExtractor.h"
+#include "lldb/Utility/Scalar.h"
 
+#include "llvm/ADT/APSInt.h"
 #include "llvm/DebugInfo/DWARF/DWARFTypePrinter.h"
 
 using namespace lldb;
@@ -117,6 +121,46 @@ std::string GetDIEUnqualifiedName(const DWARFDIE &die) {
   llvm::raw_string_ostream os(result);
   llvm::DWARFTypePrinter<DWARFDIE>(os).appendUnqualifiedName(die);
   return result;
+}
+
+llvm::APSInt ExtractConstValue(const DWARFFormValue &form_value,
+                               unsigned bit_width, bool is_signed) {
+  llvm::APInt value(64, form_value.Unsigned());
+  bool sign_extend = is_signed;
+  switch (form_value.Form()) {
+  case DW_FORM_sdata:
+  case DW_FORM_implicit_const:
+    sign_extend = true;
+    break;
+  case DW_FORM_data1:
+    value = value.trunc(8);
+    break;
+  case DW_FORM_data2:
+    value = value.trunc(16);
+    break;
+  case DW_FORM_data4:
+    value = value.trunc(32);
+    break;
+  case DW_FORM_data8:
+    break;
+  default:
+    if (!DWARFFormValue::IsBlockForm(form_value.Form())) {
+      sign_extend = false;
+      break;
+    }
+    if (form_value.Unsigned() == 0)
+      break;
+    const DWARFUnit *unit = form_value.GetUnit();
+    DataExtractor data(form_value.BlockData(), form_value.Unsigned(),
+                       unit->GetByteOrder(), unit->GetAddressByteSize());
+    Scalar scalar;
+    if (scalar.SetValueFromData(data, lldb::eEncodingUint, data.GetByteSize())
+            .Success())
+      value = scalar.GetAPSInt();
+  }
+  value =
+      sign_extend ? value.sextOrTrunc(bit_width) : value.zextOrTrunc(bit_width);
+  return llvm::APSInt(value, !is_signed);
 }
 
 } // namespace lldb_private::plugin::dwarf::clike_dwarf
