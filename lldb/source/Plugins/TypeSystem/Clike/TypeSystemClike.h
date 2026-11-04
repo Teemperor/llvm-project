@@ -292,6 +292,10 @@ private:
     return LockSet(GetLockOrder(), /*exclusive=*/false);
   }
 
+  /// Completes the type \p type desugars to, assuming the write lock is
+  /// already held by the caller, and returns the desugared type.
+  clike::Type &CompleteTypeAssumingWriteLocked(clike::Type &type);
+
   /// GetBasicTypeFromAST, assuming the write lock is already held.
   CompilerType
   GetBasicTypeFromASTAssumingWriteLocked(lldb::BasicType basic_type);
@@ -305,6 +309,19 @@ private:
   bool IsIntegerTypeImpl(const clike::Type &type, bool &is_signed);
 
   bool IsPromotableIntegerTypeImpl(const clike::Type &type);
+
+  llvm::Expected<uint32_t> GetNumChildrenImpl(clike::Type &type,
+                                              bool omit_empty_base_classes,
+                                              const ExecutionContext *exe_ctx);
+
+  llvm::Expected<ChildTypeInfo>
+  GetChildAtIndexImpl(clike::Type &type, ExecutionContext *exe_ctx, size_t idx,
+                      bool transparent_pointers, bool omit_empty_base_classes,
+                      bool ignore_array_bounds, ValueObject *valobj);
+  llvm::Expected<ChildTypeInfo>
+  GetPointerChild(clike::Type &t, ExecutionContext *exe_ctx, size_t idx,
+                  bool transparent_pointers, bool omit_empty_base_classes,
+                  bool ignore_array_bounds, ValueObject *valobj);
 
   /// Recursive worker for GetFullyUnqualifiedType: strip top-level
   /// cv-qualifiers and recurse through pointer/array pointees so the whole
