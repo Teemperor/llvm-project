@@ -78,6 +78,25 @@ CompilerType Builder::CreateCVQualifiedType(CompilerType underlying_type,
       m_ts.m_context.CreateCVQualifiedType(*underlying, is_const, is_volatile));
 }
 
+CompilerType Builder::CreateEnumType(const DeclarationContext &decl_context,
+                                     llvm::StringRef name,
+                                     std::optional<uint64_t> byte_size,
+                                     CompilerType underlying_type,
+                                     bool is_scoped,
+                                     std::vector<Enumerator> enumerators) {
+  // Default to `int` if no underlying type is given.
+  std::optional<TypeRef> underlying = ToTypeRef(underlying_type);
+  if (!underlying)
+    underlying = TypeRef(*m_ts.m_context.GetBuiltinType(BuiltinKind::Int));
+  return m_ts.GetCompilerType(
+      m_ts.m_context.CreateEnumType(decl_context, name, byte_size, *underlying,
+                                    is_scoped, std::move(enumerators)));
+}
+
+clike::Identifier Builder::GetIdentifier(llvm::StringRef name) {
+  return m_ts.m_context.GetIdentifier(name);
+}
+
 const DeclarationContext &Builder::GetGlobalScope() {
   return m_ts.m_context.GetGlobalScope();
 }
