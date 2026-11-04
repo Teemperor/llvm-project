@@ -22,6 +22,15 @@ class TestCase(TestBase):
         self.expect_var_path("sizeof(d)", value="8", type="__size_t")
 
     @add_test_categories(["typesystem-clike"])
+    def test_pointer_difference(self):
+        self.build()
+        lldbutil.run_to_source_breakpoint(
+            self, "break here", lldb.SBFileSpec("main.c")
+        )
+        self.expect_var_path("p1 - p0", value="1", type="__ptrdiff_t")
+        self.expect_var_path("p0 - p1", value="-1", type="__ptrdiff_t")
+
+    @add_test_categories(["typesystem-clike"])
     def test_bitint(self):
         self.build()
         target = self.dbg.CreateTarget(self.getBuildArtifact("a.out"))
