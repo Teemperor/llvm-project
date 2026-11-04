@@ -52,6 +52,40 @@ TEST_F(ContextTest, CreateUnionRecord) {
   EXPECT_TRUE(r->IsUnion());
 }
 
+// The declaration scope a named type is created with is what it reports.
+TEST_F(ContextTest, CreateRecordWithDeclContext) {
+  const Namespace *ns =
+      context.GetNamespace(context.GetIdentifier("std"), nullptr, false);
+  RecordType *r =
+      context.CreateRecordType(*ns, "string", /*byte_size=*/32,
+                               /*is_union=*/false, /*is_class_keyword=*/true);
+  EXPECT_EQ(r->GetName(), "std::string");
+  EXPECT_EQ(&r->GetDeclContext(), ns);
+  EXPECT_EQ(r->GetUnqualifiedName().GetName(), "string");
+  EXPECT_TRUE(r->IsClassKeyword());
+}
+
+// Qualified names keep inline namespaces and spell anonymous namespaces like
+// the qualified names in debug info.
+TEST_F(ContextTest, NamespaceQualifiedNames) {
+  const Namespace *std_ns =
+      context.GetNamespace(context.GetIdentifier("std"), nullptr, false);
+  const Namespace *inline_ns =
+      context.GetNamespace(context.GetIdentifier("__1"), std_ns, true);
+  const Namespace *anon =
+      context.GetNamespace(context.GetIdentifier(""), nullptr, false);
+  EXPECT_EQ(std_ns->GetQualifiedName(), "std");
+  EXPECT_EQ(inline_ns->GetQualifiedName(), "std::__1");
+  EXPECT_EQ(anon->GetQualifiedName(), "(anonymous namespace)");
+
+  RecordType *vec =
+      context.CreateRecordType(*inline_ns, "vector<int>", /*byte_size=*/24);
+  EXPECT_EQ(vec->GetName(), "std::__1::vector<int>");
+  RecordType *hidden =
+      context.CreateRecordType(*anon, "Hidden", /*byte_size=*/4);
+  EXPECT_EQ(hidden->GetName(), "(anonymous namespace)::Hidden");
+}
+
 // A record created from a forward declaration learns its size (and any
 // explicitly recorded alignment) when it is completed. Sugar over it forwards
 // the size dynamically, so it picks up the size learned later.
