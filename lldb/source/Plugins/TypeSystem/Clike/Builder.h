@@ -42,9 +42,8 @@ public:
   /// DW_AT_type, so the parser uses this to fill in the underlying type of a
   /// cv-qualified or typedef'd `void` (e.g. the pointee of a `const void *`).
   CompilerType GetVoidType();
-  /// Create a record type declared in \p decl_context, whose name without
-  /// the enclosing scopes is \p unqualified_name (which must come from
-  /// GetIdentifier). Its members are added during completion.
+  /// Create a record type declared in \p decl_context, named \p name (without
+  /// the enclosing scopes). Its members are added during completion.
   CompilerType CreateRecordType(const DeclarationContext &decl_context,
                                 llvm::StringRef name,
                                 std::optional<uint64_t> byte_size,
@@ -84,6 +83,16 @@ public:
   /// Record an alignment for \p record that the debug info specified
   /// explicitly (see RecordType::GetExplicitAlignmentInBits).
   void SetRecordExplicitAlignmentInBits(RecordType &record, uint64_t align);
+  /// Mark \p record as an anonymous struct/union (an unnamed record embedded as
+  /// an unnamed member of its parent; see
+  /// RecordType::IsAnonymousStructOrUnion).
+  void SetRecordAnonymousStructOrUnion(RecordType &record);
+  /// Like the above, but also records \p parent as the enclosing record (see
+  /// RecordType::GetAnonymousParent), used to recover a display-name scope
+  /// prefix (e.g. `MySock::(anonymous union)`) for a type with no name of its
+  /// own to qualify.
+  void SetRecordAnonymousStructOrUnion(RecordType &record,
+                                       const RecordType &parent);
   /// Record how \p record is passed/returned by value (from DWARF's
   /// DW_AT_calling_convention); see RecordType::ArgPassingKind.
   void SetRecordArgPassingKind(RecordType &record,
