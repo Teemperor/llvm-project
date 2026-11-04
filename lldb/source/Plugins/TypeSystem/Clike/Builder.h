@@ -51,6 +51,9 @@ public:
   CompilerType CreateTypedefType(const DeclarationContext &decl_context,
                                  llvm::StringRef name,
                                  CompilerType underlying_type);
+  /// Create a const- and/or volatile-qualified version of \p underlying_type.
+  CompilerType CreateCVQualifiedType(CompilerType underlying_type,
+                                     bool is_const, bool is_volatile);
 
   /// The global scope of the Context (see Context::GetGlobalScope), i.e. the
   /// declaration context of types that are not nested in any scope.
