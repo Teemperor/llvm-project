@@ -46,6 +46,9 @@ public:
   /// DW_AT_type, so the parser uses this to fill in the underlying type of a
   /// cv-qualified or typedef'd `void` (e.g. the pointee of a `const void *`).
   CompilerType GetVoidType();
+  /// Create a pointer to \p pointee_type (an empty CompilerType denotes a
+  /// `void *`).
+  CompilerType CreatePointerType(CompilerType pointee_type);
   /// Create a typedef named \p name aliasing \p underlying_type, declared in
   /// \p decl_context.
   CompilerType CreateTypedefType(const DeclarationContext &decl_context,
@@ -71,6 +74,10 @@ private:
   /// Wrap a Type (e.g. one the DWARF parser resolved) into a TypeRef. Null
   /// yields std::nullopt.
   std::optional<TypeRef> ToTypeRef(Type *type) const;
+  /// Like ToTypeRef, but falls back to the `void` builtin. DWARF omits the type
+  /// of `void *` pointees and `void` returns; referencing `void` instead of
+  /// nothing spares consumers a null check.
+  TypeRef ToTypeRefOrVoid(const CompilerType &type);
 
   TypeSystemClike &m_ts;
 };
