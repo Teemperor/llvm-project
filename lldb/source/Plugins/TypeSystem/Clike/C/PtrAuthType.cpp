@@ -32,8 +32,8 @@ std::string PtrAuthType::Qualify(std::string underlying_name) const {
   return qualifier + " " + underlying_name;
 }
 
-std::string PtrAuthType::GetDisplayName() const {
-  return Qualify(GetUnderlyingType()->GetDisplayName());
+std::string PtrAuthType::GetDisplayName(const DisplayNameOptions &opts) const {
+  return Qualify(GetUnderlyingType()->GetDisplayName(opts));
 }
 
 std::string PtrAuthType::GetName() const {

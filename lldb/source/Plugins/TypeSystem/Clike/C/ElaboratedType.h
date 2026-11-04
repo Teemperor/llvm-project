@@ -39,7 +39,7 @@ public:
   // the wrapped type's own name, but GetName strips it: the source
   // spelling only affects the *display* name, so a formatter keyed on `Struct`
   // still matches a `::Struct`-spelled value.
-  std::string GetDisplayName() const override {
+  std::string GetDisplayName(const DisplayNameOptions &opts) const override {
     return m_spelling.GetName().str();
   }
   std::string GetName() const override {

@@ -61,8 +61,8 @@ std::string ArrayType::BuildName(
   return element_name(*cur) + dims;
 }
 
-std::string ArrayType::GetDisplayName() const {
-  return BuildName([&](const Type &t) { return t.GetDisplayName(); });
+std::string ArrayType::GetDisplayName(const DisplayNameOptions &opts) const {
+  return BuildName([&](const Type &t) { return t.GetDisplayName(opts); });
 }
 
 std::string ArrayType::GetName() const {

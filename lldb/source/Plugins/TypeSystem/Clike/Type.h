@@ -54,6 +54,12 @@ enum class DynamicTypeCheck : uint8_t {
 };
 LLVM_ENABLE_BITMASK_ENUMS_IN_NAMESPACE();
 
+/// \see Type::GetDisplayName
+struct DisplayNameOptions {
+  /// Keep inline namespaces (e.g. `std::__1::`) rather than hiding them.
+  bool keep_inline_namespaces = false;
+};
+
 /// A reference to another Type.
 ///
 /// The other type can belong to another context.
@@ -234,11 +240,13 @@ public:
   /// TypeName.h, the entry point). Each type kind renders itself; the default
   /// renders a named type (e.g. a builtin). The default implementations of the
   /// name rendering functions are defined in TypeName.cpp.
-  virtual std::string GetDisplayName() const;
+  virtual std::string GetDisplayName(const DisplayNameOptions &opts) const;
 
   /// The display name of a pointer to this type, where \p sigil is the
   /// pointer declarator (e.g. `*`).
-  virtual std::string GetPointeeDisplayName(llvm::StringRef sigil) const;
+  virtual std::string
+  GetPointeeDisplayName(llvm::StringRef sigil,
+                        const DisplayNameOptions &opts) const;
 
   /// The name of a pointer to this type (see GetPointeeDisplayName).
   virtual std::string GetPointeeName(llvm::StringRef sigil) const;
