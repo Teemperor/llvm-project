@@ -52,6 +52,7 @@
 #include "lldb/lldb-public.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Casting.h"
 
@@ -1490,6 +1491,13 @@ public:
   std::vector<lldb::TypeSystemSP>
   GetScratchTypeSystems(bool create_on_demand = true);
 
+  /// Returns a target-scoped auxiliary Clang TypeSystem, created via
+  /// \a create_callback on first use. Used by code (data formatters, language
+  /// runtimes, register types) that needs Clang types even when the C/C++/ObjC
+  /// scratch slot is owned by a non-Clang TypeSystem such as TypeSystemClike.
+  lldb::TypeSystemSP GetOrCreateAuxiliaryClangScratchAST(
+      llvm::function_ref<lldb::TypeSystemSP()> create_callback);
+
   PersistentExpressionState *
   GetPersistentExpressionStateForLanguage(lldb::LanguageType language);
 
@@ -2238,6 +2246,17 @@ protected:
   lldb::SearchFilterSP m_search_filter_sp;
   PathMappingList m_image_search_paths;
   TypeSystemMap m_scratch_type_system_map;
+
+  /// See GetOrCreateAuxiliaryClangScratchAST. Must be reset before
+  /// m_scratch_type_system_map.Clear(): its teardown can re-enter
+  /// GetScratchTypeSystemForLanguage(), which would deadlock on the map's
+  /// mutex that Clear() holds.
+  std::mutex m_aux_clang_scratch_ast_mutex;
+  lldb::TypeSystemSP m_aux_clang_scratch_ast_sp;
+
+  /// Resets the auxiliary Clang scratch AST and then clears
+  /// m_scratch_type_system_map. See m_aux_clang_scratch_ast_sp.
+  void ClearScratchTypeSystems();
 
   /// Map of scripted frame provider descriptors for this target.
   /// Keys are the provider descriptor IDs, values are the descriptors.

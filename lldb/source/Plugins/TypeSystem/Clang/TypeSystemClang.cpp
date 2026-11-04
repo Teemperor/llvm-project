@@ -9799,8 +9799,20 @@ ScratchTypeSystemClang::GetForTarget(Target &target,
   auto ts_sp = *type_system_or_err;
   ScratchTypeSystemClang *scratch_ast =
       llvm::dyn_cast_or_null<ScratchTypeSystemClang>(ts_sp.get());
-  if (!scratch_ast)
-    return nullptr;
+  if (!scratch_ast) {
+    // TypeSystemClike may own the eLanguageTypeC scratch slot. Formatters still
+    // need a Clang scratch AST for helper types (e.g. NSDictionary's
+    // `__lldb_autogen_nspair`), so hand out a target-scoped auxiliary one
+    // without sub-ASTs.
+    if (ast_kind != DefaultAST || !create_on_demand)
+      return nullptr;
+    lldb::TypeSystemSP aux_sp = target.GetOrCreateAuxiliaryClangScratchAST(
+        [&target]() -> lldb::TypeSystemSP {
+          return std::make_shared<ScratchTypeSystemClang>(
+              target, target.GetArchitecture().GetTriple());
+        });
+    return std::static_pointer_cast<TypeSystemClang>(aux_sp);
+  }
   // If no dedicated sub-AST was requested, just return the main AST.
   if (ast_kind == DefaultAST)
     return std::static_pointer_cast<TypeSystemClang>(ts_sp);
