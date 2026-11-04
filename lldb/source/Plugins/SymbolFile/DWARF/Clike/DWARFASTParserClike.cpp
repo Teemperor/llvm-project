@@ -18,6 +18,7 @@
 #include "Plugins/SymbolFile/DWARF/SymbolFileDWARF.h"
 
 #include "Plugins/TypeSystem/Clike/Builder.h"
+#include "Plugins/TypeSystem/Clike/C/TypedefType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
@@ -275,6 +276,40 @@ DWARFASTParserClike::GetDeclContextContainingUIDFromDWARF(const DWARFDIE &die) {
   return CompilerDeclContext();
 }
 
+TypeSP DWARFASTParserClike::ParseTypedef(const DWARFDIE &die) {
+  SymbolFileDWARF *dwarf = die.GetDWARF();
+  std::string name = GetDIEQualifiedName(die);
+
+  // Resolve the aliased type. A typedef can alias an incomplete type, so use
+  // its forward-declared CompilerType.
+  DWARFDIE underlying_die = die.GetAttributeValueAsReferenceDIE(DW_AT_type);
+  CompilerType underlying_type;
+  if (underlying_die) {
+    Type *underlying = die.ResolveTypeUID(underlying_die);
+    if (!underlying)
+      return nullptr;
+    underlying_type = underlying->GetForwardCompilerType();
+  }
+
+  CompilerType typedef_type;
+  {
+    clike::Builder ts(m_ts);
+    // A missing DW_AT_type means the aliased type is `void`.
+    if (!underlying_type)
+      underlying_type = ts.GetVoidType();
+    typedef_type = ts.CreateTypedefType(
+        ts.GetGlobalScope(), GetDIEUnqualifiedName(die), underlying_type);
+  }
+
+  std::optional<uint64_t> byte_size =
+      llvm::expectedToOptional(typedef_type.GetByteSize(nullptr));
+
+  Declaration decl = GetDIEDeclaration(die);
+  return dwarf->MakeType(die.GetID(), name, byte_size, /*context=*/nullptr,
+                         underlying_die.GetID(), Type::eEncodingIsUID, decl,
+                         typedef_type, Type::ResolveState::Full);
+}
+
 /// The oldest DWARF version TypeSystemClike supports. DWARF <4 encodes a few
 /// language features such a bitfields in a way that would make a DWARF 4/5
 /// parser produce wrong output, so reject them.
@@ -328,6 +363,10 @@ TypeSP DWARFASTParserClike::ParseTypeFromDWARF(const SymbolContext &sc,
   switch (die.Tag()) {
   case DW_TAG_base_type:
     type_sp = ParseBaseType(die);
+    break;
+  case DW_TAG_typedef:
+  case DW_TAG_template_alias:
+    type_sp = ParseTypedef(die);
     break;
   case DW_TAG_unspecified_type:
     type_sp = ParseUnspecifiedType(die);
