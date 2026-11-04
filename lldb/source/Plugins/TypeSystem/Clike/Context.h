@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "BuiltinTypes.h"
+#include "C/TypedefType.h"
 #include "DeclarationContext.h"
 #include "LanguageOpts.h"
 #include "Type.h"
@@ -74,6 +75,12 @@ public:
   std::optional<BuiltinType *> GetBuiltinTypeByName(llvm::StringRef name) {
     return builtin_types.MatchByName(name);
   }
+
+  /// Create a typedef named \p name aliasing \p underlying_type, declared in
+  /// \p decl_context.
+  TypedefType *CreateTypedefType(const DeclarationContext &decl_context,
+                                 llvm::StringRef name, TypeRef underlying_type,
+                                 Identifier unqualified_name = Identifier());
 
   /// Intern a name into this Context's IdentifierMap.
   Identifier GetIdentifier(llvm::StringRef name) {
