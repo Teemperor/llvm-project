@@ -133,6 +133,8 @@ private:
   lldb::TypeSP
   ParseCVQualifiedType(const lldb_private::plugin::dwarf::DWARFDIE &die);
   lldb::TypeSP
+  ParsePtrAuthType(const lldb_private::plugin::dwarf::DWARFDIE &die);
+  lldb::TypeSP
   ParseAtomicType(const lldb_private::plugin::dwarf::DWARFDIE &die);
   lldb::TypeSP ParseEnum(const lldb_private::plugin::dwarf::DWARFDIE &die);
   lldb::TypeSP
