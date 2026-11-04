@@ -6,6 +6,7 @@ add_lldb_library(lldbPluginTypeSystemClike PLUGIN
   Identifier.cpp
   LanguageOpts.cpp
   Locking.cpp
+  RecordType.cpp
   ScratchTypeSystemClike.cpp
   SugarType.cpp
   Type.cpp
@@ -15,6 +16,7 @@ add_lldb_library(lldbPluginTypeSystemClike PLUGIN
   C/CVQualifiedType.cpp
   C/EnumType.cpp
   C/PointerType.cpp
+  C/StructType.cpp
   C/TypedefType.cpp
 
   LINK_COMPONENTS
