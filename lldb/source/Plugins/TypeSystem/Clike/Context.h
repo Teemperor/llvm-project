@@ -16,6 +16,7 @@
 
 #include "BuiltinTypes.h"
 #include "C/CVQualifiedType.h"
+#include "C/EnumType.h"
 #include "C/PointerType.h"
 #include "C/TypedefType.h"
 #include "DeclarationContext.h"
@@ -91,6 +92,15 @@ public:
   /// Create a cv-qualified version of \p underlying_type.
   CVQualifiedType *CreateCVQualifiedType(TypeRef underlying_type, bool is_const,
                                          bool is_volatile);
+
+  /// Create an enumeration type with the given \p enumerators, declared in
+  /// \p decl_context. \p underlying_type is the integer type backing the enum.
+  /// An unnamed enum (empty \p name) is named "(unnamed enum)" like in clang.
+  EnumType *CreateEnumType(const DeclarationContext &decl_context,
+                           llvm::StringRef name,
+                           std::optional<uint64_t> byte_size,
+                           TypeRef underlying_type, bool is_scoped,
+                           std::vector<Enumerator> enumerators = {});
 
   /// Intern a name into this Context's IdentifierMap.
   Identifier GetIdentifier(llvm::StringRef name) {
