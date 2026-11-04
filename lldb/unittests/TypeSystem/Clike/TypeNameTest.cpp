@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Plugins/TypeSystem/Clike/TypeName.h"
+#include "Plugins/TypeSystem/Clike/C/TypedefType.h"
 #include "Plugins/TypeSystem/Clike/Context.h"
 #include "Plugins/TypeSystem/Clike/LanguageOpts.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
@@ -38,4 +39,12 @@ TEST_F(TypeNameTest, Builtin) {
   EXPECT_EQ(Name(Int()), "int");
   EXPECT_EQ(Name(Void()), "void");
   EXPECT_EQ(Display(Int()), "int");
+}
+
+// A typedef reports its own name rather than what it aliases.
+TEST_F(TypeNameTest, Typedef) {
+  TypedefType &alias = context.CreateTypedefType(context.GetGlobalScope(),
+                                                 "my_int", TypeRef(*Int()));
+  EXPECT_EQ(Name(&alias), "my_int");
+  EXPECT_EQ(Display(&alias), "my_int");
 }
