@@ -123,6 +123,8 @@ private:
   lldb::TypeSP
   ParseAtomicType(const lldb_private::plugin::dwarf::DWARFDIE &die);
   lldb::TypeSP ParseEnum(const lldb_private::plugin::dwarf::DWARFDIE &die);
+  lldb::TypeSP
+  ParseFunctionType(const lldb_private::plugin::dwarf::DWARFDIE &die);
 
   /// Resolve a DWARF type reference to its TypeSystemClike node, or nullptr.
   lldb_private::clike::Type *ResolveReferencedType(
