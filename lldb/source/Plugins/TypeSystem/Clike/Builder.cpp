@@ -51,6 +51,17 @@ CompilerType Builder::CreateTypedefType(const DeclarationContext &decl_context,
       m_ts.m_context.CreateTypedefType(decl_context, name, *underlying));
 }
 
+CompilerType Builder::CreateCVQualifiedType(CompilerType underlying_type,
+                                            bool is_const, bool is_volatile) {
+  // `const void` (the pointee of a `const void *`) qualifies the `void`
+  // builtin, so there is always an underlying type here too.
+  std::optional<TypeRef> underlying = ToTypeRef(underlying_type);
+  if (!underlying)
+    return CompilerType();
+  return m_ts.GetCompilerType(
+      m_ts.m_context.CreateCVQualifiedType(*underlying, is_const, is_volatile));
+}
+
 const DeclarationContext &Builder::GetGlobalScope() {
   return m_ts.m_context.GetGlobalScope();
 }
