@@ -186,6 +186,7 @@ public:
                            size_t idx) override;
   CompilerType GetPointeeType(lldb::opaque_compiler_type_t type) override;
   CompilerType GetPointerType(lldb::opaque_compiler_type_t type) override;
+  CompilerType GetTypeForFormatters(lldb::opaque_compiler_type_t type) override;
   const llvm::fltSemantics &GetFloatTypeSemantics(size_t byte_size,
                                                   lldb::Format format) override;
   llvm::Expected<uint64_t>
@@ -305,6 +306,11 @@ private:
   bool IsIntegerTypeImpl(const clike::Type *type, bool &is_signed);
 
   bool IsPromotableIntegerTypeImpl(const clike::Type *type);
+
+  /// Recursive worker for GetFullyUnqualifiedType: strip top-level
+  /// cv-qualifiers and recurse through pointer/array pointees so the whole
+  /// type is cv-unqualified (see the definition for details).
+  clike::Type *GetFullyUnqualifiedTypeImpl(clike::Type *type);
 
   clike::Context m_context;
 
