@@ -18,6 +18,7 @@ add_lldb_unittest(TypeSystemClikeUnitTests
   TypeSystemClikeThreadSafetyTest.cpp
   TypeTest.cpp
 
+  C/ArrayTypeTest.cpp
   C/CVQualifiedTypeTest.cpp
   C/EnumTypeTest.cpp
   C/PointerTypeTest.cpp

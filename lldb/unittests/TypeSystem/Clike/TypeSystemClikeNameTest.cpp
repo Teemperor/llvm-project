@@ -47,6 +47,28 @@ TEST_F(TypeSystemClikeNameTest, PointerNames) {
   EXPECT_EQ(ptr_ptr.GetTypeName().GetStringRef(), "int **");
 }
 
+// An array's name is "<element>[<count>]"; an array of unknown bound omits
+// the count.
+TEST_F(TypeSystemClikeNameTest, ArrayNames) {
+  CompilerType bounded = builder.CreateArrayType(GetInt(), 4);
+  EXPECT_EQ(bounded.GetTypeName().GetStringRef(), "int[4]");
+
+  CompilerType unbounded = builder.CreateArrayType(GetInt(), std::nullopt);
+  EXPECT_EQ(unbounded.GetTypeName().GetStringRef(), "int[]");
+}
+
+// Vector registers ask for a builtin with eEncodingVector and get a vector of
+// bytes, like TypeSystemClang hands out.
+TEST_F(TypeSystemClikeNameTest, VectorEncoding) {
+  CompilerType vec =
+      ts->GetBuiltinTypeForEncodingAndBitSize(lldb::eEncodingVector, 64);
+  EXPECT_TRUE(vec.IsVectorType(nullptr, nullptr));
+  EXPECT_EQ(vec.GetTypeName().GetStringRef(),
+            "unsigned char __attribute__((ext_vector_type(8)))");
+  EXPECT_FALSE(
+      ts->GetBuiltinTypeForEncodingAndBitSize(lldb::eEncodingVector, 12));
+}
+
 // A cv-qualified builtin spells its qualifiers as a prefix; a cv-qualified
 // record/enum/typedef drops them (their name comes from the decl, matching
 // TypeSystemClang).
