@@ -5,7 +5,9 @@ add_lldb_unittest(TypeSystemClikeUnitTests
   IdentifierTest.cpp
   LanguageOptsTest.cpp
   NamedTypeTest.cpp
+  RecordTypeTest.cpp
   ScopedTypeTest.cpp
+  SugarTypeTest.cpp
   TypeNameTest.cpp
   TypeSystemClikeBasicQueriesTest.cpp
   TypeSystemClikeChildrenTest.cpp
@@ -15,6 +17,7 @@ add_lldb_unittest(TypeSystemClikeUnitTests
   C/CVQualifiedTypeTest.cpp
   C/EnumTypeTest.cpp
   C/PointerTypeTest.cpp
+  C/StructTypeTest.cpp
   C/TypedefTypeTest.cpp
 
   LINK_LIBS
