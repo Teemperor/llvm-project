@@ -1381,6 +1381,10 @@ public:
                std::optional<IsolatedASTKind> ast_kind = DefaultAST,
                bool create_on_demand = true);
 
+  /// Returns the target's auxiliary Clang scratch AST (see
+  /// Target::GetOrCreateAuxiliaryClangScratchAST), creating it if needed.
+  static lldb::TypeSystemClangSP GetAuxiliaryForTarget(Target &target);
+
   /// Returns the scratch TypeSystemClang for the given target. The returned
   /// TypeSystemClang will be the scratch AST or a sub-AST, depending on which
   /// fits best to the passed LangOptions.

@@ -18,12 +18,14 @@ class NSDictionarySyntheticTestCase(TestBase):
         self.line = line_number("main.m", "// Set break point at this line.")
 
     @requireDarwin
+    @add_test_categories(["typesystem-clike"])
     def test_rdar11988289_with_run_command(self):
         """Test that NSDictionary reports its synthetic children properly."""
         self.build()
         self.run_tests()
 
     @requireDarwin
+    @add_test_categories(["typesystem-clike"])
     def test_rdar11988289_with_run_command_no_const(self):
         """Test that NSDictionary reports its synthetic children properly."""
         disable_constant_classes = {
