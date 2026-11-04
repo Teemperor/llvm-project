@@ -14,8 +14,9 @@ using namespace lldb_private::clike;
 // identifies the class, so the initializer is irrelevant.
 char BlockPointerType::ID = 0;
 
-std::string BlockPointerType::GetDisplayName() const {
-  return GetPointeeType()->GetPointeeDisplayName("^");
+std::string
+BlockPointerType::GetDisplayName(const DisplayNameOptions &opts) const {
+  return GetPointeeType()->GetPointeeDisplayName("^", opts);
 }
 
 std::string BlockPointerType::GetName() const {
