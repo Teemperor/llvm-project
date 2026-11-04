@@ -11,12 +11,22 @@
 
 #include "lldb/Symbol/CompilerType.h"
 #include "lldb/Symbol/TypeSystem.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/Support/RWMutex.h"
 #include "llvm/TargetParser/Triple.h"
 
 #include "Builder.h"
 #include "Context.h"
+#include "Locking.h"
 
 #include <memory>
+#include <mutex>
+
+class DWARFASTParserClike;
 
 namespace lldb_private {
 
@@ -37,11 +47,52 @@ public:
 
   /// Wrap one of our own Type nodes into a CompilerType owned by this system.
   CompilerType GetCompilerType(clike::Type *type);
+  /// Constness of Type pointers is only a lock-scope safety net, so wrapping a
+  /// `const Type *` obtained under a read lock is safe: any later mutation
+  /// goes through a public method, which takes its own lock.
+  CompilerType GetCompilerType(const clike::Type *type) {
+    return GetCompilerType(const_cast<clike::Type *>(type));
+  }
 
-  /// Recover the Type node backing a CompilerType created by this system.
+  /// Recover the Type node backing a CompilerType without locking. Only for
+  /// code outside this class's query API or callers already holding the lock;
+  /// TypeSystemClike.cpp must use GetTypeForRead/GetTypeForWrite instead.
   static clike::Type *GetClikeType(lldb::opaque_compiler_type_t type) {
     return static_cast<clike::Type *>(type);
   }
+
+  /// Locking: a query may reach types owned by other instances (`-gmodules`,
+  /// scratch types), so it takes the locks of all instances in GetLockOrder()
+  /// up front, in one global order. The locks are non-recursive: public
+  /// methods lock once and delegate to *Impl/*AssumingWriteLocked helpers
+  /// that never re-lock, also not when calling into another instance.
+  /// @{
+
+  using LockSet = clike::LockSet;
+  template <typename PtrT> using LockedIn = clike::LockedIn<PtrT>;
+
+  using LockedType = LockedIn<clike::Type *>;
+  using SharedLockedType = LockedIn<const clike::Type *>;
+
+  /// The ONLY sanctioned way to get a mutable Type* out of an opaque compiler
+  /// type. Do not let the raw pointer outlive the returned LockedType.
+  LockedType GetTypeForWrite(lldb::opaque_compiler_type_t type) {
+    return LockedType(LockSet(GetLockOrder(), /*exclusive=*/true),
+                      GetClikeType(type));
+  }
+  /// The ONLY sanctioned way to get a read-only Type* out of an opaque
+  /// compiler type. The pointer is `const`, so it cannot be used to mutate.
+  SharedLockedType GetTypeForRead(lldb::opaque_compiler_type_t type) const {
+    return SharedLockedType(LockSet(GetLockOrder(), /*exclusive=*/false),
+                            GetClikeType(type));
+  }
+
+  /// The instances a query rooted at this one may touch, including `this`,
+  /// sorted by address and deduplicated, i.e. the set LockSet acquires. Must be
+  /// known before locking, so it's derived from fixed structure (see
+  /// AppendLockOrder) rather than from references created so far.
+  llvm::SmallVector<TypeSystemClike *, 4> GetLockOrder() const;
+  /// @}
 
   /// The target triple this type system was created for.
   const llvm::Triple &GetTriple() const {
@@ -226,10 +277,57 @@ public:
 
 private:
   friend class clike::Builder;
+  friend class ::DWARFASTParserClike;
+
+  /// Acquire the locks (see GetLockOrder) without an associated Type* yet, for
+  /// methods that allocate/complete a *new* node rather than starting from an
+  /// existing opaque_compiler_type_t.
+  [[nodiscard]] LockSet LockForWrite() {
+    return LockSet(GetLockOrder(), /*exclusive=*/true);
+  }
+  [[nodiscard]] LockSet LockForRead() const {
+    return LockSet(GetLockOrder(), /*exclusive=*/false);
+  }
+
+  /// GetTypeName, assuming the write lock is already held.
+  std::string GetTypeNameAssumingWriteLocked(clike::Type &t, bool BaseOnly);
+
+  /// GetDisplayTypeName, assuming the write lock is already held.
+  std::string GetDisplayTypeNameAssumingWriteLocked(clike::Type &t);
 
   bool IsIntegerTypeImpl(const clike::Type &type, bool &is_signed);
 
   clike::Context m_context;
+
+  /// Protects m_context (and thus every Type it owns). See the locking note
+  /// above GetTypeForWrite/GetTypeForRead.
+  mutable llvm::sys::RWMutex m_mutex;
+  /// LockSet acquires and releases m_mutex.
+  friend class clike::LockSet;
+
+protected:
+  /// Populate \p out with the instances a query rooted here may reach, in any
+  /// order and possibly with duplicates -- GetLockOrder sorts and dedups.
+  /// Must not take any TypeSystemClike lock: it runs before they are acquired.
+  /// Called with m_lock_order_mutex held.
+  ///
+  /// The base implementation contributes this instance.
+  virtual void
+  AppendLockOrder(llvm::SmallVectorImpl<TypeSystemClike *> &out) const;
+
+  /// Whether AppendLockOrder can return a different set over time, in which
+  /// case GetLockOrder must recompute on every call instead of caching.
+  virtual bool HasDynamicLockOrder() const { return false; }
+
+private:
+  /// GetLockOrder's cache, used only when !HasDynamicLockOrder().
+  mutable llvm::SmallVector<TypeSystemClike *, 4> m_lock_order;
+  mutable bool m_lock_order_valid = false;
+
+  /// Guards m_lock_order only. Separate from m_mutex, and never held while any
+  /// m_mutex is: the lock order has to be readable before the locks it
+  /// describes are taken.
+  mutable std::mutex m_lock_order_mutex;
 };
 
 } // namespace lldb_private
