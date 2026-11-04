@@ -9,6 +9,8 @@
 #ifndef LLDB_SOURCE_PLUGINS_TYPESYSTEM_CLIKE_BUILDER_H
 #define LLDB_SOURCE_PLUGINS_TYPESYSTEM_CLIKE_BUILDER_H
 
+#include "Context.h"
+
 #include "lldb/Symbol/CompilerType.h"
 #include "lldb/lldb-enumerations.h"
 
@@ -40,8 +42,29 @@ public:
   CompilerType GetBuiltinType(llvm::StringRef name,
                               std::optional<uint64_t> byte_size,
                               lldb::Encoding encoding, lldb::Format format);
+  /// The `void` builtin type. DWARF encodes `void` as the absence of a
+  /// DW_AT_type, so the parser uses this to fill in the underlying type of a
+  /// cv-qualified or typedef'd `void` (e.g. the pointee of a `const void *`).
+  CompilerType GetVoidType();
+  /// Create a typedef named \p name aliasing \p underlying_type, declared in
+  /// \p decl_context.
+  CompilerType CreateTypedefType(const DeclarationContext &decl_context,
+                                 llvm::StringRef name,
+                                 CompilerType underlying_type);
+
+  /// The global scope of the Context (see Context::GetGlobalScope), i.e. the
+  /// declaration context of types that are not nested in any scope.
+  const DeclarationContext &GetGlobalScope();
 
 private:
+  /// Wrap \p type into a TypeRef, or std::nullopt for an empty CompilerType or
+  /// one from another kind of type system. The type may be owned by another
+  /// Context, as each node records its owner (see Type::GetOwningContext).
+  std::optional<TypeRef> ToTypeRef(const CompilerType &type);
+  /// Wrap a Type (e.g. one the DWARF parser resolved) into a TypeRef. Null
+  /// yields std::nullopt.
+  std::optional<TypeRef> ToTypeRef(Type *type) const;
+
   TypeSystemClike &m_ts;
 };
 
