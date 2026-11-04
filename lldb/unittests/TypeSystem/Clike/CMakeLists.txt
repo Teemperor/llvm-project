@@ -8,11 +8,13 @@ add_lldb_unittest(TypeSystemClikeUnitTests
   ScopedTypeTest.cpp
   TypeNameTest.cpp
   TypeSystemClikeBasicQueriesTest.cpp
+  TypeSystemClikeChildrenTest.cpp
   TypeSystemClikeNameTest.cpp
   TypeSystemClikeThreadSafetyTest.cpp
   TypeTest.cpp
 
   C/CVQualifiedTypeTest.cpp
+  C/PointerTypeTest.cpp
   C/TypedefTypeTest.cpp
 
   LINK_LIBS
