@@ -8,6 +8,7 @@
 
 #include "Plugins/TypeSystem/Clike/Context.h"
 #include "Plugins/TypeSystem/Clike/C/ArrayType.h"
+#include "Plugins/TypeSystem/Clike/C/BlockPointerType.h"
 #include "Plugins/TypeSystem/Clike/C/PointerType.h"
 #include "Plugins/TypeSystem/Clike/C/StructType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
@@ -182,6 +183,19 @@ TEST_F(ContextTest, PointerTypesAreUniqued) {
   EXPECT_EQ(p1, p2);
   EXPECT_EQ(p1->GetPointeeType(), record);
   EXPECT_EQ(p1->GetByteSize(), 8u);
+}
+
+// A block pointer and a plain pointer to the same pointee are distinct types
+// (the block pointer is a separate BlockPointerType kind).
+TEST_F(ContextTest, BlockPointerDistinctFromPlainPointer) {
+  Type *record = context.CreateRecordType(context.GetGlobalScope(), "Foo", 4);
+  PointerType *plain = context.CreatePointerType(TypeRef(*record));
+  BlockPointerType *block = context.CreateBlockPointerType(TypeRef(*record));
+  EXPECT_NE(static_cast<Type *>(plain), static_cast<Type *>(block));
+  EXPECT_TRUE(llvm::isa<BlockPointerType>(block));
+  EXPECT_FALSE(llvm::isa<BlockPointerType>(plain));
+  // A BlockPointerType is still a PointerType.
+  EXPECT_TRUE(llvm::isa<PointerType>(block));
 }
 
 // `void *` is a pointer to the `void` builtin, not a pointer to nothing: a
