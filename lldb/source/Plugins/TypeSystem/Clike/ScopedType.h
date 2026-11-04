@@ -46,6 +46,12 @@ public:
     return m_decl_context;
   }
 
+  /// True if this type has no name at all, e.g. an unnamed
+  /// `enum { ... } x;`.
+  bool IsUnnamed() const {
+    return this->GetUnqualifiedName().GetName().empty();
+  }
+
 private:
   const DeclarationContext &m_decl_context;
 };
