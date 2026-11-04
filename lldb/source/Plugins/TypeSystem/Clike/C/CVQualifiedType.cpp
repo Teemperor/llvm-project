@@ -22,6 +22,15 @@ CVQualifiedType::GetDisplayName(const DisplayNameOptions &opts) const {
   if (m_is_volatile)
     qualifier += qualifier.empty() ? "volatile" : " volatile";
   std::string underlying = GetUnderlyingType()->GetDisplayName(opts);
+  // A qualifier on a pointer is a declarator suffix (`T *const`), as in clang's
+  // type printer. A qualified pointee has already rendered its own prefix in
+  // `underlying`.
+  if (GetUnderlyingType()->IsPointer()) {
+    // No space between the `*` and the qualifier (`T *const`), matching
+    // clang's declarator-suffix spelling.
+    const bool tight = !underlying.empty() && underlying.back() == '*';
+    return underlying + (tight ? "" : " ") + qualifier;
+  }
   return qualifier + (qualifier.empty() ? "" : " ") + underlying;
 }
 
