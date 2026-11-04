@@ -20,12 +20,15 @@
 #include "llvm/Support/RWMutex.h"
 #include "llvm/TargetParser/Triple.h"
 
+#include "Builder.h"
 #include "Context.h"
 #include "Locking.h"
 
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
+
+class DWARFASTParserClike;
 
 namespace lldb_private {
 
@@ -55,8 +58,8 @@ public:
   }
 
   /// Recover the Type node backing a CompilerType without locking. Only for
-  /// code outside this class's query API (expression parser) or callers
-  /// already holding the lock; TypeSystemClike.cpp must use
+  /// code outside this class's query API (expression parser, clike::Builder)
+  /// or callers already holding the lock; TypeSystemClike.cpp must use
   /// GetTypeForRead/GetTypeForWrite instead.
   static clike::Type *GetClikeType(lldb::opaque_compiler_type_t type) {
     return static_cast<clike::Type *>(type);
@@ -90,7 +93,8 @@ public:
   /// returned RAII object bundles the locks together with the pointer so they
   /// can't be dropped while the pointer is still in use, and a read lock only
   /// ever hands out a `const Type *`, so it is impossible to mutate through it
-  /// (mutation requires a non-const Type* / TypeSystemClike&).
+  /// (mutation happens only through clike::Builder, which requires
+  /// a non-const Type* / TypeSystemClike&).
   ///
   /// The locks are intentionally non-recursive (see llvm::sys::RWMutex): every
   /// public method that needs them takes them exactly once, at its own entry
@@ -101,7 +105,9 @@ public:
   /// to another one in the set. That extends to calling *another*
   /// TypeSystemClike: an entry point there would try to re-take a lock this
   /// thread already holds, so those calls go to the non-locking entry points
-  /// too.
+  /// too. DWARFASTParserClike is a friend for the same reason: its
+  /// CompleteTypeFromDWARF only ever runs nested inside GetCompleteType, which
+  /// already holds the locks.
   ///
   /// @{
 
@@ -340,6 +346,9 @@ public:
                        CompilerType *pointee_type, bool *is_rvalue) override;
 
 private:
+  friend class clike::Builder;
+  friend class ::DWARFASTParserClike;
+
   /// Acquire the locks (see GetLockOrder) without an associated Type* yet, for
   /// methods that allocate/complete a *new* node rather than starting from an
   /// existing opaque_compiler_type_t (e.g. GetPointerDiffType,
