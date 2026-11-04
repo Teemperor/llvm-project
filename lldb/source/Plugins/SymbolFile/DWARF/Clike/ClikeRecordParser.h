@@ -1,0 +1,70 @@
+//===----------------------------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef LLDB_SOURCE_PLUGINS_SYMBOLFILE_DWARF_CLIKE_CLIKERECORDPARSER_H
+#define LLDB_SOURCE_PLUGINS_SYMBOLFILE_DWARF_CLIKE_CLIKERECORDPARSER_H
+
+#include "Plugins/SymbolFile/DWARF/DWARFDIE.h"
+
+#include "lldb/lldb-forward.h"
+
+#include "llvm/ADT/ArrayRef.h"
+
+#include <vector>
+
+class DWARFASTParserClike;
+
+namespace lldb_private {
+class TypeSystemClike;
+namespace clike {
+class Builder;
+class RecordType;
+class Type;
+} // namespace clike
+} // namespace lldb_private
+
+/// Parses the record types of DWARFASTParserClike: C structs and unions, C++
+/// classes and Objective-C interfaces. A record is first created from its DIE
+/// as a forward declaration and only completed (fields, base classes, template
+/// arguments, ...) on demand. Member functions are parsed separately (and
+/// lazily) from the rest of the record.
+class ClikeRecordParser {
+public:
+  ClikeRecordParser(DWARFASTParserClike &parser,
+                    lldb_private::TypeSystemClike &ts);
+
+  /// Create the (incomplete) record type described by the
+  /// DW_TAG_structure_type, DW_TAG_class_type or DW_TAG_union_type
+  /// \p die.
+  lldb::TypeSP
+  ParseStructureType(const lldb_private::plugin::dwarf::DWARFDIE &die);
+
+  /// Complete the record \p compiler_type from its definition \p die.
+  bool CompleteTypeFromDWARF(const lldb_private::plugin::dwarf::DWARFDIE &die,
+                             lldb_private::Type *type,
+                             const lldb_private::CompilerType &compiler_type);
+
+private:
+  // Helpers of CompleteTypeFromDWARF.
+  struct RecordMemberInfo;
+  static std::vector<RecordMemberInfo>
+  ParseRecordChildren(const lldb_private::plugin::dwarf::DWARFDIE &die);
+  static void ParseDataMember(const lldb_private::plugin::dwarf::DWARFDIE &die,
+                              std::vector<RecordMemberInfo> &members);
+  std::vector<lldb_private::clike::Type *>
+  ResolveMemberTypes(llvm::ArrayRef<RecordMemberInfo> members);
+  static void AddRecordMember(lldb_private::clike::Builder &ts,
+                              lldb_private::clike::RecordType &record,
+                              const RecordMemberInfo &member,
+                              lldb_private::clike::Type *member_type);
+
+  DWARFASTParserClike &m_parser;
+  lldb_private::TypeSystemClike &m_ts;
+};
+
+#endif // LLDB_SOURCE_PLUGINS_SYMBOLFILE_DWARF_CLIKE_CLIKERECORDPARSER_H
