@@ -428,17 +428,35 @@ CompilerType TypeSystemClike::GetSizeType() {
 }
 
 unsigned TypeSystemClike::GetPtrAuthKey(lldb::opaque_compiler_type_t type) {
+  SharedLockedType t = GetTypeForRead(type);
+  if (t)
+    if (std::optional<clike::PtrAuthQualifier> q = t->GetPtrAuthQualifier())
+      return q->GetKey();
   return 0;
 }
 
 unsigned
 TypeSystemClike::GetPtrAuthDiscriminator(lldb::opaque_compiler_type_t type) {
+  SharedLockedType t = GetTypeForRead(type);
+  if (t)
+    if (std::optional<clike::PtrAuthQualifier> q = t->GetPtrAuthQualifier())
+      return q->GetExtraDiscriminator();
   return 0;
 }
 
 bool TypeSystemClike::GetPtrAuthAddressDiversity(
     lldb::opaque_compiler_type_t type) {
+  SharedLockedType t = GetTypeForRead(type);
+  if (t)
+    if (std::optional<clike::PtrAuthQualifier> q = t->GetPtrAuthQualifier())
+      return q->IsAddressDiscriminated();
   return false;
+}
+
+bool TypeSystemClike::HasPointerAuthQualifier(
+    lldb::opaque_compiler_type_t type) {
+  SharedLockedType t = GetTypeForRead(type);
+  return t && t->GetPtrAuthQualifier().has_value();
 }
 
 std::string TypeSystemClike::GetTypeName(lldb::opaque_compiler_type_t type,
