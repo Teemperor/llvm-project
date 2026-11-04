@@ -27,6 +27,8 @@
 #include <tuple>
 
 namespace lldb_private {
+class TypeSystemClike;
+
 namespace clike {
 
 /// Owns all the Type nodes for one TypeSystemClike instance.
@@ -41,6 +43,15 @@ public:
   }
 
   const LanguageOpts &GetLanguageOpts() const { return m_opts; }
+
+  /// The TypeSystemClike this Context belongs to, or null for a Context used
+  /// on its own (as the unit tests do). A query can reach a type another
+  /// instance owns, and this is how it gets from such a type back to the
+  /// instance whose debug info describes it.
+  TypeSystemClike *GetTypeSystem() const { return m_type_system; }
+  void SetTypeSystem(TypeSystemClike *type_system) {
+    m_type_system = type_system;
+  }
 
   /// The declaration context of all declarations that are not nested in a
   /// namespace, record or function.
@@ -247,6 +258,7 @@ private:
   std::map<std::pair<Type *, bool>, PointerType *> m_pointer_map;
   /// Target/language configuration (triple, builtin sizes, float semantics).
   LanguageOpts m_opts;
+  TypeSystemClike *m_type_system = nullptr;
   IdentifierMap identifiers;
   /// This contains builtin types of C/C++/Objective-C such as
   /// int, long, etc.
