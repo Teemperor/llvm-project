@@ -14,11 +14,17 @@
 
 #include "lldb/Utility/ConstString.h"
 
+#include <memory>
 #include <mutex>
 
 namespace lldb_private {
 class TypeSystemClike;
+namespace clike {
+class Type;
+} // namespace clike
 } // namespace lldb_private
+
+class ClikeRecordParser;
 
 /// Parses DWARF debug info into TypeSystemClike types.
 class DWARFASTParserClike
@@ -98,6 +104,8 @@ public:
       const lldb_private::plugin::dwarf::DWARFDIE &die) override {}
 
 private:
+  friend class ClikeRecordParser;
+
   bool
   IsSupportedDWARFVersion(const lldb_private::plugin::dwarf::DWARFDIE &die);
 
@@ -116,7 +124,14 @@ private:
   ParseAtomicType(const lldb_private::plugin::dwarf::DWARFDIE &die);
   lldb::TypeSP ParseEnum(const lldb_private::plugin::dwarf::DWARFDIE &die);
 
+  /// Resolve a DWARF type reference to its TypeSystemClike node, or nullptr.
+  lldb_private::clike::Type *ResolveReferencedType(
+      const lldb_private::plugin::dwarf::DWARFDIE &referencing_die,
+      const lldb_private::plugin::dwarf::DWARFDIE &type_die);
+
   lldb_private::TypeSystemClike &m_ts;
+  /// Parses and completes record types.
+  std::unique_ptr<ClikeRecordParser> m_record_parser;
 };
 
 #endif // LLDB_SOURCE_PLUGINS_SYMBOLFILE_DWARF_CLIKE_DWARFASTPARSERCLIKE_H
