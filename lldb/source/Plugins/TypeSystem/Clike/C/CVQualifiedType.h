@@ -43,7 +43,7 @@ public:
            GetUnderlyingType().GetCVRQualifiers();
   }
 
-  std::string GetDisplayName() const override;
+  std::string GetDisplayName(const DisplayNameOptions &opts) const override;
   std::string GetName() const override;
   // Look through cv sugar to the type whose name decides whether the
   // qualifiers are spelled.

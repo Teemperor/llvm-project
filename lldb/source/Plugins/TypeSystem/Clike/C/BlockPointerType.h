@@ -38,7 +38,7 @@ public:
     return PointerType::GetTypeInfo() | lldb::eTypeIsBlock;
   }
 
-  std::string GetDisplayName() const override;
+  std::string GetDisplayName(const DisplayNameOptions &opts) const override;
   std::string GetName() const override;
 };
 

@@ -61,6 +61,23 @@ public:
     return static_cast<clike::Type *>(type);
   }
 
+  /// The CompilerDeclContext wrapping \p ctx, a declaration context owned by
+  /// this type system. Invalid for the global scope (a null \p ctx).
+  CompilerDeclContext
+  GetCompilerDeclContext(const clike::DeclarationContext *ctx) {
+    if (!ctx)
+      return CompilerDeclContext();
+    return CompilerDeclContext(this,
+                               const_cast<clike::DeclarationContext *>(ctx));
+  }
+
+  /// The declaration context wrapped by the opaque pointer of a
+  /// CompilerDeclContext of this type system (see GetCompilerDeclContext).
+  static const clike::DeclarationContext *
+  GetDeclarationContext(void *opaque_decl_ctx) {
+    return static_cast<const clike::DeclarationContext *>(opaque_decl_ctx);
+  }
+
   /// Locking: a query may reach types owned by other instances (`-gmodules`,
   /// scratch types), so it takes the locks of all instances in GetLockOrder()
   /// up front, in one global order. The locks are non-recursive: public
@@ -118,6 +135,8 @@ public:
   CompilerType GetTypeForDecl(void *opaque_decl) override;
   std::string DeclContextGetName(void *opaque_decl_ctx) override;
   std::string DeclContextGetScopeQualifiedName(void *opaque_decl_ctx) override;
+  std::vector<lldb_private::CompilerContext>
+  DeclContextGetCompilerContext(void *opaque_decl_ctx) override;
   bool DeclContextIsClassMethod(void *opaque_decl_ctx) override;
   bool DeclContextIsContainedInLookup(void *opaque_decl_ctx,
                                       void *other_opaque_decl_ctx) override;

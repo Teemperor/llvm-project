@@ -14,13 +14,14 @@ using namespace lldb_private::clike;
 // identifies the class, so the initializer is irrelevant.
 char CVQualifiedType::ID = 0;
 
-std::string CVQualifiedType::GetDisplayName() const {
+std::string
+CVQualifiedType::GetDisplayName(const DisplayNameOptions &opts) const {
   std::string qualifier;
   if (m_is_const)
     qualifier += "const";
   if (m_is_volatile)
     qualifier += qualifier.empty() ? "volatile" : " volatile";
-  std::string underlying = GetUnderlyingType().GetDisplayName();
+  std::string underlying = GetUnderlyingType().GetDisplayName(opts);
   // A qualifier on a pointer is a declarator suffix (`T *const`), as in clang's
   // type printer. A qualified pointee has already rendered its own prefix in
   // `underlying`.
