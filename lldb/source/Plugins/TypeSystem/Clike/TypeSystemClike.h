@@ -208,6 +208,7 @@ public:
   unsigned GetPtrAuthKey(lldb::opaque_compiler_type_t type) override;
   unsigned GetPtrAuthDiscriminator(lldb::opaque_compiler_type_t type) override;
   bool GetPtrAuthAddressDiversity(lldb::opaque_compiler_type_t type) override;
+  bool HasPointerAuthQualifier(lldb::opaque_compiler_type_t type) override;
   std::string GetTypeName(lldb::opaque_compiler_type_t type,
                           bool BaseOnly) override;
   std::string GetDisplayTypeName(lldb::opaque_compiler_type_t type) override;
