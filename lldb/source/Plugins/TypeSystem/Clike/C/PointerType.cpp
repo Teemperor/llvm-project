@@ -61,8 +61,8 @@ Type *PointerType::GetDynamicTypeCandidate(
   return nullptr;
 }
 
-std::string PointerType::GetDisplayName() const {
-  return GetPointeeType()->GetPointeeDisplayName("*");
+std::string PointerType::GetDisplayName(const DisplayNameOptions &opts) const {
+  return GetPointeeType()->GetPointeeDisplayName("*", opts);
 }
 
 std::string PointerType::GetName() const {

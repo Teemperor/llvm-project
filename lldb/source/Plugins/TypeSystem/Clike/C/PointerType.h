@@ -75,7 +75,7 @@ public:
   GetDynamicTypeCandidate(DynamicTypeCheck check,
                           llvm::function_ref<void(Type *)> complete) override;
 
-  std::string GetDisplayName() const override;
+  std::string GetDisplayName(const DisplayNameOptions &opts) const override;
   std::string GetName() const override;
 
 private:

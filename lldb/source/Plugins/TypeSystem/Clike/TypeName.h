@@ -21,7 +21,8 @@ class Type;
 /// Returns \p t's user-facing display name.
 ///
 /// \see TypeSystem::GetDisplayTypeName
-std::string BuildDisplayName(const Type &t);
+std::string BuildDisplayName(const Type &t,
+                             bool keep_inline_namespaces = false);
 
 /// Render a function signature in C declarator form, placing \p decl (e.g. ""
 /// for a plain function, "(*)" for a function pointer, "(^)" for a block
@@ -29,6 +30,12 @@ std::string BuildDisplayName(const Type &t);
 /// `int (*)(const char *)`. \p fn must be a function type (see
 /// Type::IsFunction).
 std::string BuildFunctionName(const Type &fn, llvm::StringRef decl);
+
+/// The enclosing scopes of the type \p t as a prefix of its name (e.g.
+/// `std::`). Inline namespaces are only kept if \p keep_inline_namespaces is
+/// set. Anonymous namespaces are elided, except for unnamed types (e.g.
+/// "(anonymous namespace)::(unnamed class)").
+std::string BuildScopePrefix(const Type &t, bool keep_inline_namespaces);
 
 } // namespace clike
 } // namespace lldb_private
