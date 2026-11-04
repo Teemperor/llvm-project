@@ -13,6 +13,8 @@
 
 #include "lldb/Core/Declaration.h"
 
+#include "llvm/DebugInfo/DWARF/DWARFTypePrinter.h"
+
 #include <string>
 
 namespace lldb_private::plugin::dwarf {
@@ -31,6 +33,19 @@ unsigned GetThisPointeeQualifiers(const DWARFDIE &this_param);
 /// DW_AT_decl_file against the CU the attribute came from, which can differ
 /// from \p die's CU with DW_FORM_ref_addr.
 Declaration GetDIEDeclaration(const DWARFDIE &die);
+
+/// The fully-qualified name of a named type DIE, including enclosing namespace
+/// and class scopes (e.g. "std::__1::vector<int, std::__1::allocator<int> >")
+/// and reconstructed template arguments. Producing the scoped spelling is what
+/// lets type-name-based data formatters (such as libc++'s container summaries)
+/// match our types.
+std::string GetDIEQualifiedName(const DWARFDIE &die);
+
+/// The unqualified spelling of a named type DIE, including template arguments
+/// reconstructed from DW_TAG_template_*_parameter children if DW_AT_name lacks
+/// them (e.g. "FwdTemplateClass<int>"). TypeSystemClike stores the scope
+/// separately (see clike::ScopedType).
+std::string GetDIEUnqualifiedName(const DWARFDIE &die);
 
 } // namespace lldb_private::plugin::dwarf::clike_dwarf
 

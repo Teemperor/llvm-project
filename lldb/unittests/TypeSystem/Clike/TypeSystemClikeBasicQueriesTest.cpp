@@ -6,6 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "Plugins/TypeSystem/Clike/Builder.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
 #include "llvm/Support/Error.h"
@@ -19,6 +20,7 @@ struct TypeSystemClikeBasicQueriesTest : public testing::Test {
   std::shared_ptr<TypeSystemClike> ts =
       std::make_shared<TypeSystemClike>(llvm::cantFail(
           clike::LanguageOpts::Create(llvm::Triple("x86_64-pc-linux-gnu"))));
+  Builder builder{*ts};
 
   CompilerType GetInt() { return ts->GetBasicTypeFromAST(lldb::eBasicTypeInt); }
   CompilerType GetChar() {
@@ -61,4 +63,20 @@ TEST_F(TypeSystemClikeBasicQueriesTest, IsIntegerType) {
 
   CompilerType nullptr_t = ts->GetBasicTypeFromAST(lldb::eBasicTypeNullPtr);
   EXPECT_FALSE(ts->IsIntegerType(nullptr_t.GetOpaqueQualType(), is_signed));
+}
+
+// IsVoidType identifies the void builtin by spelling, including through
+// typedef sugar, but not other builtins.
+TEST_F(TypeSystemClikeBasicQueriesTest, IsVoidType) {
+  EXPECT_TRUE(GetVoid().IsVoidType());
+  CompilerType alias =
+      builder.CreateTypedefType(builder.GetGlobalScope(), "MyVoid", GetVoid());
+  EXPECT_TRUE(alias.IsVoidType());
+  EXPECT_FALSE(GetInt().IsVoidType());
+}
+
+// Typedefs always have a name.
+TEST_F(TypeSystemClikeBasicQueriesTest, UnnamedTypedef) {
+  EXPECT_FALSE(
+      builder.CreateTypedefType(builder.GetGlobalScope(), "", GetInt()));
 }
