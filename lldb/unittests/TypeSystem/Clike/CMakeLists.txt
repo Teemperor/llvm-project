@@ -11,6 +11,7 @@ add_lldb_unittest(TypeSystemClikeUnitTests
   TypeSystemClikeBuiltinTest.cpp
   TypeSystemClikeNameTest.cpp
   TypeSystemClikeTest.cpp
+  TypeSystemClikeThreadSafetyTest.cpp
   TypeTest.cpp
 
   LINK_LIBS
