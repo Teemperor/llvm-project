@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "BuiltinTypes.h"
+#include "C/CVQualifiedType.h"
 #include "C/TypedefType.h"
 #include "DeclarationContext.h"
 #include "LanguageOpts.h"
@@ -81,6 +82,10 @@ public:
   TypedefType *CreateTypedefType(const DeclarationContext &decl_context,
                                  llvm::StringRef name, TypeRef underlying_type,
                                  Identifier unqualified_name = Identifier());
+
+  /// Create a cv-qualified version of \p underlying_type.
+  CVQualifiedType *CreateCVQualifiedType(TypeRef underlying_type, bool is_const,
+                                         bool is_volatile);
 
   /// Intern a name into this Context's IdentifierMap.
   Identifier GetIdentifier(llvm::StringRef name) {
