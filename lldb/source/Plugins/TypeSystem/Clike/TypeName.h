@@ -50,6 +50,12 @@ std::string BuildDisplayName(Type *t, bool keep_inline_namespaces = false);
 std::string BuildFunctionName(Type *fn, llvm::StringRef decl,
                               bool keep_inline_namespaces = false);
 
+/// The enclosing scopes of the type \p t as a prefix of its name (e.g.
+/// `std::`). Inline namespaces are only kept if \p keep_inline_namespaces is
+/// set. Anonymous namespaces are elided, except for unnamed types (e.g.
+/// "(anonymous namespace)::(unnamed class)").
+std::string BuildScopePrefix(const Type &t, bool keep_inline_namespaces);
+
 } // namespace clike
 } // namespace lldb_private
 
