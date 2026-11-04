@@ -7,6 +7,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "Plugins/TypeSystem/Clike/TypeName.h"
+#include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
+#include "Plugins/TypeSystem/Clike/C/PointerType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
 #include "Plugins/TypeSystem/Clike/Context.h"
 #include "Plugins/TypeSystem/Clike/LanguageOpts.h"
@@ -39,6 +41,38 @@ TEST_F(TypeNameTest, Builtin) {
   EXPECT_EQ(Name(Int()), "int");
   EXPECT_EQ(Name(Void()), "void");
   EXPECT_EQ(Display(Int()), "int");
+}
+
+// A pointer is spelled in C declarator form, and pointer-to-pointer nests
+// without inserting spaces between the stars.
+TEST_F(TypeNameTest, Pointer) {
+  PointerType &int_ptr = context.CreatePointerType(TypeRef(*Int()));
+  EXPECT_EQ(Name(&int_ptr), "int *");
+
+  PointerType &int_ptr_ptr = context.CreatePointerType(TypeRef(int_ptr));
+  EXPECT_EQ(Name(&int_ptr_ptr), "int **");
+
+  EXPECT_EQ(Name(&context.CreatePointerType(TypeRef(*Void()))), "void *");
+}
+
+// A qualifier is spelled before the type it applies to, and `const char *`
+// keeps the qualifier on the pointee rather than on the pointer.
+TEST_F(TypeNameTest, CVQualified) {
+  CVQualifiedType &const_int =
+      context.CreateCVQualifiedType(TypeRef(*Int()), /*is_const=*/true,
+                                    /*is_volatile=*/false);
+  EXPECT_EQ(Name(&const_int), "const int");
+
+  CVQualifiedType &const_char =
+      context.CreateCVQualifiedType(TypeRef(*Char()), /*is_const=*/true,
+                                    /*is_volatile=*/false);
+  EXPECT_EQ(Name(&context.CreatePointerType(TypeRef(const_char))),
+            "const char *");
+
+  CVQualifiedType &volatile_int =
+      context.CreateCVQualifiedType(TypeRef(*Int()), /*is_const=*/false,
+                                    /*is_volatile=*/true);
+  EXPECT_EQ(Name(&volatile_int), "volatile int");
 }
 
 // A typedef reports its own name rather than what it aliases.
