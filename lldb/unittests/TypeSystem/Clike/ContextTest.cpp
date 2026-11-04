@@ -9,6 +9,7 @@
 #include "Plugins/TypeSystem/Clike/Context.h"
 #include "Plugins/TypeSystem/Clike/C/ArrayType.h"
 #include "Plugins/TypeSystem/Clike/C/BlockPointerType.h"
+#include "Plugins/TypeSystem/Clike/C/ComplexType.h"
 #include "Plugins/TypeSystem/Clike/C/PointerType.h"
 #include "Plugins/TypeSystem/Clike/C/StructType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
@@ -228,6 +229,14 @@ TEST_F(ContextTest, ArrayByteSizeComputed) {
 
   ArrayType *unbounded = context.CreateArrayType(TypeRef(*elem), std::nullopt);
   EXPECT_FALSE(unbounded->GetByteSize().has_value());
+}
+
+// A complex type's byte size is twice its element's.
+TEST_F(ContextTest, ComplexByteSizeIsDoubleElement) {
+  BuiltinType *elem = context.GetBuiltinType("float", 4, lldb::eEncodingIEEE754,
+                                             lldb::eFormatFloat);
+  ComplexType *complex = context.CreateComplexType(TypeRef(*elem));
+  EXPECT_EQ(complex->GetByteSize(), 8u);
 }
 
 // Every type records the Context that created it, including the canonical
