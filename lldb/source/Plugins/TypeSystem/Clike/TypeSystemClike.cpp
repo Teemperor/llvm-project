@@ -192,22 +192,32 @@ bool TypeSystemClike::IsFloatingPointType(lldb::opaque_compiler_type_t type) {
 }
 
 bool TypeSystemClike::IsFunctionType(lldb::opaque_compiler_type_t type) {
-  return false;
+  SharedLockedType t = GetTypeForRead(type);
+  return t && Desugar(t.get())->IsFunction();
 }
 
 size_t TypeSystemClike::GetNumberOfFunctionArguments(
     lldb::opaque_compiler_type_t type) {
-  return 0;
+  SharedLockedType t = GetTypeForRead(type);
+  if (!t)
+    return 0;
+  return Desugar(t.get())->GetNumParameters();
 }
 
 CompilerType
 TypeSystemClike::GetFunctionArgumentAtIndex(lldb::opaque_compiler_type_t type,
                                             const size_t index) {
-  return CompilerType();
+  SharedLockedType t = GetTypeForRead(type);
+  if (!t)
+    return CompilerType();
+  return GetCompilerType(Desugar(t.get())->GetParameterAtIndex(index));
 }
 
 bool TypeSystemClike::IsFunctionPointerType(lldb::opaque_compiler_type_t type) {
-  return false;
+  SharedLockedType t = GetTypeForRead(type);
+  if (!t)
+    return false;
+  return Desugar(t.get())->IsFunctionPointer();
 }
 
 bool TypeSystemClike::IsMemberFunctionPointerType(
@@ -552,17 +562,26 @@ void TypeSystemClike::ForEachEnumerator(
 
 int TypeSystemClike::GetFunctionArgumentCount(
     lldb::opaque_compiler_type_t type) {
-  return 0;
+  SharedLockedType t = GetTypeForRead(type);
+  if (!t)
+    return -1;
+  const clike::Type *fn = Desugar(t.get());
+  if (!fn->IsFunction())
+    return -1;
+  return static_cast<int>(fn->GetNumParameters());
 }
 
 CompilerType TypeSystemClike::GetFunctionArgumentTypeAtIndex(
     lldb::opaque_compiler_type_t type, size_t idx) {
-  return CompilerType();
+  return GetFunctionArgumentAtIndex(type, idx);
 }
 
 CompilerType
 TypeSystemClike::GetFunctionReturnType(lldb::opaque_compiler_type_t type) {
-  return CompilerType();
+  SharedLockedType t = GetTypeForRead(type);
+  if (!t)
+    return CompilerType();
+  return GetCompilerType(Desugar(t.get())->GetReturnType());
 }
 
 size_t
@@ -638,6 +657,10 @@ TypeSystemClike::GetBitSize(lldb::opaque_compiler_type_t type,
   const clike::Type *t = Desugar(tt.get());
   if (std::optional<uint64_t> byte_size = t->GetByteSize())
     return *byte_size * 8;
+  // Like TypeSystemClang, function types have size 0 instead of an error, so
+  // the dereferenced child of a function pointer doesn't show a size error.
+  if (t->IsFunction())
+    return 0;
   return llvm::createStringError("TypeSystemClike::GetBitSize: unknown size");
 }
 
@@ -1430,6 +1453,16 @@ CompilerType TypeSystemClike::GetBasicTypeFromASTAssumingWriteLocked(
   if (!kind)
     return CompilerType();
   return GetCompilerType(m_context.GetBuiltinType(*kind));
+}
+
+CompilerType TypeSystemClike::CreateGenericFunctionPrototype() {
+  // Used e.g. by ValueObjectVTable for unknown vtable slots. A variadic
+  // function without parameters is the closest to Clang's unprototyped
+  // `void ()` that this model can express.
+  auto write_lock = LockForWrite();
+  clike::Builder builder(*this);
+  return builder.CreateFunctionType(builder.GetVoidType(), {},
+                                    /*is_variadic=*/true);
 }
 
 CompilerType
