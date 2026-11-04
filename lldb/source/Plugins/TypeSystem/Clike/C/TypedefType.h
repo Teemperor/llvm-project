@@ -36,6 +36,7 @@ public:
   }
   uint32_t GetTypeInfo() const override;
   Type *GetTypedefedType() const override { return &GetUnderlyingType(); }
+  bool SpellsCVQualifiersInName() const override { return false; }
 };
 
 } // namespace clike
