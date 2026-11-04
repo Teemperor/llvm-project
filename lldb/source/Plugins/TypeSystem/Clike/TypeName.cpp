@@ -8,7 +8,10 @@
 
 #include "TypeName.h"
 
+#include "C/FunctionType.h"
 #include "Type.h"
+
+#include "llvm/Support/Casting.h"
 
 namespace lldb_private {
 using namespace lldb_private::clike;
@@ -28,6 +31,10 @@ static std::string AppendDeclaratorSigil(std::string name,
 
 std::string clike::BuildDisplayName(const Type &t) {
   return t.GetDisplayName();
+}
+
+std::string clike::BuildFunctionName(const Type &fn, llvm::StringRef decl) {
+  return llvm::cast<FunctionType>(fn).GetDeclaratorName(decl);
 }
 
 std::string clike::Type::GetDisplayName() const {
