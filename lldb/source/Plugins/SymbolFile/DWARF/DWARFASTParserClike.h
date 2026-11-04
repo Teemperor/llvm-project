@@ -131,6 +131,12 @@ private:
   ParseUnspecifiedType(const lldb_private::plugin::dwarf::DWARFDIE &die);
   lldb::TypeSP
   ParseStructureType(const lldb_private::plugin::dwarf::DWARFDIE &die);
+  /// If \p die is nested in a DW_TAG_module (a -gmodules/PCH container), find
+  /// and return the type it names in the external module/PCH DWARF -- the
+  /// definition of a forward-declared record or enum, or a typedef there. Null
+  /// if not applicable.
+  lldb::TypeSP FindClangModuleDefinitionType(
+      const lldb_private::plugin::dwarf::DWARFDIE &die);
   lldb::TypeSP ParseArrayType(const lldb_private::plugin::dwarf::DWARFDIE &die);
   lldb::TypeSP
   ParsePointerType(const lldb_private::plugin::dwarf::DWARFDIE &die);
