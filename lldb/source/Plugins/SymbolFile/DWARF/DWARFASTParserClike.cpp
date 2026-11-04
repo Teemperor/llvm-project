@@ -566,7 +566,88 @@ DWARFASTParserClike::GetDeclContextContainingUIDFromDWARF(const DWARFDIE &die) {
   return m_ts.GetCompilerDeclContext(ns);
 }
 
+/// Return the DW_TAG_module DIE enclosing \p die (the top-most one), or an
+/// invalid DIE if \p die is not scoped inside a Clang module. Mirrors
+/// DWARFASTParserClang's GetContainingClangModuleDIE.
+static DWARFDIE GetContainingClangModuleDIE(const DWARFDIE &die) {
+  DWARFDIE top_module_die;
+  for (DWARFDIE parent = die.GetParent(); parent; parent = parent.GetParent()) {
+    const dw_tag_t tag = parent.Tag();
+    if (tag == DW_TAG_module)
+      top_module_die = parent;
+    else if (tag == DW_TAG_compile_unit || tag == DW_TAG_partial_unit)
+      break;
+  }
+  return top_module_die;
+}
+
+/// If \p die is nested inside a DW_TAG_module (a -gmodules/PCH container),
+/// find the type it names in the external module/PCH DWARF and return that
+/// module's type for it: the definition of a forward-declared record or enum,
+/// or the module's typedef. The type stays owned by the module's
+/// TypeSystemClike, and the parts of it that are parsed lazily (a record's
+/// members) are parsed from the module's own DWARF. Returns null if \p die is
+/// not in a module or the module has no such type. Mirrors
+/// DWARFASTParserClang::ParseTypeFromClangModule.
+TypeSP DWARFASTParserClike::FindClangModuleDefinitionType(const DWARFDIE &die) {
+  DWARFDIE module_die = GetContainingClangModuleDIE(die);
+  if (!module_die)
+    return TypeSP();
+
+  SymbolFileDWARF *dwarf = die.GetDWARF();
+  if (!dwarf)
+    return TypeSP();
+
+  const char *module_name = module_die.GetName();
+  if (!module_name)
+    return TypeSP();
+
+  // The complete definition lives in the .pcm/.pch DWARF referenced by this
+  // module. Look it up there (and in the modules it imports) by decl context.
+  ModuleSP clang_module_sp = dwarf->GetExternalModule(ConstString(module_name));
+  if (!clang_module_sp)
+    return TypeSP();
+
+  std::vector<CompilerContext> die_context = die.GetDeclContext();
+  TypeQuery query(die_context, TypeQueryOptions::e_module_search |
+                                   TypeQueryOptions::e_find_one);
+  query.AddLanguage(SymbolFileDWARF::GetLanguageFamily(*die.GetCU()));
+
+  TypeResults results;
+  clang_module_sp->FindTypes(query, results);
+  TypeSP pcm_type_sp = results.GetTypeMap().FirstType();
+  if (!pcm_type_sp) {
+    // Also search modules imported by this symbol file (the definition may be
+    // in a transitively imported module).
+    results.AlreadySearched(dwarf);
+    if (CompileUnit *cu = die.GetCU()->GetLLDBCompUnit())
+      dwarf->ForEachExternalModule(
+          *cu, results.GetSearchedSymbolFiles(), [&](Module &module) {
+            module.FindTypes(query, results);
+            pcm_type_sp = results.GetTypeMap().FirstType();
+            return (bool)pcm_type_sp;
+          });
+  }
+
+  if (!pcm_type_sp)
+    return TypeSP();
+
+  // Reuse the module's TypeSP for this DIE so callers see its definition.
+  dwarf->GetDIEToType()[die.GetDIE()] = pcm_type_sp.get();
+  return pcm_type_sp;
+}
+
 TypeSP DWARFASTParserClike::ParseStructureType(const DWARFDIE &die) {
+  // A record that is only forward-declared inside a DW_TAG_module (a
+  // -gmodules/PCH debug-info container) has its complete definition in the
+  // separate module/PCH DWARF. Find that definition and use it, so the record
+  // is completable on the frame-variable / value-object path too (the
+  // expression evaluator finds the cross-module definition separately). This
+  // mirrors DWARFASTParserClang::ParseTypeFromClangModule.
+  if (die.GetAttributeValueAsUnsigned(DW_AT_declaration, 0))
+    if (TypeSP module_def = FindClangModuleDefinitionType(die))
+      return module_def;
+
   SymbolFileDWARF *dwarf = die.GetDWARF();
 
   // Record the fully-qualified, template-argument-bearing spelling of the type
@@ -731,6 +812,16 @@ TypeSP DWARFASTParserClike::ParseTypedef(const DWARFDIE &die) {
   // Resolve the aliased type. A typedef can alias an incomplete type, so use
   // its forward-declared CompilerType.
   DWARFDIE underlying_die = die.GetAttributeValueAsReferenceDIE(DW_AT_type);
+
+  // A typedef inside a DW_TAG_module whose aliased type is only declared here
+  // (-gmodules) is taken from the module as a whole: the aliased type may be an
+  // unnamed record (`typedef struct {...} T;`), which has no name to look its
+  // definition up by. Mirrors DWARFASTParserClang::ParseTypeModifier.
+  if (underlying_die &&
+      underlying_die.GetAttributeValueAsUnsigned(DW_AT_declaration, 0))
+    if (TypeSP module_def = FindClangModuleDefinitionType(die))
+      return module_def;
+
   CompilerType underlying_type;
   if (underlying_die) {
     Type *underlying = die.ResolveTypeUID(underlying_die);
@@ -867,6 +958,12 @@ TypeSP DWARFASTParserClike::ParsePtrAuthType(const DWARFDIE &die) {
 }
 
 TypeSP DWARFASTParserClike::ParseEnum(const DWARFDIE &die) {
+  // Like a record (see ParseStructureType), an enum that is only declared
+  // inside a DW_TAG_module has its enumerators in the module's DWARF.
+  if (die.GetAttributeValueAsUnsigned(DW_AT_declaration, 0))
+    if (TypeSP module_def = FindClangModuleDefinitionType(die))
+      return module_def;
+
   SymbolFileDWARF *dwarf = die.GetDWARF();
   ConstString name(GetDIEQualifiedName(die));
   std::optional<uint64_t> byte_size =
