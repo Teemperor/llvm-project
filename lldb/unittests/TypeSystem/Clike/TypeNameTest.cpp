@@ -117,6 +117,31 @@ TEST_F(TypeNameTest, Enum) {
   EXPECT_EQ(Name(e), "Color");
 }
 
+// A namespace-qualified type renders with its scope.
+TEST_F(TypeNameTest, NamespaceQualified) {
+  const Namespace *ns = context.GetNamespace(context.GetIdentifier("ns"),
+                                             nullptr, /*is_inline=*/false);
+  RecordType *record = Record("Foo", ns);
+
+  EXPECT_EQ(record->GetName(), "ns::Foo");
+}
+
+// An inline namespace is transparent in the display name (libc++'s `std::__1`
+// prints as `std`) but is kept in the name.
+TEST_F(TypeNameTest, InlineNamespaceHiddenInDisplayName) {
+  const Namespace *std_ns = context.GetNamespace(context.GetIdentifier("std"),
+                                                 nullptr, /*is_inline=*/false);
+  const Namespace *inline_ns = context.GetNamespace(
+      context.GetIdentifier("__1"), std_ns, /*is_inline=*/true);
+
+  RecordType *record = Record("string", inline_ns);
+
+  EXPECT_EQ(Display(record), "std::string");
+  // Keeping inline namespaces spells the full scope.
+  EXPECT_EQ(BuildDisplayName(record, /*keep_inline_namespaces=*/true),
+            "std::__1::string");
+}
+
 // A function type renders in C declarator form, and BuildFunctionName places
 // the caller's declarator between the return type and the parameter list.
 TEST_F(TypeNameTest, FunctionDeclarator) {

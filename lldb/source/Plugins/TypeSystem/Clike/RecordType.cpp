@@ -8,6 +8,8 @@
 
 #include "RecordType.h"
 
+#include "TypeName.h"
+
 #include <algorithm>
 
 using namespace lldb_private::clike;
