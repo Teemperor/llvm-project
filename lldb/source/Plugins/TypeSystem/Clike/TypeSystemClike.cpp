@@ -407,6 +407,21 @@ TypeSystemClike::GetPointerType(lldb::opaque_compiler_type_t type) {
   return CompilerType();
 }
 
+CompilerType
+TypeSystemClike::GetTypeForFormatters(lldb::opaque_compiler_type_t type) {
+  // May allocate a fresh Pointer/ArrayType below, so this needs the write
+  // lock.
+  LockedType tt = GetTypeForWrite(type);
+  if (!tt)
+    return CompilerType();
+  // Formatters match on type names and should be cv-agnostic, so strip
+  // top-level cv-qualifiers and those of a pointee (so `const char *` matches
+  // a `char *` summary). Typedefs are kept as formatters care about them.
+  clike::Type *t = tt->StripCVQualifiers();
+
+  return GetCompilerType(t);
+}
+
 const llvm::fltSemantics &
 TypeSystemClike::GetFloatTypeSemantics(size_t byte_size, lldb::Format format) {
   return m_context.GetLanguageOpts().GetFloatTypeSemantics(byte_size, format);
@@ -641,7 +656,10 @@ bool TypeSystemClike::IsPointerOrReferenceType(
 }
 
 unsigned TypeSystemClike::GetTypeQualifiers(lldb::opaque_compiler_type_t type) {
-  return 0;
+  SharedLockedType t = GetTypeForRead(type);
+  if (!t)
+    return 0;
+  return t->GetCVRQualifiers();
 }
 
 std::optional<uint64_t>
@@ -737,7 +755,8 @@ bool TypeSystemClike::IsBeingDefined(lldb::opaque_compiler_type_t type) {
 }
 
 bool TypeSystemClike::IsConst(lldb::opaque_compiler_type_t type) {
-  return false;
+  SharedLockedType t = GetTypeForRead(type);
+  return t && t->IsConst();
 }
 
 uint32_t
@@ -770,7 +789,24 @@ bool TypeSystemClike::IsVectorType(lldb::opaque_compiler_type_t type,
 
 CompilerType
 TypeSystemClike::GetFullyUnqualifiedType(lldb::opaque_compiler_type_t type) {
-  return CompilerType();
+  // GetFullyUnqualifiedTypeImpl may allocate fresh Pointer/Array wrapper
+  // nodes, so this needs the write lock.
+  LockedType t = GetTypeForWrite(type);
+  if (!t)
+    return CompilerType();
+  return GetCompilerType(&GetFullyUnqualifiedTypeImpl(*t));
+}
+
+clike::Type &TypeSystemClike::GetFullyUnqualifiedTypeImpl(clike::Type &type) {
+  // Mirror TypeSystemClang::GetFullyUnqualifiedType: strip top-level
+  // cv-qualifiers, and recurse through pointers/arrays so their pointee/element
+  // is likewise fully unqualified (so `struct Foo * const` -> `struct Foo *`,
+  // and `const char *` -> `char *`). Other sugar (typedefs, elaborated
+  // spellings) is preserved.
+  // Strip any stacked top-level cv-qualifiers.
+  clike::Type &t = *type.StripCVQualifiers();
+
+  return t;
 }
 
 CompilerType
