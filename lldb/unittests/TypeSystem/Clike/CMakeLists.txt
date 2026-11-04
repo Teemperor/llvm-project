@@ -24,6 +24,7 @@ add_lldb_unittest(TypeSystemClikeUnitTests
   C/EnumTypeTest.cpp
   C/FunctionTypeTest.cpp
   C/PointerTypeTest.cpp
+  C/PtrAuthTypeTest.cpp
   C/StructTypeTest.cpp
   C/TypedefTypeTest.cpp
 
