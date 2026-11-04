@@ -61,6 +61,13 @@ static bool IsAnonymousStructOrUnion(const DWARFDIE &die) {
 }
 
 TypeSP ClikeRecordParser::ParseStructureType(const DWARFDIE &die) {
+  // A record forward-declared inside a DW_TAG_module has its definition in
+  // the external module/PCH DWARF. Use that so the record is completable
+  // outside the expression evaluator too.
+  if (die.GetAttributeValueAsUnsigned(DW_AT_declaration, 0))
+    if (TypeSP module_def = m_parser.FindClangModuleDefinitionType(die))
+      return module_def;
+
   SymbolFileDWARF *dwarf = die.GetDWARF();
 
   // Record the fully-qualified, template-argument-bearing spelling of the type
