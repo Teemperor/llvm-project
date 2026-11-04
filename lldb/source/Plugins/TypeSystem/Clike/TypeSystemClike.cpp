@@ -32,7 +32,10 @@ char TypeSystemClike::ID;
 TypeSystemClike::TypeSystemClike(clike::LanguageOpts opts)
     : m_context(std::move(opts)) {}
 
-TypeSystemClike::~TypeSystemClike() = default;
+TypeSystemClike::~TypeSystemClike() {
+  // The parsers refer to the members of this type system.
+  ClearSymbolFileParsers();
+}
 
 CompilerType TypeSystemClike::GetCompilerType(clike::Type *type) {
   return CompilerType(weak_from_this(), type);
