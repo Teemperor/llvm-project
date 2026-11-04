@@ -38,6 +38,29 @@ TypeSystemClike::~TypeSystemClike() {
   ClearSymbolFileParsers();
 }
 
+void TypeSystemClike::AppendLockOrder(
+    llvm::SmallVectorImpl<TypeSystemClike *> &out) const {
+  out.push_back(const_cast<TypeSystemClike *>(this));
+}
+
+llvm::SmallVector<TypeSystemClike *, 4> TypeSystemClike::GetLockOrder() const {
+  std::lock_guard<std::mutex> guard(m_lock_order_mutex);
+  if (m_lock_order_valid && !HasDynamicLockOrder())
+    return m_lock_order;
+
+  m_lock_order.clear();
+  AppendLockOrder(m_lock_order);
+  // Sort by address and dedup: this is the global order LockSet relies on, and
+  // AppendLockOrder is free to report an instance more than once (several
+  // compile units importing the same module, say).
+  llvm::sort(m_lock_order);
+  m_lock_order.erase(llvm::unique(m_lock_order), m_lock_order.end());
+  assert(llvm::is_contained(m_lock_order, this) &&
+         "an instance must always lock itself");
+  m_lock_order_valid = true;
+  return m_lock_order;
+}
+
 CompilerType TypeSystemClike::GetCompilerType(clike::Type *type) {
   return CompilerType(weak_from_this(), type);
 }
@@ -116,17 +139,17 @@ bool TypeSystemClike::IsArrayType(lldb::opaque_compiler_type_t type,
 }
 
 bool TypeSystemClike::IsAggregateType(lldb::opaque_compiler_type_t type) {
-  clike::Type *t = GetClikeType(type);
+  SharedLockedType t = GetTypeForRead(type);
   return t && t->IsAggregate();
 }
 
 bool TypeSystemClike::IsCharType(lldb::opaque_compiler_type_t type) {
-  clike::Type *t = GetClikeType(type);
+  SharedLockedType t = GetTypeForRead(type);
   if (!t)
     return false;
   // Strip typedef/cv sugar so `const char` (e.g. the pointee of `const char *`)
   // is recognized.
-  return Desugar(t)->IsChar();
+  return Desugar(t.get())->IsChar();
 }
 
 bool TypeSystemClike::IsCompleteType(lldb::opaque_compiler_type_t type) {
@@ -138,7 +161,7 @@ bool TypeSystemClike::IsDefined(lldb::opaque_compiler_type_t type) {
 }
 
 bool TypeSystemClike::IsFloatingPointType(lldb::opaque_compiler_type_t type) {
-  clike::Type *t = GetClikeType(type);
+  SharedLockedType t = GetTypeForRead(type);
   return t && t->GetEncoding() == lldb::eEncodingIEEE754;
 }
 
@@ -180,8 +203,8 @@ bool TypeSystemClike::IsBlockPointerType(
 bool TypeSystemClike::IsIntegerType(lldb::opaque_compiler_type_t type,
                                     bool &is_signed) {
   is_signed = false;
-  clike::Type *tt = GetClikeType(type);
-  return tt && IsIntegerTypeImpl(tt, is_signed);
+  SharedLockedType tt = GetTypeForRead(type);
+  return tt && IsIntegerTypeImpl(tt.get(), is_signed);
 }
 
 bool TypeSystemClike::IsIntegerTypeImpl(const clike::Type *t, bool &is_signed) {
@@ -214,15 +237,15 @@ bool TypeSystemClike::IsPointerType(lldb::opaque_compiler_type_t type,
 }
 
 bool TypeSystemClike::IsScalarType(lldb::opaque_compiler_type_t type) {
-  clike::Type *t = GetClikeType(type);
+  SharedLockedType t = GetTypeForRead(type);
   return t && (t->GetTypeInfo() & lldb::eTypeIsScalar);
 }
 
 bool TypeSystemClike::IsVoidType(lldb::opaque_compiler_type_t type) {
-  clike::Type *t = GetClikeType(type);
+  SharedLockedType t = GetTypeForRead(type);
   if (!t)
     return false;
-  return clike::IsVoid(t);
+  return clike::IsVoid(t.get());
 }
 
 bool TypeSystemClike::CanPassInRegisters(const CompilerType &type) {
@@ -234,8 +257,8 @@ bool TypeSystemClike::SupportsLanguage(lldb::LanguageType language) {
 }
 
 bool TypeSystemClike::GetCompleteType(lldb::opaque_compiler_type_t type) {
-  clike::Type *t = GetClikeType(type);
-  return t && Desugar(t)->IsComplete();
+  SharedLockedType t = GetTypeForRead(type);
+  return t && Desugar(t.get())->IsComplete();
 }
 
 uint32_t TypeSystemClike::GetPointerByteSize() {
@@ -248,6 +271,7 @@ CompilerType TypeSystemClike::GetPointerDiffType(bool is_signed) {
   // builtin of pointer width so value objects created from it show that name.
   const uint64_t byte_size =
       m_context.GetLanguageOpts().GetBuiltinSizes().pointer_size;
+  auto write_lock = LockForWrite();
   if (is_signed)
     return GetCompilerType(m_context.GetBuiltinType(
         "__ptrdiff_t", byte_size, lldb::eEncodingSint, lldb::eFormatDecimal));
@@ -260,6 +284,7 @@ CompilerType TypeSystemClike::GetSizeType() {
   // Like Clang, use a pointer-sized builtin named `__size_t` (see
   // GetPointerDiffType) instead of the canonical unsigned type of that width,
   // so values report the expected type name.
+  auto write_lock = LockForWrite();
   return GetCompilerType(m_context.GetBuiltinType(
       "__size_t", m_context.GetLanguageOpts().GetBuiltinSizes().pointer_size,
       lldb::eEncodingUint, lldb::eFormatUnsigned));
@@ -281,16 +306,28 @@ bool TypeSystemClike::GetPtrAuthAddressDiversity(
 
 std::string TypeSystemClike::GetTypeName(lldb::opaque_compiler_type_t type,
                                          bool BaseOnly) {
-  if (!type)
+  LockedType t = GetTypeForWrite(type);
+  return GetTypeNameAssumingWriteLocked(t.get(), BaseOnly);
+}
+
+std::string TypeSystemClike::GetTypeNameAssumingWriteLocked(clike::Type *t,
+                                                            bool BaseOnly) {
+  if (!t)
     return {};
-  return clike::BuildCanonicalName(GetClikeType(type), BaseOnly);
+  return clike::BuildCanonicalName(t, BaseOnly);
 }
 
 std::string
 TypeSystemClike::GetDisplayTypeName(lldb::opaque_compiler_type_t type) {
-  if (!type)
+  LockedType t = GetTypeForWrite(type);
+  return GetDisplayTypeNameAssumingWriteLocked(t.get());
+}
+
+std::string
+TypeSystemClike::GetDisplayTypeNameAssumingWriteLocked(clike::Type *t) {
+  if (!t)
     return {};
-  return clike::BuildDisplayName(GetClikeType(type));
+  return clike::BuildDisplayName(t);
 }
 
 uint32_t
@@ -298,10 +335,10 @@ TypeSystemClike::GetTypeInfo(lldb::opaque_compiler_type_t type,
                              CompilerType *pointee_or_element_compiler_type) {
   if (pointee_or_element_compiler_type)
     pointee_or_element_compiler_type->Clear();
-  clike::Type *tt = GetClikeType(type);
+  SharedLockedType tt = GetTypeForRead(type);
   if (!tt)
     return 0;
-  const clike::Type *t = tt;
+  const clike::Type *t = tt.get();
   return t->GetTypeInfo();
 }
 
@@ -309,15 +346,14 @@ lldb::LanguageType
 TypeSystemClike::GetMinimumLanguage(lldb::opaque_compiler_type_t type) {
   // Records report C++ so they get the C++ formatter category (e.g. the libc++
   // container formatters). See clike::Type::GetMinimumLanguage for the rest.
-  clike::Type *tt = GetClikeType(type);
-  if (tt)
-    return Desugar(tt)->GetMinimumLanguage();
+  if (SharedLockedType t = GetTypeForRead(type))
+    return Desugar(t.get())->GetMinimumLanguage();
   return lldb::eLanguageTypeC_plus_plus;
 }
 
 lldb::TypeClass
 TypeSystemClike::GetTypeClass(lldb::opaque_compiler_type_t type) {
-  clike::Type *t = GetClikeType(type);
+  SharedLockedType t = GetTypeForRead(type);
   return t ? t->GetTypeClass() : lldb::eTypeClassInvalid;
 }
 
@@ -329,11 +365,11 @@ TypeSystemClike::GetArrayElementType(lldb::opaque_compiler_type_t type,
 
 CompilerType
 TypeSystemClike::GetCanonicalType(lldb::opaque_compiler_type_t type) {
-  clike::Type *t = GetClikeType(type);
+  SharedLockedType t = GetTypeForRead(type);
   if (!t)
     return CompilerType();
   // The canonical type is the type with all typedef/cv sugar stripped.
-  return GetCompilerType(Desugar(t));
+  return GetCompilerType(Desugar(t.get()));
 }
 
 CompilerType
@@ -385,22 +421,22 @@ TypeSystemClike::GetFloatTypeSemantics(size_t byte_size, lldb::Format format) {
 llvm::Expected<uint64_t>
 TypeSystemClike::GetBitSize(lldb::opaque_compiler_type_t type,
                             ExecutionContextScope *exe_scope) {
-  clike::Type *tt = GetClikeType(type);
+  SharedLockedType tt = GetTypeForRead(type);
   if (!tt)
     return llvm::createStringError("invalid type");
-  const clike::Type *t = Desugar(tt);
+  const clike::Type *t = Desugar(tt.get());
   if (std::optional<uint64_t> byte_size = t->GetByteSize())
     return *byte_size * 8;
   return llvm::createStringError("TypeSystemClike::GetBitSize: unknown size");
 }
 
 lldb::Encoding TypeSystemClike::GetEncoding(lldb::opaque_compiler_type_t type) {
-  clike::Type *t = GetClikeType(type);
+  SharedLockedType t = GetTypeForRead(type);
   return t ? t->GetEncoding() : lldb::eEncodingInvalid;
 }
 
 lldb::Format TypeSystemClike::GetFormat(lldb::opaque_compiler_type_t type) {
-  clike::Type *t = GetClikeType(type);
+  SharedLockedType t = GetTypeForRead(type);
   return t ? t->GetFormat() : lldb::eFormatDefault;
 }
 
@@ -413,10 +449,10 @@ TypeSystemClike::GetNumChildren(lldb::opaque_compiler_type_t type,
 
 lldb::BasicType
 TypeSystemClike::GetBasicTypeEnumeration(lldb::opaque_compiler_type_t type) {
-  clike::Type *t = GetClikeType(type);
+  SharedLockedType t = GetTypeForRead(type);
   if (!t)
     return lldb::eBasicTypeInvalid;
-  return Desugar(t)->GetBasicTypeEnumeration();
+  return Desugar(t.get())->GetBasicTypeEnumeration();
 }
 
 uint32_t TypeSystemClike::GetNumFields(lldb::opaque_compiler_type_t type) {
@@ -488,10 +524,10 @@ bool TypeSystemClike::DumpTypeValue(
     const DataExtractor &data, lldb::offset_t data_offset,
     size_t data_byte_size, uint32_t bitfield_bit_size,
     uint32_t bitfield_bit_offset, ExecutionContextScope *exe_scope) {
-  clike::Type *tt = GetClikeType(type);
+  SharedLockedType tt = GetTypeForRead(type);
   if (!tt)
     return false;
-  const clike::Type *t = Desugar(tt);
+  const clike::Type *t = Desugar(tt.get());
   // Aggregates don't have a scalar value to print; their children are dumped
   // individually.
   if (t->IsAggregate())
@@ -537,13 +573,14 @@ void TypeSystemClike::DumpTypeDescription(lldb::opaque_compiler_type_t type,
 void TypeSystemClike::DumpTypeDescription(lldb::opaque_compiler_type_t type,
                                           Stream &s,
                                           lldb::DescriptionLevel level) {
-  clike::Type *tt = GetClikeType(type);
+  // Lazily completes the type below, so this needs the write lock.
+  LockedType tt = GetTypeForWrite(type);
   if (!tt)
     return;
-  clike::Type *t = Desugar(tt);
+  clike::Type *t = Desugar(tt.get());
 
   // Anything else: just print its name.
-  std::string name = GetTypeName(t, /*BaseOnly=*/false);
+  std::string name = GetTypeNameAssumingWriteLocked(t, /*BaseOnly=*/false);
   if (!name.empty())
     s.PutCString(name);
 }
@@ -580,14 +617,17 @@ TypeSystemClike::GetByteStride(lldb::opaque_compiler_type_t type) {
 std::optional<size_t>
 TypeSystemClike::GetTypeBitAlign(lldb::opaque_compiler_type_t type,
                                  ExecutionContextScope *exe_scope) {
-  clike::Type *tt = GetClikeType(type);
+  LockedType tt = GetTypeForWrite(type);
   if (!tt)
     return std::nullopt;
-  const clike::Type *t = Desugar(tt);
+  const clike::Type *t = Desugar(tt.get());
   return t ? t->GetAlignmentInBits() : std::nullopt;
 }
 
 CompilerType TypeSystemClike::GetBuiltinTypeByName(llvm::StringRef name) {
+  // The `_BitInt`/`unsigned _BitInt` branch below allocates a bespoke tracked
+  // type, so this needs the write lock.
+  auto write_lock = LockForWrite();
   llvm::StringRef name_ref = name;
 
   // `_BitInt(N)` / `unsigned _BitInt(N)` are synthesized on demand (they never
@@ -627,6 +667,7 @@ CompilerType TypeSystemClike::GetBuiltinTypeByName(llvm::StringRef name) {
 }
 
 CompilerType TypeSystemClike::GetBasicTypeFromAST(lldb::BasicType basic_type) {
+  auto write_lock = LockForWrite();
   // Everything the type system models is one of the enumerated builtins.
   // Anything it doesn't (e.g. eBasicTypeHalf) has no basic type here.
   std::optional<clike::BuiltinKind> kind =
@@ -639,6 +680,7 @@ CompilerType TypeSystemClike::GetBasicTypeFromAST(lldb::BasicType basic_type) {
 CompilerType
 TypeSystemClike::GetBuiltinTypeForEncodingAndBitSize(lldb::Encoding encoding,
                                                      size_t bit_size) {
+  auto read_lock = LockForRead();
   std::optional<clike::BuiltinKind> kind =
       m_context.GetBuiltinKindForEncodingAndBitSize(encoding, bit_size);
   if (!kind)
