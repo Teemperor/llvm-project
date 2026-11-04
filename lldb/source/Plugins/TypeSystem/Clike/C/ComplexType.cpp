@@ -14,11 +14,11 @@ using namespace lldb_private::clike;
 // identifies the class, so the initializer is irrelevant.
 char ComplexType::ID = 0;
 
-std::string ComplexType::GetDisplayName() const {
-  return "_Complex " + GetElementType().GetDisplayName();
+std::string ComplexType::GetDisplayName(const DisplayNameOptions &opts) const {
+  return "_Complex " + GetElementType().GetDisplayName(opts);
 }
 
 std::string ComplexType::GetName() const {
   // The name of a complex type is its display name.
-  return GetDisplayName();
+  return GetDisplayName(DisplayNameOptions());
 }

@@ -135,7 +135,7 @@ public:
 
   Type *GetHomogeneousAggregateBase(uint32_t &num_fields) const override;
 
-  std::string GetDisplayName() const override;
+  std::string GetDisplayName(const DisplayNameOptions &opts) const override;
   std::string GetName() const override;
   bool SpellsCVQualifiersInName() const override { return false; }
 

@@ -86,11 +86,14 @@ public:
   /// Renders this function signature in C declarator form, placing \p decl
   /// (e.g. "" for a plain function, "(*)" for a function pointer) between the
   /// return type and the parameter list: `int (*)(const char *)`.
-  std::string GetDeclaratorName(llvm::StringRef decl) const;
+  std::string GetDeclaratorName(llvm::StringRef decl,
+                                const DisplayNameOptions &opts) const;
 
-  std::string GetDisplayName() const override;
+  std::string GetDisplayName(const DisplayNameOptions &opts) const override;
   std::string GetName() const override;
-  std::string GetPointeeDisplayName(llvm::StringRef sigil) const override;
+  std::string
+  GetPointeeDisplayName(llvm::StringRef sigil,
+                        const DisplayNameOptions &opts) const override;
   std::string GetPointeeName(llvm::StringRef sigil) const override;
 
 private:
