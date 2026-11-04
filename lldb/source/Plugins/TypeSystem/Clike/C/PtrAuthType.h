@@ -44,7 +44,7 @@ public:
     return m_qualifier;
   }
 
-  std::string GetDisplayName() const override;
+  std::string GetDisplayName(const DisplayNameOptions &opts) const override;
   std::string GetName() const override;
 
 private:
