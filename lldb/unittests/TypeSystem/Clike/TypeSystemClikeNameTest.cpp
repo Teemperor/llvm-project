@@ -6,6 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "Plugins/TypeSystem/Clike/Builder.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
 #include "llvm/Support/Casting.h"
@@ -21,6 +22,7 @@ struct TypeSystemClikeNameTest : public testing::Test {
   std::shared_ptr<TypeSystemClike> ts = std::make_shared<TypeSystemClike>(
       "test", llvm::cantFail(clike::LanguageOpts::Create(
                   llvm::Triple("x86_64-pc-linux-gnu"))));
+  Builder builder{*ts};
 
   CompilerType GetInt() { return ts->GetBasicTypeFromAST(lldb::eBasicTypeInt); }
 };
@@ -36,4 +38,15 @@ TEST_F(TypeSystemClikeNameTest, BuiltinName) {
 
 TEST_F(TypeSystemClikeNameTest, InvalidBasicType) {
   EXPECT_FALSE(ts->GetBasicTypeFromAST(lldb::eBasicTypeInvalid));
+}
+
+// A pointer has no name of its own; it's built from the pointee's name plus
+// the sigil, mirroring C declarator syntax.
+TEST_F(TypeSystemClikeNameTest, PointerNames) {
+  CompilerType ptr = builder.CreatePointerType(GetInt());
+  EXPECT_EQ(ptr.GetTypeName(), "int *");
+
+  CompilerType ptr_ptr = builder.CreatePointerType(ptr);
+  // No space between two pointer sigils.
+  EXPECT_EQ(ptr_ptr.GetTypeName(), "int **");
 }
