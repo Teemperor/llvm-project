@@ -136,7 +136,34 @@ bool TypeSystemClike::Verify(lldb::opaque_compiler_type_t type) { return true; }
 bool TypeSystemClike::IsArrayType(lldb::opaque_compiler_type_t type,
                                   CompilerType *element_type, uint64_t *size,
                                   bool *is_incomplete) {
-  return false;
+  if (element_type)
+    element_type->Clear();
+  if (size)
+    *size = 0;
+  if (is_incomplete)
+    *is_incomplete = false;
+
+  SharedLockedType locked = GetTypeForRead(type);
+  const clike::Type *t = Desugar(locked.get());
+  clike::Type *element = t ? t->GetArrayElementType() : nullptr;
+  if (!element)
+    return false;
+  // A vector type (DW_AT_GNU_vector) is laid out like an array but is not an
+  // array type (matching TypeSystemClang, where a Vector/ExtVector is distinct
+  // from ConstantArray). Reporting it as an array makes char-element vectors
+  // match the char-array-to-string formatter and mis-render.
+  if (t->IsVector())
+    return false;
+
+  if (element_type)
+    *element_type = GetCompilerType(element);
+  if (std::optional<uint64_t> num_elements = t->GetNumElements()) {
+    if (size)
+      *size = *num_elements;
+  } else if (is_incomplete) {
+    *is_incomplete = true;
+  }
+  return true;
 }
 
 bool TypeSystemClike::IsAggregateType(lldb::opaque_compiler_type_t type) {
@@ -460,7 +487,22 @@ TypeSystemClike::GetTypeClass(lldb::opaque_compiler_type_t type) {
 CompilerType
 TypeSystemClike::GetArrayElementType(lldb::opaque_compiler_type_t type,
                                      ExecutionContextScope *exe_scope) {
-  return CompilerType();
+  SharedLockedType t = GetTypeForRead(type);
+  if (!t)
+    return CompilerType();
+  return GetCompilerType(Desugar(t.get())->GetArrayElementType());
+}
+
+CompilerType TypeSystemClike::GetArrayType(lldb::opaque_compiler_type_t type,
+                                           uint64_t size) {
+  // Allocates a fresh ArrayType node.
+  LockedType t = GetTypeForWrite(type);
+  if (!t)
+    return CompilerType();
+  // A size of 0 builds an unbounded array.
+  return clike::Builder(*this).CreateArrayType(
+      GetCompilerType(t.get()), size ? std::optional<uint64_t>(size)
+                                     : std::optional<uint64_t>(std::nullopt));
 }
 
 CompilerType
@@ -573,6 +615,14 @@ TypeSystemClike::GetTypeForFormatters(lldb::opaque_compiler_type_t type) {
     if (stripped != pointee)
       return clike::Builder(*this).CreatePointerType(GetCompilerType(stripped));
   }
+  // Arrays carry cv-qualifiers on the element. Strip them too so that
+  // `const char[N]` matches the `char[N]` summary.
+  if (clike::Type *element = t->GetArrayElementType()) {
+    clike::Type *stripped = element->StripCVQualifiers();
+    if (stripped != element)
+      return clike::Builder(*this).CreateArrayType(GetCompilerType(stripped),
+                                                   t->GetNumElements());
+  }
   return GetCompilerType(t);
 }
 
@@ -620,6 +670,20 @@ TypeSystemClike::GetNumChildrenImpl(clike::Type &type,
                                     bool omit_empty_base_classes,
                                     const ExecutionContext *exe_ctx) {
   clike::Type *t = type.Desugar();
+  // An array's children are its elements.
+  if (t->GetArrayElementType()) {
+    if (std::optional<uint64_t> n = t->GetNumElements())
+      return *n;
+    // No static bound: this may be a variable-length array whose length is only
+    // known at runtime. Ask the symbol file to resolve it for this frame.
+    if (exe_ctx && t->GetDIEUID() != LLDB_INVALID_UID)
+      if (SymbolFile *sym_file = GetSymbolFile())
+        if (std::optional<SymbolFile::ArrayInfo> info =
+                sym_file->GetDynamicArrayInfoForUID(t->GetDIEUID(), exe_ctx))
+          if (!info->element_orders.empty())
+            return info->element_orders.back().value_or(0);
+    return 0;
+  }
   // A pointer/reference is transparent when its children are the pointee's
   // members (see Type::GetTransparentChildPointee); otherwise its single child
   // is the dereferenced value -- except for `void *`, which has no pointee to
@@ -830,6 +894,23 @@ llvm::Expected<ChildTypeInfo> TypeSystemClike::GetChildAtIndexImpl(
     bool ignore_array_bounds, ValueObject *valobj) {
   CompleteTypeAssumingWriteLocked(type);
   clike::Type *t = type.Desugar();
+
+  // Array elements: child N is the element at offset N * element_size.
+  if (clike::Type *element_type = t->GetArrayElementType()) {
+    if (!ignore_array_bounds) {
+      std::optional<uint64_t> num_elements = t->GetNumElements();
+      if (num_elements && idx >= *num_elements)
+        return ChildTypeInfo();
+    }
+    ChildTypeInfo child;
+    child.name = llvm::formatv("[{0}]", idx).str();
+    if (std::optional<uint64_t> byte_size = element_type->GetByteSize()) {
+      child.byte_size = *byte_size;
+      child.byte_offset = idx * *byte_size;
+    }
+    child.type = GetCompilerType(element_type);
+    return child;
+  }
 
   if (t->IsPointer())
     return GetPointerChild(*t, exe_ctx, idx, transparent_pointers,
@@ -1356,6 +1437,15 @@ CompilerType TypeSystemClike::GetBasicTypeFromASTAssumingWriteLocked(
 CompilerType
 TypeSystemClike::GetBuiltinTypeForEncodingAndBitSize(lldb::Encoding encoding,
                                                      size_t bit_size) {
+  if (encoding == lldb::eEncodingVector) {
+    if (!bit_size || bit_size % 8)
+      return CompilerType();
+    auto write_lock = LockForWrite();
+    clike::TypeRef element(
+        *m_context.GetBuiltinType(clike::BuiltinKind::UnsignedChar));
+    return GetCompilerType(
+        &m_context.CreateArrayType(element, bit_size / 8, /*is_vector=*/true));
+  }
   auto read_lock = LockForRead();
   std::optional<clike::BuiltinKind> kind =
       m_context.GetBuiltinKindForEncodingAndBitSize(encoding, bit_size);
@@ -1413,7 +1503,19 @@ TypeSystemClike::GetTypedefedType(lldb::opaque_compiler_type_t type) {
 
 bool TypeSystemClike::IsVectorType(lldb::opaque_compiler_type_t type,
                                    CompilerType *element_type, uint64_t *size) {
-  return false;
+  SharedLockedType tt = GetTypeForRead(type);
+  if (!tt)
+    return false;
+  const clike::Type *t = Desugar(tt.get());
+  if (!t->IsVector())
+    return false;
+  if (element_type)
+    *element_type = GetCompilerType(t->GetArrayElementType());
+  if (size) {
+    if (std::optional<uint64_t> num = t->GetNumElements())
+      *size = *num;
+  }
+  return true;
 }
 
 CompilerType
@@ -1442,6 +1544,15 @@ clike::Type &TypeSystemClike::GetFullyUnqualifiedTypeImpl(clike::Type &type) {
     if (&stripped != &pointee)
       return *static_cast<clike::Type *>(
           builder.CreatePointerType(GetCompilerType(&stripped))
+              .GetOpaqueQualType());
+    return t;
+  }
+  if (clike::Type *element = t.GetArrayElementType()) {
+    clike::Type &stripped = GetFullyUnqualifiedTypeImpl(*element);
+    if (&stripped != element)
+      return *static_cast<clike::Type *>(
+          builder
+              .CreateArrayType(GetCompilerType(&stripped), t.GetNumElements())
               .GetOpaqueQualType());
     return t;
   }
