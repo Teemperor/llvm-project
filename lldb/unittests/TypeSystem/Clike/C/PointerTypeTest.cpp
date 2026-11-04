@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Plugins/TypeSystem/Clike/C/PointerType.h"
+#include "Plugins/TypeSystem/Clike/C/FunctionType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
 #include "Plugins/TypeSystem/Clike/Context.h"
 #include "Plugins/TypeSystem/Clike/LanguageOpts.h"
@@ -117,4 +118,14 @@ TEST_F(PointerTypeTest, PointerDynamicTypeCandidate) {
   RecordType *record = CompleteRecord("CStruct");
   PointerType *record_ptr = context.CreatePointerType(TypeRef(*record));
   EXPECT_EQ(record_ptr->GetDynamicTypeCandidate(kBoth, complete), nullptr);
+}
+
+// A pointer's function-pointer-ness is seen through sugar on the pointee.
+TEST_F(PointerTypeTest, FunctionPointerThroughSugar) {
+  FunctionType *fn =
+      context.CreateFunctionType(TypeRef(*Int()), {}, /*is_variadic=*/false);
+  TypedefType *alias =
+      context.CreateTypedefType(context.GetGlobalScope(), "fn_t", TypeRef(*fn));
+  PointerType *ptr = context.CreatePointerType(TypeRef(*alias));
+  EXPECT_TRUE(ptr->IsFunctionPointer());
 }
