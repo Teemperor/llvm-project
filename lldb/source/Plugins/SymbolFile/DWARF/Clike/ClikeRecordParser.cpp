@@ -9,6 +9,7 @@
 #include "ClikeRecordParser.h"
 
 #include "ClikeDWARFUtils.h"
+#include "ClikeDeclContext.h"
 #include "DWARFASTParserClike.h"
 
 #include "Plugins/SymbolFile/DWARF/DWARFDIE.h"
@@ -79,8 +80,8 @@ TypeSP ClikeRecordParser::ParseStructureType(const DWARFDIE &die) {
   {
     clike::Builder builder(m_ts);
     compiler_type = builder.CreateRecordType(
-        builder.GetGlobalScope(), GetDIEUnqualifiedName(die), byte_size,
-        is_union, is_class_keyword, IsAnonymousStructOrUnion(die));
+        BuildTypeDeclContext(die, builder), GetDIEUnqualifiedName(die),
+        byte_size, is_union, is_class_keyword, IsAnonymousStructOrUnion(die));
   }
 
   Declaration decl = GetDIEDeclaration(die);

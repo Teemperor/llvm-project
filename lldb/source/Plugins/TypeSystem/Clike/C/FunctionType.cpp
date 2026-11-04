@@ -16,15 +16,17 @@ using namespace lldb_private::clike;
 // identifies the class, so the initializer is irrelevant.
 char FunctionType::ID = 0;
 
-std::string FunctionType::GetDeclaratorName(llvm::StringRef decl) const {
+std::string
+FunctionType::GetDeclaratorName(llvm::StringRef decl,
+                                const DisplayNameOptions &opts) const {
   // A function that returns nothing returns the `void` builtin, so there is
   // always a return type to name.
-  std::string ret = GetReturnType()->GetDisplayName();
+  std::string ret = GetReturnType()->GetDisplayName(opts);
   std::string params;
   for (const TypeRef &param : m_params) {
     if (!params.empty())
       params += ", ";
-    params += param.Get().GetDisplayName();
+    params += param.Get().GetDisplayName(opts);
   }
   if (m_is_variadic)
     params += params.empty() ? "..." : ", ...";
@@ -36,18 +38,22 @@ std::string FunctionType::GetDeclaratorName(llvm::StringRef decl) const {
   return ret + " " + decl.str() + "(" + params + ")";
 }
 
-std::string FunctionType::GetDisplayName() const {
-  return GetDeclaratorName("");
+std::string FunctionType::GetDisplayName(const DisplayNameOptions &opts) const {
+  return GetDeclaratorName("", opts);
 }
 
 // Function types and pointers to them need C declarator syntax
 // (`int (*)(const char *)`), which the display name already produces.
-std::string FunctionType::GetName() const { return GetDisplayName(); }
+std::string FunctionType::GetName() const {
+  return GetDisplayName(DisplayNameOptions());
+}
 
-std::string FunctionType::GetPointeeDisplayName(llvm::StringRef sigil) const {
-  return GetDeclaratorName(("(" + sigil + ")").str());
+std::string
+FunctionType::GetPointeeDisplayName(llvm::StringRef sigil,
+                                    const DisplayNameOptions &opts) const {
+  return GetDeclaratorName(("(" + sigil + ")").str(), opts);
 }
 
 std::string FunctionType::GetPointeeName(llvm::StringRef sigil) const {
-  return GetPointeeDisplayName(sigil);
+  return GetPointeeDisplayName(sigil, DisplayNameOptions());
 }

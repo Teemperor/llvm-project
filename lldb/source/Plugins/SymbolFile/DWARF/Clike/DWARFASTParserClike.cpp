@@ -9,6 +9,7 @@
 #include "DWARFASTParserClike.h"
 
 #include "ClikeDWARFUtils.h"
+#include "ClikeDeclContext.h"
 #include "ClikeRecordParser.h"
 
 #include "Plugins/SymbolFile/DWARF/DWARFASTParser.h"
@@ -23,6 +24,7 @@
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
 #include "Plugins/TypeSystem/Clike/C/EnumType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
+#include "Plugins/TypeSystem/Clike/Cpp/Namespace.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
@@ -314,12 +316,24 @@ DWARFASTParserClike::ConstructDemangledNameFromDWARF(const DWARFDIE &die) {
 
 CompilerDeclContext
 DWARFASTParserClike::GetDeclContextForUIDFromDWARF(const DWARFDIE &die) {
-  return CompilerDeclContext();
+  // For a namespace DIE this is the namespace itself; for any other entity it
+  // is the enclosing namespace.
+  clike::Builder builder(m_ts);
+  const clike::Namespace *ns = (die.Tag() == DW_TAG_namespace ||
+                                die.Tag() == DW_TAG_imported_declaration)
+                                   ? BuildNamespaceForDIE(die, builder)
+                                   : BuildDeclNamespace(die, builder);
+  return m_ts.GetCompilerDeclContext(ns);
 }
 
 CompilerDeclContext
 DWARFASTParserClike::GetDeclContextContainingUIDFromDWARF(const DWARFDIE &die) {
-  return CompilerDeclContext();
+  // The containing context of a DIE is the innermost enclosing namespace. A
+  // null chain means the global namespace, which has no valid
+  // CompilerDeclContext.
+  clike::Builder builder(m_ts);
+  const clike::Namespace *ns = BuildDeclNamespace(die, builder);
+  return m_ts.GetCompilerDeclContext(ns);
 }
 
 TypeSP DWARFASTParserClike::ParseArrayType(const DWARFDIE &die) {
@@ -451,8 +465,9 @@ TypeSP DWARFASTParserClike::ParseTypedef(const DWARFDIE &die) {
     // A missing DW_AT_type means the aliased type is `void`.
     if (!underlying_type)
       underlying_type = ts.GetVoidType();
-    typedef_type = ts.CreateTypedefType(
-        ts.GetGlobalScope(), GetDIEUnqualifiedName(die), underlying_type);
+    typedef_type =
+        ts.CreateTypedefType(BuildTypeDeclContext(die, ts),
+                             GetDIEUnqualifiedName(die), underlying_type);
   }
 
   std::optional<uint64_t> byte_size =
@@ -625,7 +640,7 @@ TypeSP DWARFASTParserClike::ParseEnum(const DWARFDIE &die) {
                                std::move(value));
     }
     enum_type = ts.CreateEnumType(
-        ts.GetGlobalScope(), GetDIEUnqualifiedName(die), byte_size,
+        BuildTypeDeclContext(die, ts), GetDIEUnqualifiedName(die), byte_size,
         underlying_type, is_scoped, std::move(enumerators));
   }
 
