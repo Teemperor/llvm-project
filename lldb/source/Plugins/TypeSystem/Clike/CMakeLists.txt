@@ -13,6 +13,7 @@ add_lldb_library(lldbPluginTypeSystemClike PLUGIN
   TypeSystemClike.cpp
 
   C/ArrayType.cpp
+  C/BlockPointerType.cpp
   C/CVQualifiedType.cpp
   C/EnumType.cpp
   C/FunctionType.cpp
