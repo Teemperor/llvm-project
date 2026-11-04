@@ -83,7 +83,7 @@ public:
   /// Create a record type. \p is_class_keyword records whether the source
   /// used the `class` keyword (only used to name an unnamed record).
   /// \p decl_context is the scope the record is declared in and
-  /// \p unqualified_name its name without the enclosing scopes.
+  /// \p name its name without the enclosing scopes.
   RecordType *CreateRecordType(const DeclarationContext &decl_context,
                                llvm::StringRef name,
                                std::optional<uint64_t> byte_size,
@@ -125,6 +125,13 @@ public:
   }
   void SetMemberFunctionsParsed(RecordType &record) {
     record.SetMemberFunctionsParsed();
+  }
+  void SetAnonymousStructOrUnion(RecordType &record) {
+    record.SetIsAnonymousStructOrUnion(true);
+  }
+  void SetAnonymousStructOrUnion(RecordType &record, const RecordType &parent) {
+    record.SetIsAnonymousStructOrUnion(true);
+    record.SetAnonymousParent(&parent);
   }
   void SetArgPassingKind(RecordType &record, RecordType::ArgPassingKind kind) {
     record.SetArgPassingKind(kind);
