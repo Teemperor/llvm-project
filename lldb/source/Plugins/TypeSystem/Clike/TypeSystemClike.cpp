@@ -462,6 +462,13 @@ bool TypeSystemClike::HasPointerAuthQualifier(
   return t && t->GetPtrAuthQualifier().has_value();
 }
 
+/// Strips the sugar that TypeSystemClang looks through with
+/// clang::QualType::getTypePtr(): cv-qualifiers and elaborated types, but not
+/// typedefs.
+static clike::Type *StripCVAndElaborated(clike::Type *t) {
+  return t->StripElaborated()->StripCVQualifiers()->StripElaborated();
+}
+
 std::string TypeSystemClike::GetTypeName(lldb::opaque_compiler_type_t type,
                                          bool BaseOnly) {
   LockedType t = GetTypeForWrite(type);
@@ -475,7 +482,7 @@ std::string TypeSystemClike::GetTypeNameAssumingWriteLocked(clike::Type *t,
   if (BaseOnly) {
     // Like TypeSystemClang, BaseOnly only drops the scopes (and cv-qualifiers)
     // of a record or enum. Typedefs and compound types keep their full name.
-    const clike::Type *base = t->StripCVQualifiers();
+    const clike::Type *base = StripCVAndElaborated(t);
     if (base->IsRecord() || base->GetEnumerationIntegerType())
       return base->GetUnqualifiedName().GetName().str();
   }

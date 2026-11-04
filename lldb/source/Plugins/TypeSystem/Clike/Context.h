@@ -19,6 +19,7 @@
 #include "C/BlockPointerType.h"
 #include "C/CVQualifiedType.h"
 #include "C/ComplexType.h"
+#include "C/ElaboratedType.h"
 #include "C/EnumType.h"
 #include "C/FunctionType.h"
 #include "C/PointerType.h"
@@ -129,6 +130,12 @@ public:
   PtrAuthType *CreatePtrAuthType(TypeRef underlying_type, unsigned key,
                                  bool addr_discriminated,
                                  unsigned extra_discriminator);
+
+  /// Create display sugar over \p underlying_type that preserves the source
+  /// \p spelling (e.g. `::Struct`) for the display name while remaining
+  /// transparent for the canonical type name.
+  ElaboratedType *CreateElaboratedType(llvm::StringRef spelling,
+                                       TypeRef underlying_type);
 
   /// Create an enumeration type with the given \p enumerators, declared in
   /// \p decl_context. \p underlying_type is the integer type backing the enum.
