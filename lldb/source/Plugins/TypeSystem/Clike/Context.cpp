@@ -30,6 +30,17 @@ BuiltinType *Context::GetBuiltinType(llvm::StringRef name,
       builtin_types.GetAlignmentInBits(encoding, byte_size), encoding, format));
 }
 
+PointerType *Context::CreatePointerType(TypeRef pointee_type) {
+  // Unique pointer types like clang does, so independently formed `T *` types
+  // compare equal (CompilerType equality is identity).
+  auto key = std::make_pair(&pointee_type.Get(), /*is_block=*/false);
+  if (auto it = m_pointer_map.find(key); it != m_pointer_map.end())
+    return it->second;
+  PointerType *result = Track(std::make_unique<PointerType>(pointee_type));
+  m_pointer_map[key] = result;
+  return result;
+}
+
 TypedefType *Context::CreateTypedefType(const DeclarationContext &decl_context,
                                         llvm::StringRef name,
                                         TypeRef underlying_type,
