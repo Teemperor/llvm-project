@@ -774,7 +774,41 @@ struct DWARFASTParserClike::RecordMemberInfo {
   uint64_t byte_offset = 0;
   DWARFDIE referencing_die;
   DWARFDIE type_die;
+  uint32_t bit_size = 0; // DW_AT_bit_size of a bitfield member (0 if none).
+  // DW_AT_data_bit_offset of a bitfield member, or UINT64_MAX if absent.
+  uint64_t data_bit_offset = UINT64_MAX;
 };
+
+/// Compilers omit unnamed bitfields from DWARF. To make the gaps between
+/// bitfields visible, track where the previous field ended and synthesize a
+/// padding member whenever a bitfield starts past that point.
+struct DWARFASTParserClike::FieldLayoutState {
+  clike::Type *padding_type = nullptr;
+  // State of the previous field, in absolute bits from the start of the record.
+  uint64_t last_field_end = 0;
+  bool seen_field = false;
+  // Whether `last_field_end` is known. After a member whose type has no known
+  // size yet, the gap before a following bitfield can't be computed, and
+  // padding derived from it would be bogusly wide.
+  bool last_field_end_known = true;
+
+  // Advance the running field-end used for gap detection. A field with a
+  // known end that reaches past everything seen so far makes the running end
+  // trustworthy again; an unsized one leaves it unknown.
+  void Advance(uint64_t end, bool end_known) {
+    if (end > last_field_end || !seen_field) {
+      last_field_end = end;
+      last_field_end_known = end_known;
+    } else if (!end_known) {
+      last_field_end_known = false;
+    }
+    seen_field = true;
+  }
+};
+
+/// The synthetic padding member is an `int` (matching TypeSystemClang, which
+/// uses a signed word-width builtin).
+static constexpr uint64_t kPaddingWordWidth = 32;
 
 /// How a record is passed and returned by value according to its
 /// DW_AT_calling_convention, or nullopt if it doesn't say.
@@ -795,9 +829,15 @@ void DWARFASTParserClike::ParseDataMember(
     const DWARFDIE &die, std::vector<RecordMemberInfo> &members) {
   std::optional<uint64_t> data_member_location =
       die.GetAttributeValueAsOptionalUnsigned(DW_AT_data_member_location);
+  std::optional<uint64_t> data_bit_offset =
+      die.GetAttributeValueAsOptionalUnsigned(DW_AT_data_bit_offset);
   members.push_back({RecordMemberInfo::Kind::Field, die.GetName(),
                      data_member_location.value_or(0), die,
-                     die.GetAttributeValueAsReferenceDIE(DW_AT_type)});
+                     die.GetAttributeValueAsReferenceDIE(DW_AT_type),
+                     /*bit_size=*/
+                     static_cast<uint32_t>(
+                         die.GetAttributeValueAsUnsigned(DW_AT_bit_size, 0)),
+                     data_bit_offset.value_or(UINT64_MAX)});
 }
 
 /// Collect the members of the record \p die in declaration order, along with
@@ -847,18 +887,95 @@ std::vector<clike::Type *> DWARFASTParserClike::ResolveMemberTypes(
   return member_types;
 }
 
+/// Fill the gap [gap_start, gap_end) (in bits) in \p record with synthetic
+/// unnamed bitfields of type \p padding_type.
+static void AddPaddingBitfields(clike::Builder &ts, clike::RecordType &record,
+                                clike::Type *padding_type, uint64_t gap_start,
+                                uint64_t gap_end) {
+  // Emit the padding one storage unit at a time: a gap can be wider than the
+  // padding type, and a bitfield wider than its storage unit can neither be
+  // laid out nor extracted.
+  for (uint64_t pad_pos = gap_start; pad_pos < gap_end;) {
+    uint32_t pad_bit_in_word =
+        static_cast<uint32_t>(pad_pos % kPaddingWordWidth);
+    uint64_t pad_bits = std::min<uint64_t>(gap_end - pad_pos,
+                                           kPaddingWordWidth - pad_bit_in_word);
+    ts.AddField(record, ts.GetIdentifier(llvm::StringRef()), padding_type,
+                (pad_pos - pad_bit_in_word) / 8,
+                static_cast<uint32_t>(pad_bits), pad_bit_in_word);
+    pad_pos += pad_bits;
+  }
+}
+
+void DWARFASTParserClike::AddRecordField(clike::Builder &ts,
+                                         clike::RecordType &record,
+                                         const RecordMemberInfo &member,
+                                         clike::Type &member_type,
+                                         FieldLayoutState &layout) {
+  // For a bitfield, translate the DWARF bit position into the storage unit's
+  // byte offset plus the bit offset within it (mirroring TypeSystemClang and
+  // what GetChildAtIndex expects).
+  uint64_t byte_offset = member.byte_offset;
+  uint32_t bitfield_bit_size = 0;
+  uint32_t bitfield_bit_offset = 0;
+  // Absolute bit offset/end of this field within the record, used to detect
+  // unnamed-bitfield gaps.
+  uint64_t abs_bit_offset;
+  uint64_t this_bit_size;
+  // Whether this field's end (offset + size) is known; see
+  // `FieldLayoutState::last_field_end_known`.
+  bool this_field_end_known = true;
+  const bool is_bitfield = member.bit_size > 0;
+  if (is_bitfield) {
+    bitfield_bit_size = member.bit_size;
+    abs_bit_offset = member.data_bit_offset != UINT64_MAX
+                         ? member.data_bit_offset
+                         : member.byte_offset * 8;
+    this_bit_size = member.bit_size;
+    uint64_t storage_bits = member_type.GetByteSize().value_or(0) * 8;
+    if (storage_bits) {
+      bitfield_bit_offset = abs_bit_offset % storage_bits;
+      byte_offset = (abs_bit_offset - bitfield_bit_offset) / 8;
+    } else {
+      byte_offset = abs_bit_offset / 8;
+    }
+  } else {
+    abs_bit_offset = member.byte_offset * 8;
+    std::optional<uint64_t> member_byte_size = member_type.GetByteSize();
+    this_bit_size = member_byte_size.value_or(0) * 8;
+    this_field_end_known = member_byte_size.has_value();
+  }
+
+  // Fill any gap before a bitfield with a synthetic unnamed bitfield.
+  if (is_bitfield && layout.padding_type && layout.last_field_end_known) {
+    // Both ends of the gap are exact DWARF-derived values, so don't round the
+    // previous field's end up to a word boundary. Itanium bitfields can start
+    // at non-byte-aligned offsets after a narrower gap, and rounding would
+    // miss that gap and give Clang an inconsistent layout.
+    uint64_t gap_start = layout.last_field_end;
+
+    if (abs_bit_offset > gap_start)
+      AddPaddingBitfields(ts, record, layout.padding_type, gap_start,
+                          abs_bit_offset);
+  }
+
+  // Intern the member name through the type system's Context so its storage
+  // is owned alongside the types (rather than pointing into DWARF data).
+  ts.AddField(record, ts.GetIdentifier(member.name), &member_type, byte_offset,
+              bitfield_bit_size, bitfield_bit_offset);
+
+  layout.Advance(abs_bit_offset + this_bit_size, this_field_end_known);
+}
+
 void DWARFASTParserClike::AddRecordMember(clike::Builder &ts,
                                           clike::RecordType &record,
                                           const RecordMemberInfo &member,
-                                          clike::Type *member_type) {
+                                          clike::Type *member_type,
+                                          FieldLayoutState &layout) {
   switch (member.kind) {
   case RecordMemberInfo::Kind::Field:
-    // Intern the member name through the type system's Context so its
-    // storage is owned alongside the types (rather than pointing into DWARF
-    // data).
     if (member_type)
-      ts.AddField(record, ts.GetIdentifier(member.name), member_type,
-                  member.byte_offset);
+      AddRecordField(ts, record, member, *member_type, layout);
     break;
   case RecordMemberInfo::Kind::NestedType:
     if (member_type)
@@ -920,8 +1037,15 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
 
   // Integrate the resolved members into the record, in declaration order.
   clike::Builder ts(m_ts);
+
+  FieldLayoutState layout;
+  layout.padding_type = static_cast<clike::Type *>(
+      ts.GetBuiltinType("int", kPaddingWordWidth / 8, lldb::eEncodingSint,
+                        lldb::eFormatDecimal)
+          .GetOpaqueQualType());
+
   for (size_t i = 0; i < members.size(); ++i)
-    AddRecordMember(ts, *record, members[i], member_types[i]);
+    AddRecordMember(ts, *record, members[i], member_types[i], layout);
 
   return true;
 }
