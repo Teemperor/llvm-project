@@ -12,11 +12,13 @@
 #include "DWARFDIE.h"
 #include "DWARFDeclContext.h"
 #include "DWARFDefines.h"
+#include "DWARFFormValue.h"
 #include "DWARFUnit.h"
 #include "SymbolFileDWARF.h"
 
 #include "Plugins/TypeSystem/Clike/Builder.h"
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
+#include "Plugins/TypeSystem/Clike/C/EnumType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
@@ -33,8 +35,11 @@
 #include "lldb/Symbol/Type.h"
 #include "lldb/Symbol/TypeMap.h"
 #include "lldb/Target/Language.h"
+#include "lldb/Utility/DataExtractor.h"
+#include "lldb/Utility/Scalar.h"
 #include "lldb/Utility/StreamString.h"
 
+#include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -522,6 +527,115 @@ TypeSP DWARFASTParserClike::ParseAtomicType(const DWARFDIE &die) {
                          Type::ResolveState::Full);
 }
 
+/// Read the integral DW_AT_const_value \p form_value as a \p bit_width wide
+/// value. Values wider than 64 bits are encoded as a block of bytes.
+static llvm::APSInt ExtractConstValue(const DWARFFormValue &form_value,
+                                      unsigned bit_width, bool is_signed) {
+  llvm::APInt value(64, form_value.Unsigned());
+  bool sign_extend = is_signed;
+  switch (form_value.Form()) {
+  case DW_FORM_sdata:
+  case DW_FORM_implicit_const:
+    sign_extend = true;
+    break;
+  case DW_FORM_data1:
+    value = value.trunc(8);
+    break;
+  case DW_FORM_data2:
+    value = value.trunc(16);
+    break;
+  case DW_FORM_data4:
+    value = value.trunc(32);
+    break;
+  case DW_FORM_data8:
+    break;
+  default:
+    if (!DWARFFormValue::IsBlockForm(form_value.Form())) {
+      sign_extend = false;
+      break;
+    }
+    if (form_value.Unsigned() == 0)
+      break;
+    const DWARFUnit *unit = form_value.GetUnit();
+    DataExtractor data(form_value.BlockData(), form_value.Unsigned(),
+                       unit->GetByteOrder(), unit->GetAddressByteSize());
+    Scalar scalar;
+    if (scalar.SetValueFromData(data, lldb::eEncodingUint, data.GetByteSize())
+            .Success())
+      value = scalar.GetAPSInt();
+  }
+  value =
+      sign_extend ? value.sextOrTrunc(bit_width) : value.zextOrTrunc(bit_width);
+  return llvm::APSInt(value, !is_signed);
+}
+
+TypeSP DWARFASTParserClike::ParseEnum(const DWARFDIE &die) {
+  SymbolFileDWARF *dwarf = die.GetDWARF();
+  std::string name = GetDIEQualifiedName(die);
+  std::optional<uint64_t> byte_size =
+      die.GetAttributeValueAsOptionalUnsigned(DW_AT_byte_size);
+  bool is_scoped = die.GetAttributeValueAsUnsigned(DW_AT_enum_class, 0) != 0;
+
+  // The enum's underlying integer type, if the producer recorded one.
+  DWARFDIE underlying_die = die.GetAttributeValueAsReferenceDIE(DW_AT_type);
+  CompilerType underlying_type;
+  if (underlying_die) {
+    if (Type *underlying = die.ResolveTypeUID(underlying_die))
+      underlying_type = underlying->GetForwardCompilerType();
+  }
+
+  // An opaque/forward-declared enum carries neither a DW_AT_byte_size nor an
+  // underlying type. C enums default to `int`, so fall back to that (mirroring
+  // TypeSystemClang) -- otherwise a pointer to such an enum has an unknown-size
+  // pointee and can't be dereferenced (e.g. to report "<parent is NULL>").
+  if (!byte_size) {
+    if (underlying_type)
+      byte_size =
+          llvm::expectedToOptional(underlying_type.GetByteSize(nullptr));
+    if (!byte_size)
+      byte_size = 4;
+  }
+
+  // An enum always has an integer type backing it (see EnumType), so supply
+  // the one C would have chosen when the producer recorded none: a signed
+  // integer of the recorded width, or plain `int` when there was no width
+  // either. Mirrors DWARFASTParserClang::ParseEnum.
+  if (!underlying_type)
+    underlying_type = m_ts.GetBuiltinTypeForEncodingAndBitSize(
+        lldb::eEncodingSint, *byte_size * 8);
+
+  CompilerType enum_type;
+  {
+    clike::Builder ts(m_ts);
+    // Enumerators are few and cheap, so parse them eagerly here rather than
+    // deferring to lazy completion.
+    std::vector<clike::Enumerator> enumerators;
+    bool is_signed = true;
+    underlying_type.IsIntegerType(is_signed);
+    for (DWARFDIE child : die.children()) {
+      if (child.Tag() != DW_TAG_enumerator)
+        continue;
+      const char *enumerator_name = child.GetName();
+      if (!enumerator_name || !enumerator_name[0])
+        continue;
+      llvm::APInt value(*byte_size * 8, 0);
+      if (std::optional<DWARFFormValue> form_value =
+              child.find(DW_AT_const_value))
+        value = ExtractConstValue(*form_value, *byte_size * 8, is_signed);
+      enumerators.emplace_back(ts.GetIdentifier(enumerator_name),
+                               std::move(value));
+    }
+    enum_type = ts.CreateEnumType(
+        ts.GetGlobalScope(), GetDIEUnqualifiedName(die), byte_size,
+        underlying_type, is_scoped, std::move(enumerators));
+  }
+
+  Declaration decl = GetDIEDeclaration(die);
+  return dwarf->MakeType(die.GetID(), name, byte_size, /*context=*/nullptr,
+                         underlying_die.GetID(), Type::eEncodingIsUID, decl,
+                         enum_type, Type::ResolveState::Full);
+}
+
 /// The oldest DWARF version TypeSystemClike knows how to read. See
 /// IsSupportedDWARFVersion for why older ones are refused rather than
 /// approximated.
@@ -590,6 +704,9 @@ TypeSP DWARFASTParserClike::ParseTypeFromDWARF(const SymbolContext &sc,
     break;
   case DW_TAG_atomic_type:
     type_sp = ParseAtomicType(die);
+    break;
+  case DW_TAG_enumeration_type:
+    type_sp = ParseEnum(die);
     break;
   case DW_TAG_unspecified_type:
     type_sp = ParseUnspecifiedType(die);

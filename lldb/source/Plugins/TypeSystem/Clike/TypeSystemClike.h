@@ -146,6 +146,8 @@ public:
   bool IsIntegerType(lldb::opaque_compiler_type_t type,
                      bool &is_signed) override;
   bool IsScopedEnumerationType(lldb::opaque_compiler_type_t type) override;
+  bool IsEnumerationType(lldb::opaque_compiler_type_t type,
+                         bool &is_signed) override;
   bool IsPossibleDynamicType(lldb::opaque_compiler_type_t type,
                              CompilerType *target_type, bool check_cplusplus,
                              bool check_objc) override;
@@ -175,6 +177,10 @@ public:
   CompilerType GetCanonicalType(lldb::opaque_compiler_type_t type) override;
   CompilerType
   GetEnumerationIntegerType(lldb::opaque_compiler_type_t type) override;
+  void ForEachEnumerator(
+      lldb::opaque_compiler_type_t type,
+      std::function<bool(const CompilerType &integer_type, llvm::StringRef name,
+                         const llvm::APSInt &value)> const &callback) override;
   int GetFunctionArgumentCount(lldb::opaque_compiler_type_t type) override;
   CompilerType GetFunctionArgumentTypeAtIndex(lldb::opaque_compiler_type_t type,
                                               size_t idx) override;
