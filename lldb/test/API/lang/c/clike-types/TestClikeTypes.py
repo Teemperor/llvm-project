@@ -29,3 +29,11 @@ class TestCase(TestBase):
             self.assertEqual(t.GetName(), type_name)
             self.assertEqual(t.GetUnqualifiedType().GetName(), "int")
             self.assertEqual(t.GetByteSize(), 4)
+
+    @skipUnlessDarwin
+    @add_test_categories(["typesystem-clike"])
+    def test_block_pointer(self):
+        t = self.get_global_type("g_block")
+        self.assertEqual(t.GetName(), "int (^)(int)")
+        self.assertEqual(t.GetTypeClass(), lldb.eTypeClassBlockPointer)
+        self.assertEqual(t.GetByteSize(), self.target().GetAddressByteSize())
