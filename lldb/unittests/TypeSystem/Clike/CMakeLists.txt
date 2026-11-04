@@ -20,6 +20,7 @@ add_lldb_unittest(TypeSystemClikeUnitTests
   C/ArrayTypeTest.cpp
   C/CVQualifiedTypeTest.cpp
   C/EnumTypeTest.cpp
+  C/FunctionTypeTest.cpp
   C/PointerTypeTest.cpp
   C/StructTypeTest.cpp
   C/TypedefTypeTest.cpp

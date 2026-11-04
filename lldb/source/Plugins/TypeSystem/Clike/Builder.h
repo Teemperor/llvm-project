@@ -78,6 +78,15 @@ public:
                               CompilerType underlying_type, bool is_scoped,
                               std::vector<Enumerator> enumerators = {},
                               Identifier unqualified_name = Identifier());
+  /// Create a function type returning \p return_type (empty means `void`).
+  /// \p param_names may be shorter than \p param_types and is kept for clang
+  /// ParmVarDecls. Returns an invalid CompilerType if a parameter type can't be
+  /// referenced, as the signature can't be modeled faithfully then.
+  CompilerType
+  CreateFunctionType(CompilerType return_type,
+                     llvm::ArrayRef<CompilerType> param_types, bool is_variadic,
+                     bool use_void_for_empty_params = false,
+                     llvm::ArrayRef<llvm::StringRef> param_names = {});
   /// Intern a name into the Context so it can be used for a type or record
   /// member. All Identifiers must be created this way.
   Identifier GetIdentifier(llvm::StringRef name);
