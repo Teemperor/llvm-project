@@ -12,6 +12,7 @@
 #include "lldb/Core/DumpDataExtractor.h"
 #include "lldb/Core/PluginManager.h"
 #include "lldb/Host/StreamFile.h"
+#include "lldb/Symbol/SymbolFile.h"
 #include "lldb/Symbol/Type.h"
 #include "lldb/Target/Language.h"
 #include "lldb/Utility/DataExtractor.h"
@@ -25,6 +26,7 @@
 using namespace lldb_private;
 
 using clike::Desugar;
+using clike::Field;
 
 LLDB_PLUGIN_DEFINE(TypeSystemClike)
 
@@ -148,6 +150,8 @@ bool TypeSystemClike::IsCharType(lldb::opaque_compiler_type_t type) {
 }
 
 bool TypeSystemClike::IsCompleteType(lldb::opaque_compiler_type_t type) {
+  // Like TypeSystemClang, try to complete the type so the answer reflects
+  // whether the debug info has a definition, not the current state.
   return GetCompleteType(type);
 }
 
@@ -296,13 +300,49 @@ bool TypeSystemClike::SupportsLanguage(lldb::LanguageType language) {
 }
 
 bool TypeSystemClike::GetCompleteType(lldb::opaque_compiler_type_t type) {
-  SharedLockedType t = GetTypeForRead(type);
-  return t && Desugar(t.get())->IsComplete();
+  if (!type)
+    return false;
+  LockedType t = GetTypeForWrite(type);
+  return CompleteTypeAssumingWriteLocked(*t).IsComplete();
 }
 
 clike::Type &
 TypeSystemClike::CompleteTypeAssumingWriteLocked(clike::Type &type) {
-  return *type.Desugar();
+  // See through typedefs/qualifiers: it is the underlying record that carries
+  // completion state.
+  clike::Type &t = *type.Desugar();
+  if (t.IsComplete())
+    return t;
+  // Ask our SymbolFile to fill in the members from the debug info.
+  if (SymbolFile *sym_file = GetSymbolFile()) {
+    CompilerType ct = GetCompilerType(&t);
+    sym_file->CompleteType(ct);
+  }
+  // No definition exists anywhere (e.g. -flimit-debug-info). Unlike
+  // TypeSystemClang the type stays incomplete instead of being completed as
+  // empty, but it still counts for `debugInfoHadIncompleteTypes`.
+  if (!t.IsComplete())
+    m_has_forcefully_completed_types = true;
+  return t;
+}
+
+bool TypeSystemClike::IsForcefullyCompleted(lldb::opaque_compiler_type_t type) {
+  if (!type)
+    return false;
+  // Answer for non-records and complete records under the shared lock and only
+  // take the exclusive one to complete a record.
+  {
+    SharedLockedType t = GetTypeForRead(type);
+    const clike::Type *record = Desugar(t.get());
+    if (!record->IsRecord() || record->IsComplete())
+      return false;
+  }
+  LockedType t = GetTypeForWrite(type);
+  // Records are never force-completed (see GetCompleteType), so report a
+  // record that is still incomplete after completion. This makes the value
+  // printer show "<incomplete type>". Like TypeSystemClang, only plain records
+  // count, not references to them.
+  return !CompleteTypeAssumingWriteLocked(*t).IsComplete();
 }
 
 uint32_t TypeSystemClike::GetPointerByteSize() {
@@ -580,7 +620,16 @@ TypeSystemClike::GetNumChildrenImpl(clike::Type &type,
       return GetNumChildrenImpl(*transparent, omit_empty_base_classes, exe_ctx);
     return clike::IsVoid(pointee) ? 0 : 1;
   }
-  return 0;
+  if (!t->IsAggregate())
+    return 0;
+  CompleteTypeAssumingWriteLocked(type);
+  // A type without any definition stays incomplete (see GetCompleteType).
+  // Report zero children like TypeSystemClang does for its force-completed
+  // records; pointers to such types still report an error in GetChildAtIndex.
+  if (!t->IsComplete())
+    return 0;
+  // The children of a record are its fields.
+  return t->GetNumFields();
 }
 
 lldb::BasicType
@@ -658,7 +707,12 @@ TypeSystemClike::GetPromotedIntegerType(lldb::opaque_compiler_type_t type) {
 }
 
 uint32_t TypeSystemClike::GetNumFields(lldb::opaque_compiler_type_t type) {
-  return 0;
+  // Lazily completes the type, so this needs the write lock.
+  LockedType t = GetTypeForWrite(type);
+  if (!t)
+    return 0;
+  CompleteTypeAssumingWriteLocked(*t);
+  return Desugar(t.get())->GetNumFields();
 }
 
 CompilerType TypeSystemClike::GetFieldAtIndex(lldb::opaque_compiler_type_t type,
@@ -666,7 +720,25 @@ CompilerType TypeSystemClike::GetFieldAtIndex(lldb::opaque_compiler_type_t type,
                                               uint64_t *bit_offset_ptr,
                                               uint32_t *bitfield_bit_size_ptr,
                                               bool *is_bitfield_ptr) {
-  return CompilerType();
+  LockedType t = GetTypeForWrite(type);
+  if (!t)
+    return CompilerType();
+  CompleteTypeAssumingWriteLocked(*t);
+  const Field *field = Desugar(t.get())->GetFieldAtIndex(idx);
+  if (!field)
+    return CompilerType();
+  name = field->GetName().GetName().str();
+  if (bit_offset_ptr) {
+    *bit_offset_ptr = field->GetByteOffset() * 8;
+    if (field->IsBitfield())
+      *bit_offset_ptr += field->GetBitfieldBitOffset();
+  }
+  if (bitfield_bit_size_ptr)
+    *bitfield_bit_size_ptr =
+        field->IsBitfield() ? field->GetBitfieldBitSize() : 0;
+  if (is_bitfield_ptr)
+    *is_bitfield_ptr = field->IsBitfield();
+  return GetCompilerType(&field->GetType().Get());
 }
 
 uint32_t
@@ -745,7 +817,25 @@ llvm::Expected<ChildTypeInfo> TypeSystemClike::GetChildAtIndexImpl(
                            omit_empty_base_classes, ignore_array_bounds,
                            valobj);
 
-  return ChildTypeInfo();
+  // The children of a record are its fields.
+  const Field *field = t->GetFieldAtIndex(idx);
+  if (!field)
+    return ChildTypeInfo();
+  return GetFieldChild(*field);
+}
+
+ChildTypeInfo TypeSystemClike::GetFieldChild(const Field &field) {
+  ChildTypeInfo child;
+  child.name = field.GetName().GetName().str();
+  child.byte_offset = field.GetByteOffset();
+  if (std::optional<uint64_t> byte_size = field.GetType().Get().GetByteSize())
+    child.byte_size = *byte_size;
+  if (field.IsBitfield()) {
+    child.bitfield_bit_size = field.GetBitfieldBitSize();
+    child.bitfield_bit_offset = field.GetBitfieldBitOffset();
+  }
+  child.type = GetCompilerType(&field.GetType().Get());
+  return child;
 }
 
 /// Like in TypeSystemClang, a transparent access to a pointer to a complete
@@ -795,12 +885,77 @@ llvm::Expected<uint32_t>
 TypeSystemClike::GetIndexOfChildWithName(lldb::opaque_compiler_type_t type,
                                          llvm::StringRef name,
                                          bool omit_empty_base_classes) {
-  return 0;
+  LockedType t = GetTypeForWrite(type);
+  if (!t)
+    return llvm::createStringError("invalid type");
+  return GetIndexOfChildWithNameImpl(*t, name, omit_empty_base_classes);
+}
+
+llvm::Expected<uint32_t> TypeSystemClike::GetIndexOfChildWithNameImpl(
+    clike::Type &type, llvm::StringRef name, bool omit_empty_base_classes) {
+  CompleteTypeAssumingWriteLocked(type);
+  clike::Type *t = type.Desugar();
+  // A pointer/reference is transparent for named lookups (mirroring
+  // TypeSystemClang): its named children are the aggregate pointee's members,
+  // so forward the lookup. A pointer to a non-aggregate has only its (unnamed)
+  // deref child, so no named member is directly addressable.
+  if (t->GetPointeeType()) {
+    if (clike::Type *pointee = t->GetNamedMemberPointee())
+      return GetIndexOfChildWithNameImpl(*pointee, name,
+                                         omit_empty_base_classes);
+    return llvm::createStringError(
+        "TypeSystemClike::GetIndexOfChildWithName: no such child");
+  }
+  // The children of a record are its fields.
+  for (uint32_t i = 0, e = t->GetNumFields(); i < e; ++i) {
+    if (t->GetFieldAtIndex(i)->GetName().GetName() == name)
+      return i;
+  }
+  return llvm::createStringError(
+      "TypeSystemClike::GetIndexOfChildWithName: no such child");
 }
 
 size_t TypeSystemClike::GetIndexOfChildMemberWithName(
     lldb::opaque_compiler_type_t type, llvm::StringRef name,
     bool omit_empty_base_classes, std::vector<uint32_t> &child_indexes) {
+  // Lazily completes the type, so this needs the write lock.
+  LockedType t = GetTypeForWrite(type);
+  if (!t)
+    return 0;
+  return GetIndexOfChildMemberWithNameImpl(*t, name, omit_empty_base_classes,
+                                           child_indexes);
+}
+
+size_t TypeSystemClike::GetIndexOfChildMemberWithNameImpl(
+    clike::Type &type, llvm::StringRef name, bool omit_empty_base_classes,
+    std::vector<uint32_t> &child_indexes) {
+  CompleteTypeAssumingWriteLocked(type);
+  clike::Type *t = type.Desugar();
+  // A pointer forwards the lookup to its pointee (when that has named
+  // members), so that e.g. `ptr->member` resolves against the pointed-to
+  // record. A pointer is transparent (see GetNumChildren): its children are the
+  // pointee aggregate's members directly, with no intervening deref child, so
+  // recurse without pushing an index-0 deref step -- keeping the returned
+  // indices consistent with the child layout.
+  if (t->GetPointeeType()) {
+    clike::Type *pointee = t->GetNamedMemberPointee();
+    if (!pointee)
+      return 0;
+    return GetIndexOfChildMemberWithNameImpl(
+        *pointee, name, omit_empty_base_classes, child_indexes);
+  }
+
+  // A matching field is a direct child. An unnamed field is an anonymous
+  // union/struct whose members are reached as if they belonged to this record,
+  // so recurse into it.
+  for (uint32_t i = 0, e = t->GetNumFields(); i < e; ++i) {
+    const Field *field = t->GetFieldAtIndex(i);
+    llvm::StringRef field_name = field->GetName().GetName();
+    if (field_name == name) {
+      child_indexes.push_back(i);
+      return child_indexes.size();
+    }
+  }
   return 0;
 }
 
@@ -972,6 +1127,27 @@ void TypeSystemClike::DumpTypeDescription(lldb::opaque_compiler_type_t type,
   DumpTypeDescription(type, s, level);
 }
 
+// Append a C declarator ("<type> <name>") for a record member, using array
+// declarator syntax (`char padding[0]`) when the member's type is an array so
+// the printed definition matches C source form. Assumes the write lock is held.
+void TypeSystemClike::AppendMemberDeclAssumingWriteLocked(
+    Stream &s, clike::Type &field_type, llvm::StringRef name) {
+  std::string dims;
+  clike::Type *cur = &field_type;
+  while (clike::Type *element = cur->GetArrayElementType()) {
+    if (std::optional<uint64_t> n = cur->GetNumElements())
+      dims += llvm::formatv("[{0}]", *n).str();
+    else
+      dims += "[]";
+    cur = element;
+  }
+  std::string base = GetTypeNameAssumingWriteLocked(*cur, /*BaseOnly=*/false);
+  s << base;
+  if (!name.empty())
+    s << " " << name;
+  s << dims;
+}
+
 void TypeSystemClike::DumpTypeDescription(lldb::opaque_compiler_type_t type,
                                           Stream &s,
                                           lldb::DescriptionLevel level) {
@@ -1002,6 +1178,29 @@ void TypeSystemClike::DumpTypeDescription(lldb::opaque_compiler_type_t type,
       e.GetValue().toString(value, /*Radix=*/10, is_signed);
       s.Printf("    %s = %s,\n", e.GetName().GetName().str().c_str(),
                value.c_str());
+    }
+    s.PutCString("}");
+    return;
+  }
+
+  if (t->IsRecord()) {
+    CompleteTypeAssumingWriteLocked(*t);
+    // The source-spelling keyword (which doesn't affect layout) is tracked via
+    // IsClassKeyword().
+    const char *tag =
+        t->IsUnion() ? "union" : (t->IsClassKeyword() ? "class" : "struct");
+    // This dump context matches clang's printer, which uses the bare
+    // (unqualified) tag name here, not the fully-qualified name.
+    s.Printf("%s %s {\n", tag,
+             GetTypeNameAssumingWriteLocked(*t, /*BaseOnly=*/true).c_str());
+    for (uint32_t i = 0, e = t->GetNumFields(); i != e; ++i) {
+      const clike::Field *field = t->GetFieldAtIndex(i);
+      s.PutCString("    ");
+      AppendMemberDeclAssumingWriteLocked(s, field->GetType().Get(),
+                                          field->GetName().GetName());
+      if (field->IsBitfield())
+        s.Printf(" : %u", field->GetBitfieldBitSize());
+      s.PutCString(";\n");
     }
     s.PutCString("}");
     return;
@@ -1053,7 +1252,21 @@ TypeSystemClike::GetTypeBitAlign(lldb::opaque_compiler_type_t type,
   LockedType tt = GetTypeForWrite(type);
   if (!tt)
     return std::nullopt;
+  CompleteForAlignmentAssumingWriteLocked(*tt);
   return Desugar(tt.get())->GetAlignmentInBits();
+}
+
+void TypeSystemClike::CompleteForAlignmentAssumingWriteLocked(
+    clike::Type &type) {
+  clike::Type *t = type.Desugar();
+  while (t->GetArrayElementType())
+    t = Desugar(t->GetArrayElementType());
+  if (!t->IsRecord())
+    return;
+  CompleteTypeAssumingWriteLocked(*t);
+  for (uint32_t i = 0, e = t->GetNumFields(); i != e; ++i)
+    CompleteForAlignmentAssumingWriteLocked(
+        t->GetFieldAtIndex(i)->GetType().Get());
 }
 
 CompilerType TypeSystemClike::GetBuiltinTypeByName(llvm::StringRef name) {
@@ -1135,7 +1348,22 @@ bool TypeSystemClike::IsConst(lldb::opaque_compiler_type_t type) {
 uint32_t
 TypeSystemClike::IsHomogeneousAggregate(lldb::opaque_compiler_type_t type,
                                         CompilerType *base_type_ptr) {
-  return 0;
+  // Lazily completes the type, so this needs the write lock.
+  LockedType tt = GetTypeForWrite(type);
+  if (!tt)
+    return 0;
+  clike::Type *record = Desugar(tt.get());
+  if (!record->IsRecord())
+    return 0;
+  if (!CompleteTypeAssumingWriteLocked(*record).IsComplete())
+    return 0;
+  uint32_t num_fields = 0;
+  clike::Type *base_type = record->GetHomogeneousAggregateBase(num_fields);
+  if (!base_type)
+    return 0;
+  if (base_type_ptr)
+    *base_type_ptr = GetCompilerType(base_type);
+  return num_fields;
 }
 
 bool TypeSystemClike::IsPolymorphicClass(lldb::opaque_compiler_type_t type) {
@@ -1201,4 +1429,14 @@ bool TypeSystemClike::IsReferenceType(lldb::opaque_compiler_type_t type,
                                       CompilerType *pointee_type,
                                       bool *is_rvalue) {
   return false;
+}
+
+CompilerType
+TypeSystemClike::GetDirectNestedTypeWithName(lldb::opaque_compiler_type_t type,
+                                             llvm::StringRef name) {
+  LockedType t = GetTypeForWrite(type);
+  if (!t)
+    return CompilerType();
+  CompleteTypeAssumingWriteLocked(*t);
+  return GetCompilerType(Desugar(t.get())->GetNestedTypeWithName(name));
 }
