@@ -51,6 +51,13 @@ public:
                                 bool is_union = false,
                                 bool is_class_keyword = false,
                                 Identifier unqualified_name = Identifier());
+  /// Create an array of \p num_elements \p element_type elements (of unknown
+  /// bound if std::nullopt). \p is_vector marks a vector type; \p die_uid is
+  /// the DIE used to re-resolve a runtime bound (see ArrayType).
+  CompilerType CreateArrayType(CompilerType element_type,
+                               std::optional<uint64_t> num_elements,
+                               bool is_vector = false,
+                               uint64_t die_uid = UINT64_MAX);
   /// Create a pointer to \p pointee_type (an empty CompilerType denotes a
   /// `void *`).
   CompilerType CreatePointerType(CompilerType pointee_type);
