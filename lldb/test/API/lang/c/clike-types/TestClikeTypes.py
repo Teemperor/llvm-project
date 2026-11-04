@@ -37,3 +37,14 @@ class TestCase(TestBase):
         self.assertEqual(t.GetName(), "int (^)(int)")
         self.assertEqual(t.GetTypeClass(), lldb.eTypeClassBlockPointer)
         self.assertEqual(t.GetByteSize(), self.target().GetAddressByteSize())
+
+    @add_test_categories(["typesystem-clike"])
+    def test_complex(self):
+        for name, type_name, size in [
+            ("g_complex_float", "_Complex float", 8),
+            ("g_complex_double", "_Complex double", 16),
+        ]:
+            t = self.get_global_type(name)
+            self.assertEqual(t.GetName(), type_name)
+            self.assertEqual(t.GetTypeClass(), lldb.eTypeClassComplexFloat)
+            self.assertEqual(t.GetByteSize(), size)
