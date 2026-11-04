@@ -29,3 +29,10 @@ BuiltinType *Context::GetBuiltinType(llvm::StringRef name,
       GetIdentifier(name), byte_size,
       builtin_types.GetAlignmentInBits(encoding, byte_size), encoding, format));
 }
+
+TypedefType *Context::CreateTypedefType(const DeclarationContext &decl_context,
+                                        llvm::StringRef name,
+                                        TypeRef underlying_type) {
+  return Track(std::make_unique<TypedefType>(GetIdentifier(name), decl_context,
+                                             underlying_type));
+}
