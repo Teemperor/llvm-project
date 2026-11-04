@@ -14,6 +14,8 @@ add_lldb_unittest(TypeSystemClikeUnitTests
   TypeSystemClikeThreadSafetyTest.cpp
   TypeTest.cpp
 
+  C/TypedefTypeTest.cpp
+
   LINK_LIBS
     lldbCore
     lldbHost
