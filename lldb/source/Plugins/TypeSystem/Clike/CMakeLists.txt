@@ -20,6 +20,7 @@ add_lldb_library(lldbPluginTypeSystemClike PLUGIN
   C/EnumType.cpp
   C/FunctionType.cpp
   C/PointerType.cpp
+  C/PtrAuthType.cpp
   C/StructType.cpp
   C/TypedefType.cpp
 
