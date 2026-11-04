@@ -9,6 +9,7 @@
 #include "TypeName.h"
 
 #include "C/FunctionType.h"
+#include "Cpp/Namespace.h"
 #include "Type.h"
 
 #include "llvm/Support/Casting.h"
@@ -17,6 +18,53 @@ namespace lldb_private {
 using namespace lldb_private::clike;
 
 namespace {
+
+// Append the namespace qualification for `ns` (outermost first), skipping
+// inline namespaces so that e.g. `std::__1` prints as `std::`, and anonymous
+// namespaces so that a type in one prints unqualified (e.g. `Bar`, matching
+// clang, which elides its `(anonymous namespace)` scope).
+static void AppendNamespacePrefix(const clike::Namespace *ns,
+                                  std::string &out) {
+  if (!ns)
+    return;
+  AppendNamespacePrefix(ns->GetParent(), out);
+  if (!ns->IsInline() && !ns->IsAnonymous()) {
+    out += ns->GetName().GetName().str();
+    out += "::";
+  }
+}
+
+// Like AppendNamespacePrefix, but keeps inline namespaces (e.g. `std::__1::`)
+// for fully-qualified names, matching the DWARF spelling.
+static void AppendQualifiedNamespacePrefix(const clike::Namespace *ns,
+                                           std::string &out) {
+  if (!ns)
+    return;
+  AppendQualifiedNamespacePrefix(ns->GetParent(), out);
+  if (!ns->IsAnonymous()) {
+    out += ns->GetName().GetName().str();
+    out += "::";
+  }
+}
+
+// Like AppendNamespacePrefix, but for an unnamed tag type (e.g. a lambda). Like
+// clang's printer, keep "(anonymous namespace)" here, as it is only elided when
+// qualifying named entities.
+static void AppendUnnamedTagNamespacePrefix(const clike::Namespace *ns,
+                                            std::string &out,
+                                            bool keep_inline_namespaces) {
+  if (!ns)
+    return;
+  AppendUnnamedTagNamespacePrefix(ns->GetParent(), out, keep_inline_namespaces);
+  if (ns->IsInline() && !keep_inline_namespaces)
+    return;
+  if (ns->IsAnonymous())
+    out += "(anonymous namespace)::";
+  else {
+    out += ns->GetName().GetName().str();
+    out += "::";
+  }
+}
 
 // Append a pointer declarator `sigil` to the name of the type it applies to.
 static std::string AppendDeclaratorSigil(std::string name,
@@ -43,9 +91,23 @@ std::string clike::BuildFunctionName(Type *fn, llvm::StringRef decl,
       decl, keep_inline_namespaces);
 }
 
+std::string clike::BuildScopePrefix(const Type &t,
+                                    bool keep_inline_namespaces) {
+  std::string result;
+  const clike::Namespace *ns = GetEnclosingNamespace(&t.GetDeclContext());
+  if (t.IsUnnamed())
+    AppendUnnamedTagNamespacePrefix(ns, result, keep_inline_namespaces);
+  else if (keep_inline_namespaces)
+    AppendQualifiedNamespacePrefix(ns, result);
+  else
+    AppendNamespacePrefix(ns, result);
+  return result;
+}
+
 std::string clike::Type::GetDisplayName(const DisplayNameOptions &opts) const {
-  // A named type.
-  return GetUnqualifiedName().GetName().str();
+  // A named type, qualified with its enclosing scopes.
+  return BuildScopePrefix(*this, opts.keep_inline_namespaces) +
+         GetUnqualifiedName().GetName().str();
 }
 
 std::string
