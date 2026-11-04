@@ -1,0 +1,66 @@
+//===----------------------------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
+#include "Plugins/TypeSystem/Clike/C/TypedefType.h"
+#include "Plugins/TypeSystem/Clike/Context.h"
+#include "Plugins/TypeSystem/Clike/LanguageOpts.h"
+#include "Plugins/TypeSystem/Clike/Type.h"
+
+#include "llvm/Support/Error.h"
+#include "llvm/TargetParser/Triple.h"
+
+#include "gtest/gtest.h"
+
+using namespace lldb_private::clike;
+
+namespace {
+struct CVQualifiedTypeTest : public testing::Test {
+  Context context{llvm::cantFail(
+      LanguageOpts::Create(llvm::Triple("x86_64-pc-linux-gnu")))};
+
+  Type *Int() { return context.GetBuiltinType(BuiltinKind::Int); }
+};
+} // namespace
+
+// A cv-qualified type is sugar that records which qualifiers apply, and the
+// CVR mask collapses a whole chain of them.
+TEST_F(CVQualifiedTypeTest, CVQualified) {
+  CVQualifiedType *c =
+      context.CreateCVQualifiedType(TypeRef(*Int()), /*is_const=*/true,
+                                    /*is_volatile=*/false);
+  EXPECT_TRUE(c->IsConst());
+  EXPECT_FALSE(c->IsVolatile());
+  EXPECT_EQ(c->Desugar(), Int());
+  EXPECT_EQ(c->GetByteSize(), Int()->GetByteSize());
+  EXPECT_EQ(c->GetCVRQualifiers(), 0x1u);
+
+  // `const volatile int` through a chain of two qualifiers.
+  CVQualifiedType *cv =
+      context.CreateCVQualifiedType(TypeRef(*c), /*is_const=*/false,
+                                    /*is_volatile=*/true);
+  EXPECT_EQ(cv->GetCVRQualifiers(), 0x1u | 0x4u);
+  EXPECT_EQ(cv->Desugar(), Int());
+  EXPECT_EQ(cv->StripCVQualifiers(), Int());
+  // IsConst only looks at the outermost qualifier.
+  EXPECT_FALSE(cv->IsConst());
+
+  // A non-qualified type carries no qualifiers.
+  EXPECT_EQ(Int()->GetCVRQualifiers(), 0u);
+
+  // Only cv-sugar at the top counts: a typedef stops both the mask and the
+  // stripping.
+  TypedefType *alias =
+      context.CreateTypedefType(context.GetGlobalScope(), "cint", TypeRef(*c));
+  EXPECT_EQ(alias->GetCVRQualifiers(), 0u);
+  CVQualifiedType *v_alias =
+      context.CreateCVQualifiedType(TypeRef(*alias), /*is_const=*/false,
+                                    /*is_volatile=*/true);
+  EXPECT_EQ(v_alias->GetCVRQualifiers(), 0x4u);
+  EXPECT_EQ(v_alias->StripCVQualifiers(), alias);
+}
