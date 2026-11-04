@@ -236,6 +236,14 @@ public:
   /// name rendering functions are defined in TypeName.cpp.
   virtual std::string GetDisplayName() const;
 
+  /// Whether the name of a cv-qualified version of this type spells the
+  /// cv-qualifiers. Matching TypeSystemClang's GetTypeName, they are only
+  /// spelled for types whose name is printed from the QualType (builtins,
+  /// pointers, ...). For a tag type (record/enum) or a typedef the name is
+  /// taken from the underlying decl, which carries no qualifiers, so
+  /// `const Enum` prints as `Enum` (while `const int` stays `const int`).
+  virtual bool SpellsCVQualifiersInName() const { return true; }
+
   /// The size of this type in bytes, or std::nullopt if unknown (e.g., for an
   /// incomplete record or a function type).
   virtual std::optional<uint64_t> GetByteSize() const { return std::nullopt; }
