@@ -692,8 +692,9 @@ public:
     // as-is.
     if (DIExpr->isEntryValue()) {
       // If the location was already clobbered (and the variable recovered),
-      // there is no value and thus no register to refer to.
-      if (Num == ValueIDNum::EmptyValue)
+      // there is no value and thus no register to refer to. Likewise, a value
+      // defined in a stack slot (e.g., reloaded from a spill) has no register.
+      if (Num == ValueIDNum::EmptyValue || MTracker->isSpill(Num.getLoc()))
         return false;
       Register Reg = MTracker->LocIdxToLocID[Num.getLoc()];
       MachineOperand MO = MachineOperand::CreateReg(Reg, false);
