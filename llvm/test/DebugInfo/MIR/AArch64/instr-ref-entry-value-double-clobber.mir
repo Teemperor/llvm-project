@@ -1,0 +1,56 @@
+# RUN: llc %s -mtriple=arm64-apple-macosx13.0 -run-pass=livedebugvalues \
+# RUN:     -experimental-debug-variable-locations=true -o - | FileCheck %s
+
+# A variable whose location is a DW_OP_entry_value of the async context
+# register $x22. When $x22 is clobbered, the TransferTracker recovers the
+# variable as an entry value, but keeps $x22 in its ActiveMLocs and records
+# the location's value as EmptyValue. A second clobber of $x22 then tried to
+# recover the variable using EmptyValue as the old value, and looked up the
+# register for EmptyValue's (invalid) location index.
+
+# CHECK-LABEL: name: foo
+# CHECK:       DBG_PHI $x22, 1
+# CHECK-NEXT:  DBG_INSTR_REF ![[VAR:[0-9]+]], !DIExpression(DW_OP_LLVM_arg, 0, DW_OP_LLVM_entry_value, 1, DW_OP_plus_uconst, 16, DW_OP_deref), dbg-instr-ref(1, 0)
+# CHECK-NEXT:  DBG_VALUE_LIST ![[VAR]], !DIExpression(DW_OP_LLVM_arg, 0, DW_OP_LLVM_entry_value, 1, DW_OP_plus_uconst, 16, DW_OP_deref), $x22
+# CHECK-NEXT:  $x22 = MOVZXi 24, 0
+# CHECK-NEXT:  DBG_VALUE $x22, $noreg, ![[VAR]], !DIExpression(DW_OP_LLVM_entry_value, 1, DW_OP_plus_uconst, 16, DW_OP_deref)
+# CHECK-NEXT:  $x22 = MOVKXi $x22, 53248, 48
+# CHECK-NEXT:  RET_ReallyLR
+
+--- |
+  target triple = "arm64-apple-macosx13.0"
+
+  define swifttailcc void @foo(ptr swiftasync %0) !dbg !5 {
+    ret void
+  }
+
+  !llvm.module.flags = !{!0}
+  !llvm.dbg.cu = !{!1}
+
+  !0 = !{i32 2, !"Debug Info Version", i32 3}
+  !1 = distinct !DICompileUnit(language: DW_LANG_Swift, file: !2, producer: "swiftc", isOptimized: true, runtimeVersion: 5, emissionKind: FullDebug)
+  !2 = !DIFile(filename: "test.swift", directory: "/")
+  !3 = !{}
+  !4 = !DISubroutineType(types: !3)
+  !5 = distinct !DISubprogram(name: "foo", scope: !2, file: !2, line: 1, type: !4, scopeLine: 1, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !1, retainedNodes: !3)
+  !6 = !DILocalVariable(name: "x", scope: !5, file: !2, line: 2, type: !7)
+  !7 = !DIBasicType(name: "Int", size: 64, encoding: DW_ATE_signed)
+  !8 = !DILocation(line: 2, column: 1, scope: !5)
+...
+---
+name:            foo
+tracksRegLiveness: true
+debugInstrRef:   true
+tracksDebugUserValues: true
+liveins:
+  - { reg: '$x22' }
+body:             |
+  bb.0:
+    liveins: $x22
+
+    DBG_PHI $x22, 1
+    DBG_INSTR_REF !6, !DIExpression(DW_OP_LLVM_arg, 0, DW_OP_LLVM_entry_value, 1, DW_OP_plus_uconst, 16, DW_OP_deref), dbg-instr-ref(1, 0), debug-location !8
+    $x22 = MOVZXi 24, 0, debug-location !8
+    $x22 = MOVKXi $x22, 53248, 48, debug-location !8
+    RET_ReallyLR debug-location !8
+...
