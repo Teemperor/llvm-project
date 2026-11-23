@@ -113,6 +113,7 @@ class FrameAPITestCase(TestBase):
             substrs=["a((int)val=1, (char)ch='A')", "a((int)val=3, (char)ch='A')"],
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test_frame_api_boundary_condition(self):
         """Exercise SBFrame APIs with boundary condition inputs."""
         self.build()
@@ -134,6 +135,7 @@ class FrameAPITestCase(TestBase):
 
         frame.EvaluateExpression(None)
 
+    @add_test_categories(["typesystem-clike"])
     def test_frame_api_IsEqual(self):
         """Exercise SBFrame API IsEqual."""
         self.build()
