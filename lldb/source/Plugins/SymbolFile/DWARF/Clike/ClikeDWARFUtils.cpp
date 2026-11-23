@@ -14,6 +14,8 @@
 
 #include "lldb/Core/Declaration.h"
 #include "lldb/Symbol/CompileUnit.h"
+#include "lldb/Symbol/CompilerType.h"
+#include "lldb/Symbol/Type.h"
 
 using namespace lldb;
 using namespace lldb_private;
@@ -21,6 +23,18 @@ using namespace lldb_private::plugin::dwarf;
 using namespace llvm::dwarf;
 
 namespace lldb_private::plugin::dwarf::clike_dwarf {
+
+unsigned GetThisPointeeQualifiers(const DWARFDIE &this_param) {
+  DWARFDIE type_die = this_param.GetAttributeValueAsReferenceDIE(DW_AT_type);
+  if (!type_die)
+    return 0;
+  Type *this_type = this_param.ResolveTypeUID(type_die);
+  if (!this_type)
+    return 0;
+  return this_type->GetForwardCompilerType()
+      .GetPointeeType()
+      .GetTypeQualifiers();
+}
 
 Declaration GetDIEDeclaration(const DWARFDIE &die) {
   Declaration decl;
