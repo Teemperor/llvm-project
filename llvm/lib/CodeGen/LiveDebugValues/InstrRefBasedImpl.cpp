@@ -691,6 +691,10 @@ public:
     // If the expression is a DW_OP_entry_value, emit the variable location
     // as-is.
     if (DIExpr->isEntryValue()) {
+      // If the location was already clobbered (and the variable recovered),
+      // there is no value and thus no register to refer to.
+      if (Num == ValueIDNum::EmptyValue)
+        return false;
       Register Reg = MTracker->LocIdxToLocID[Num.getLoc()];
       MachineOperand MO = MachineOperand::CreateReg(Reg, false);
       PendingDbgValues.push_back(std::make_pair(
