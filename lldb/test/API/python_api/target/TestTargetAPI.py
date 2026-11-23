@@ -48,6 +48,7 @@ class TargetAPITestCase(TestBase):
     @expectedFailureAll(
         bugnumber="llvm.org/pr149498", oslist=["windows"], debug_info="pdb"
     )
+    @add_test_categories(["typesystem-clike"])
     def test_find_functions(self):
         """Exercise SBTarget.FindFunctions() API."""
         d = {"EXE": "b.out"}

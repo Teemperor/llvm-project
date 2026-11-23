@@ -206,6 +206,7 @@ class ProcessAPITestCase(TestBase):
 
         self.assertEqual(cstring, message)
 
+    @add_test_categories(["typesystem-clike"])
     def test_access_my_int(self):
         """Test access 'my_int' using Python SBProcess.GetByteOrder() and other APIs."""
         self.build()
