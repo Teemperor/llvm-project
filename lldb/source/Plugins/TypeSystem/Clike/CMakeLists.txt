@@ -3,6 +3,7 @@ add_lldb_library(lldbPluginTypeSystemClike PLUGIN
   BuiltinTypes.cpp
   Context.cpp
   DeclarationContext.cpp
+  FunctionScope.cpp
   Identifier.cpp
   LanguageOpts.cpp
   Locking.cpp
@@ -24,7 +25,10 @@ add_lldb_library(lldbPluginTypeSystemClike PLUGIN
   C/PtrAuthType.cpp
   C/StructType.cpp
   C/TypedefType.cpp
+  Cpp/ClassType.cpp
+  Cpp/MemberPointerType.cpp
   Cpp/Namespace.cpp
+  Cpp/ReferenceType.cpp
   ObjC/Interface.cpp
   ObjC/ObjCMethodSignature.cpp
 
