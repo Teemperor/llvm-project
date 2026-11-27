@@ -9,6 +9,7 @@
 #include "lldb/DataFormatters/FormatManager.h"
 
 #include "lldb/Core/Debugger.h"
+#include "lldb/Core/PluginManager.h"
 #include "lldb/DataFormatters/FormattersHelpers.h"
 #include "lldb/DataFormatters/LanguageCategory.h"
 #include "lldb/Interpreter/ScriptInterpreter.h"
@@ -18,6 +19,9 @@
 #include "lldb/Utility/Log.h"
 #include "lldb/ValueObject/ValueObject.h"
 #include "llvm/ADT/STLExtras.h"
+
+#include <map>
+#include <mutex>
 
 using namespace lldb;
 using namespace lldb_private;
@@ -581,8 +585,43 @@ FormatManager::GetTypeForCache(ValueObject &valobj,
   return llvm::StringRef();
 }
 
+namespace {
+/// GetCandidateLanguages' results. Computing one walks every language plugin
+/// (Language::ForEach), and the data formatters ask for one for every value
+/// they look up, while the answer only depends on the language and the set of
+/// language plugins.
+struct CandidateLanguagesCache {
+  std::mutex mutex;
+  /// The PluginManager::GetLanguagePluginsGeneration() the entries are for.
+  uint64_t generation = 0;
+  std::map<lldb::LanguageType, std::vector<lldb::LanguageType>> entries;
+};
+} // namespace
+
+static CandidateLanguagesCache &GetCandidateLanguagesCache() {
+  static CandidateLanguagesCache g_cache;
+  return g_cache;
+}
+
 std::vector<lldb::LanguageType>
 FormatManager::GetCandidateLanguages(lldb::LanguageType lang_type) {
+  CandidateLanguagesCache &cache = GetCandidateLanguagesCache();
+  // Read before computing, so that a plugin change while we compute makes us
+  // drop the result rather than cache a stale one.
+  const uint64_t generation = PluginManager::GetLanguagePluginsGeneration();
+  {
+    std::lock_guard<std::mutex> guard(cache.mutex);
+    if (cache.generation != generation) {
+      cache.entries.clear();
+      cache.generation = generation;
+    }
+    auto it = cache.entries.find(lang_type);
+    if (it != cache.entries.end())
+      return it->second;
+  }
+
+  // Computed without holding the cache's mutex: Language::ForEach takes the
+  // PluginManager's.
   std::vector<lldb::LanguageType> candidates;
   Language::ForEach([&](Language *language) {
     for (lldb::LanguageType candidate :
@@ -591,6 +630,10 @@ FormatManager::GetCandidateLanguages(lldb::LanguageType lang_type) {
         candidates.push_back(candidate);
     return IterationAction::Continue;
   });
+
+  std::lock_guard<std::mutex> guard(cache.mutex);
+  if (cache.generation == generation)
+    cache.entries.try_emplace(lang_type, candidates);
   return candidates;
 }
 
