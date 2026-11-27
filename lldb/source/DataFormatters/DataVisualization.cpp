@@ -55,6 +55,21 @@ DataVisualization::GetSyntheticChildren(ValueObject &valobj,
   return GetFormatManager().GetSyntheticChildren(valobj, use_dynamic);
 }
 
+lldb::TypeFormatImplSP
+DataVisualization::GetFormat(FormattersMatchData &match_data) {
+  return GetFormatManager().GetFormat(match_data);
+}
+
+lldb::TypeSummaryImplSP
+DataVisualization::GetSummaryFormat(FormattersMatchData &match_data) {
+  return GetFormatManager().GetSummaryFormat(match_data);
+}
+
+lldb::SyntheticChildrenSP
+DataVisualization::GetSyntheticChildren(FormattersMatchData &match_data) {
+  return GetFormatManager().GetSyntheticChildren(match_data);
+}
+
 lldb::TypeFilterImplSP
 DataVisualization::GetFilterForType(lldb::TypeNameSpecifierImplSP type_sp) {
   return GetFormatManager().GetFilterForType(type_sp);

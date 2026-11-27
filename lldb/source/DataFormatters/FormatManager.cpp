@@ -629,9 +629,7 @@ template <> const char *FormatterKind<lldb::SyntheticChildrenSP> = "synthetic";
 #define FORMAT_LOG(Message) "[{0}] " Message, FormatterKind<ImplSP>
 
 template <typename ImplSP>
-ImplSP FormatManager::Get(ValueObject &valobj,
-                          lldb::DynamicValueType use_dynamic) {
-  FormattersMatchData match_data(valobj, use_dynamic);
+ImplSP FormatManager::Get(FormattersMatchData &match_data) {
   if (ImplSP retval_sp = GetCached<ImplSP>(match_data))
     return retval_sp;
 
@@ -689,19 +687,37 @@ ImplSP FormatManager::GetCached(FormattersMatchData &match_data) {
 lldb::TypeFormatImplSP
 FormatManager::GetFormat(ValueObject &valobj,
                          lldb::DynamicValueType use_dynamic) {
-  return Get<lldb::TypeFormatImplSP>(valobj, use_dynamic);
+  FormattersMatchData match_data(valobj, use_dynamic);
+  return GetFormat(match_data);
 }
 
 lldb::TypeSummaryImplSP
 FormatManager::GetSummaryFormat(ValueObject &valobj,
                                 lldb::DynamicValueType use_dynamic) {
-  return Get<lldb::TypeSummaryImplSP>(valobj, use_dynamic);
+  FormattersMatchData match_data(valobj, use_dynamic);
+  return GetSummaryFormat(match_data);
 }
 
 lldb::SyntheticChildrenSP
 FormatManager::GetSyntheticChildren(ValueObject &valobj,
                                     lldb::DynamicValueType use_dynamic) {
-  return Get<lldb::SyntheticChildrenSP>(valobj, use_dynamic);
+  FormattersMatchData match_data(valobj, use_dynamic);
+  return GetSyntheticChildren(match_data);
+}
+
+lldb::TypeFormatImplSP
+FormatManager::GetFormat(FormattersMatchData &match_data) {
+  return Get<lldb::TypeFormatImplSP>(match_data);
+}
+
+lldb::TypeSummaryImplSP
+FormatManager::GetSummaryFormat(FormattersMatchData &match_data) {
+  return Get<lldb::TypeSummaryImplSP>(match_data);
+}
+
+lldb::SyntheticChildrenSP
+FormatManager::GetSyntheticChildren(FormattersMatchData &match_data) {
+  return Get<lldb::SyntheticChildrenSP>(match_data);
 }
 
 FormatManager::FormatManager()

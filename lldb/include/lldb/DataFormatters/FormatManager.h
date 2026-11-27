@@ -120,6 +120,14 @@ public:
   lldb::SyntheticChildrenSP
   GetSyntheticChildren(ValueObject &valobj, lldb::DynamicValueType use_dynamic);
 
+  /// Like the above, but reusing \p match_data, so that a caller looking up
+  /// several kinds of formatter for the same value computes its type name,
+  /// language and match candidates only once.
+  lldb::TypeFormatImplSP GetFormat(FormattersMatchData &match_data);
+  lldb::TypeSummaryImplSP GetSummaryFormat(FormattersMatchData &match_data);
+  lldb::SyntheticChildrenSP
+  GetSyntheticChildren(FormattersMatchData &match_data);
+
   static bool GetFormatFromCString(const char *format_cstr,
                                    lldb::Format &format);
 
@@ -192,8 +200,7 @@ private:
   std::string m_system_category_name;
   std::string m_vectortypes_category_name;
 
-  template <typename ImplSP>
-  ImplSP Get(ValueObject &valobj, lldb::DynamicValueType use_dynamic);
+  template <typename ImplSP> ImplSP Get(FormattersMatchData &match_data);
   template <typename ImplSP> ImplSP GetCached(FormattersMatchData &match_data);
   template <typename ImplSP> ImplSP GetHardcoded(FormattersMatchData &);
 

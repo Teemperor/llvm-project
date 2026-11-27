@@ -224,11 +224,13 @@ bool ValueObject::UpdateFormatsIfNeeded() {
     m_last_format_mgr_revision = DataVisualization::GetCurrentRevision();
     any_change = true;
 
-    SetValueFormat(DataVisualization::GetFormat(*this, GetDynamicValueType()));
-    SetSummaryFormat(
-        DataVisualization::GetSummaryFormat(*this, GetDynamicValueType()));
-    SetSyntheticChildren(
-        DataVisualization::GetSyntheticChildren(*this, GetDynamicValueType()));
+    // One match data for all three lookups: what it computes (the type name,
+    // language and match candidates) depends only on this value, not on the
+    // kind of formatter being looked up or on the ones set below.
+    FormattersMatchData match_data(*this, GetDynamicValueType());
+    SetValueFormat(DataVisualization::GetFormat(match_data));
+    SetSummaryFormat(DataVisualization::GetSummaryFormat(match_data));
+    SetSyntheticChildren(DataVisualization::GetSyntheticChildren(match_data));
   }
 
   return any_change;

@@ -49,6 +49,15 @@ public:
   static lldb::SyntheticChildrenSP
   GetSyntheticChildren(ValueObject &valobj, lldb::DynamicValueType use_dynamic);
 
+  /// Like GetFormat/GetSummaryFormat/GetSyntheticChildren above, but reusing
+  /// \p match_data across the lookups for one value (see
+  /// FormatManager::GetFormat(FormattersMatchData &)).
+  static lldb::TypeFormatImplSP GetFormat(FormattersMatchData &match_data);
+  static lldb::TypeSummaryImplSP
+  GetSummaryFormat(FormattersMatchData &match_data);
+  static lldb::SyntheticChildrenSP
+  GetSyntheticChildren(FormattersMatchData &match_data);
+
   class NamedSummaryFormats {
   public:
     static bool GetSummaryFormat(llvm::StringRef type,
