@@ -24,6 +24,7 @@
 #include "ClangPersistentVariables.h"
 #include "CppModuleConfiguration.h"
 
+#include "Plugins/LanguageRuntime/ObjC/ObjCLanguageRuntime.h"
 #include "Plugins/TypeSystem/Clang/TypeSystemClang.h"
 #include "lldb/Core/Debugger.h"
 #include "lldb/Core/Module.h"
@@ -529,6 +530,24 @@ bool ClangUserExpression::PrepareForParsing(
     DiagnosticManager &diagnostic_manager, ExecutionContext &exe_ctx,
     bool for_completion) {
   InstallContext(exe_ctx);
+
+  // Parsing looks up types in the Objective-C runtime (see
+  // ClangASTSource::FindDeclInObjCRuntime), and the runtime fetches its class
+  // information by running a utility function in the process. Fetch that
+  // information here, before parsing starts, so that we don't have to run code
+  // in the process in the middle of parsing. During parsing LLDB might hold
+  // locks (e.g., a Module's lock while importing from its ASTContext) that the
+  // utility function would need, which would deadlock. This is a no-op unless
+  // the process ran since the information was last fetched.
+  //
+  // Note that this is intentionally only done for user expressions and not in
+  // ClangExpressionDeclMap::WillParse: The Objective-C runtime itself uses
+  // utility functions to fetch this information, and fetching it while
+  // compiling one of those utility functions would reenter the runtime.
+  if (Process *process = exe_ctx.GetProcessPtr()) {
+    if (ObjCLanguageRuntime *objc_runtime = ObjCLanguageRuntime::Get(*process))
+      objc_runtime->UpdateISAToDescriptorMap();
+  }
 
   if (!SetupPersistentState(diagnostic_manager, exe_ctx))
     return false;
