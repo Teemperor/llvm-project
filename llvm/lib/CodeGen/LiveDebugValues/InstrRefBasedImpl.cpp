@@ -665,9 +665,16 @@ public:
     return Reg != SP && Reg != FP;
   }
 
+  // BEGIN SWIFT
+  /// If \p EntryValueReg is valid, it is the register that an expression that
+  /// already is a DW_OP_entry_value refers to. It is used instead of the
+  /// register the value \p Num was defined in, which may be a different
+  /// register (e.g. if \p EntryValueReg holds a copy of another register).
   bool recoverAsEntryValue(DebugVariableID VarID,
                            const DbgValueProperties &Prop,
-                           const ValueIDNum &Num) {
+                           const ValueIDNum &Num,
+                           Register EntryValueReg = Register()) {
+  // END SWIFT
     // Is this variable location a candidate to be an entry value. First,
     // should we be trying this at all?
     if (!ShouldEmitDebugEntryValues)
@@ -691,12 +698,19 @@ public:
     // If the expression is a DW_OP_entry_value, emit the variable location
     // as-is.
     if (DIExpr->isEntryValue()) {
-      // If the location was already clobbered (and the variable recovered),
-      // there is no value and thus no register to refer to. Likewise, a value
-      // defined in a stack slot (e.g., reloaded from a spill) has no register.
-      if (Num == ValueIDNum::EmptyValue || MTracker->isSpill(Num.getLoc()))
-        return false;
-      Register Reg = MTracker->LocIdxToLocID[Num.getLoc()];
+      // BEGIN SWIFT
+      // An explicitly given register doesn't depend on the value Num.
+      Register Reg = EntryValueReg;
+      if (!Reg) {
+        // If the location was already clobbered (and the variable recovered),
+        // there is no value and thus no register to refer to. Likewise, a
+        // value defined in a stack slot (e.g., reloaded from a spill) has no
+        // register.
+        if (Num == ValueIDNum::EmptyValue || MTracker->isSpill(Num.getLoc()))
+          return false;
+        Reg = MTracker->LocIdxToLocID[Num.getLoc()];
+      }
+      // END SWIFT
       MachineOperand MO = MachineOperand::CreateReg(Reg, false);
       PendingDbgValues.push_back(std::make_pair(
           VarID, &*emitMOLoc(MO, Var, {DIExpr, Prop.Indirect, false})));
@@ -1501,7 +1515,11 @@ bool InstrRefBasedLDV::transferDebugValue(const MachineInstr &MI) {
             const DILocation *InlinedAt = MI.getDebugLoc()->getInlinedAt();
             DebugVariable V(Var, Expr, InlinedAt);
             DebugVariableID VID = DVMap.insertDVID(V, InlinedAt);
-            TTracker->recoverAsEntryValue(VID, DbgValueProperties(MI), RegId);
+            // The expression refers to the entry value of the DBG_VALUE's
+            // operand register, regardless of the value it currently holds
+            // (which may e.g. be a copy of another register).
+            TTracker->recoverAsEntryValue(VID, DbgValueProperties(MI), RegId,
+                                          MO.getReg());
             // Place the recovered location right after this DBG_VALUE rather
             // than leaving it pending until some unrelated later flush. The
             // DBG_VALUE itself is not modified, only used as insert position.
