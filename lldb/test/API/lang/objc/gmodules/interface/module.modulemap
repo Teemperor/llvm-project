@@ -1,0 +1,4 @@
+module Shapes {
+  header "shapes.h"
+  export *
+}
