@@ -6,12 +6,14 @@
 # bb.2 is a PHI of the stack slot it was reloaded from, i.e., a value whose
 # defining location is a spill slot. That spill slot's location ID was used as
 # a register number, producing a DBG_VALUE with an invalid register (inserted
-# at the start of bb.3) that later crashed DWARF emission.
+# at the start of bb.3) that later crashed DWARF emission. The re-emitted
+# DBG_VALUE must instead use the DBG_VALUE's operand register $x22.
 
 # CHECK-LABEL: name: foo
 # CHECK-LABEL: bb.2:
 # CHECK:       $x22 = LDRXui $sp, 1
 # CHECK-NEXT:  DBG_VALUE $x22, $noreg, ![[VAR:[0-9]+]], !DIExpression(DW_OP_LLVM_entry_value, 1, DW_OP_deref)
+# CHECK-NEXT:  DBG_VALUE $x22, $noreg, ![[VAR]], !DIExpression(DW_OP_LLVM_entry_value, 1, DW_OP_deref)
 # CHECK-NEXT:  $x0 = MOVZXi 0, 0
 # CHECK-LABEL: bb.3:
 # CHECK-NEXT:  RET_ReallyLR
