@@ -1,0 +1,60 @@
+# RUN: llc %s -mtriple=arm64-apple-macosx13.0 -run-pass=livedebugvalues \
+# RUN:     -experimental-debug-variable-locations=true -o - | FileCheck %s
+
+# bb.1 and bb.2 form a cycle that is unreachable from the entry block. No
+# live-in machine values are computed for unreachable blocks, except for the
+# locations that are defined inside the cycle ($x9 here), which get a value
+# that flows around the back edge. The TransferTracker's VarLocs table, which
+# is indexed by LocIdx, was built by skipping the locations without a live-in
+# value, making it shorter than the number of locations. Using the location of
+# a value defined in the block ($x8) then accessed VarLocs out of bounds.
+
+# CHECK-LABEL: name: foo
+# CHECK:       bb.1:
+# CHECK:       $x8 = MOVZXi 1, 0, debug-instr-number 1
+# CHECK-NEXT:  DBG_INSTR_REF ![[VAR:[0-9]+]], !DIExpression(DW_OP_LLVM_arg, 0), dbg-instr-ref(1, 0)
+# CHECK-NEXT:  DBG_VALUE_LIST ![[VAR]], !DIExpression(DW_OP_LLVM_arg, 0), $x8
+
+--- |
+  target triple = "arm64-apple-macosx13.0"
+
+  define void @foo() !dbg !5 {
+    ret void
+  }
+
+  !llvm.module.flags = !{!0}
+  !llvm.dbg.cu = !{!1}
+
+  !0 = !{i32 2, !"Debug Info Version", i32 3}
+  !1 = distinct !DICompileUnit(language: DW_LANG_Swift, file: !2, producer: "swiftc", isOptimized: true, runtimeVersion: 5, emissionKind: FullDebug)
+  !2 = !DIFile(filename: "test.swift", directory: "/")
+  !3 = !{}
+  !4 = !DISubroutineType(types: !3)
+  !5 = distinct !DISubprogram(name: "foo", scope: !2, file: !2, line: 1, type: !4, scopeLine: 1, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !1, retainedNodes: !3)
+  !6 = !DILocalVariable(name: "x", scope: !5, file: !2, line: 2, type: !7)
+  !7 = !DIBasicType(name: "Int", size: 64, encoding: DW_ATE_signed)
+  !8 = !DILocation(line: 2, column: 1, scope: !5)
+...
+---
+name:            foo
+tracksRegLiveness: true
+debugInstrRef:   true
+tracksDebugUserValues: true
+body:             |
+  bb.0:
+    RET_ReallyLR debug-location !8
+
+  bb.1:
+    successors: %bb.2
+    liveins: $x9
+
+    $x9 = ADDXri $x9, 1, 0, debug-location !8
+    $x8 = MOVZXi 1, 0, debug-instr-number 1, debug-location !8
+    DBG_INSTR_REF !6, !DIExpression(DW_OP_LLVM_arg, 0), dbg-instr-ref(1, 0), debug-location !8
+
+  bb.2:
+    successors: %bb.1
+    liveins: $x9
+
+    B %bb.1, debug-location !8
+...

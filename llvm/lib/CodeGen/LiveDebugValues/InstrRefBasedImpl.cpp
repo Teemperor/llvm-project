@@ -491,9 +491,14 @@ public:
     for (auto Location : MTracker->locations()) {
       LocIdx Idx = Location.Idx;
       ValueIDNum &VNum = MLocs[Idx.asU64()];
+      // VarLocs is indexed by LocIdx, so it needs an entry for every location,
+      // including those without a live-in value. Such locations exist in
+      // blocks that are unreachable from the entry block: no live-in values
+      // are computed for them, except for locations defined within an
+      // unreachable cycle.
+      VarLocs.push_back(VNum);
       if (VNum == ValueIDNum::EmptyValue)
         continue;
-      VarLocs.push_back(VNum);
 
       // Is there a variable that wants a location for this value? If not, skip.
       ValueLocPair Probe(VNum, LocationAndQuality());
