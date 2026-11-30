@@ -1502,6 +1502,11 @@ bool InstrRefBasedLDV::transferDebugValue(const MachineInstr &MI) {
             DebugVariable V(Var, Expr, InlinedAt);
             DebugVariableID VID = DVMap.insertDVID(V, InlinedAt);
             TTracker->recoverAsEntryValue(VID, DbgValueProperties(MI), RegId);
+            // Place the recovered location right after this DBG_VALUE rather
+            // than leaving it pending until some unrelated later flush. The
+            // DBG_VALUE itself is not modified, only used as insert position.
+            TTracker->flushDbgValues(
+                const_cast<MachineInstr &>(MI).getIterator(), nullptr);
           }
         }
       }
