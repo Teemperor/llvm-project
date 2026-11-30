@@ -118,6 +118,35 @@ public:
 /// itself or it can adopt an existing clang::ASTContext (for example, when
 /// it is necessary to provide a TypeSystem interface for an existing
 /// clang::ASTContext that was created by clang::CompilerInstance).
+///
+/// Thread safety:
+///
+/// A TypeSystemClang can be used from multiple threads at the same time (e.g.,
+/// Modules and their TypeSystemClang instances are shared between all Targets
+/// in a process). All accesses to the underlying clang::ASTContext and to the
+/// state of this class are therefore guarded by the mutex returned by
+/// GetMutex(). This means:
+///
+/// - Every member function that accesses the ASTContext or any other state
+///   of this class needs to lock GetMutex() before doing so. Code outside of
+///   this class that directly accesses the ASTContext (e.g., the
+///   ClangASTImporter or the clang::ExternalASTSource implementations) also
+///   needs to lock GetMutex().
+///
+/// - For a TypeSystemClang that represents the contents of a Module,
+///   GetMutex() returns the Module's mutex. The Module's SymbolFile fills in
+///   the ASTContext while holding the Module's mutex, and completing types in
+///   the ASTContext calls back into the SymbolFile, so using two different
+///   mutexes would cause lock-order inversions. All other instances use their
+///   own mutex.
+///
+/// - The mutex is recursive, as TypeSystemClang functions frequently call
+///   each other (and call back into themselves via the SymbolFile).
+///
+/// - Code that runs code in the inferior process (e.g., fetching Objective-C
+///   runtime information via a utility function) must not be called while
+///   holding the mutex, as running the process requires other threads to
+///   acquire Module mutexes. See ClangASTImporter::CompleteObjCInterfaceDecl.
 class TypeSystemClang : public TypeSystem {
   // LLVM RTTI support
   static char ID;
@@ -129,11 +158,8 @@ public:
 
   /// Returns the lock that is used to guard all accesses to this TypeSystem.
   /// This might return the Module's lock if this TypeSystemClang represents
-  /// Module contents.
+  /// Module contents. See the class documentation for details.
   std::recursive_mutex &GetMutex() const { return *m_mutex_ptr; }
-
-  /// Makes GetMutex() hand out \p mutex instead of this instance's own lock.
-  void SetSharedMutex(std::recursive_mutex &mutex) { m_mutex_ptr = &mutex; }
 
   // llvm casting support
   bool isA(const void *ClassID) const override { return ClassID == &ID; }
@@ -146,7 +172,14 @@ public:
   ///               certain characteristics of the ASTContext and its types
   ///               (e.g., whether certain primitive types exist or what their
   ///               signedness is).
-  explicit TypeSystemClang(llvm::StringRef name, llvm::Triple triple);
+  /// \param shared_mutex If not null, the mutex that should guard this
+  ///                     TypeSystemClang instead of its own mutex. The mutex
+  ///                     needs to outlive this TypeSystemClang. This should
+  ///                     only be set if this TypeSystemClang represents the
+  ///                     contents of a Module, in which case it should be the
+  ///                     Module's mutex. See GetMutex().
+  explicit TypeSystemClang(llvm::StringRef name, llvm::Triple triple,
+                           std::recursive_mutex *shared_mutex = nullptr);
 
   /// Constructs a TypeSystemClang that uses an existing ASTContext internally.
   /// Useful when having an existing ASTContext created by Clang.
@@ -1226,10 +1259,13 @@ private:
 
   // Classes that inherit from TypeSystemClang can see and modify these
   std::string m_target_triple;
+  /// The mutex of this instance. Unused if a shared mutex was passed to the
+  /// constructor.
   mutable std::recursive_mutex m_mutex;
-  /// \see SetSharedMutex()
+  /// The mutex that is returned by GetMutex(). Either points to m_mutex or
+  /// the shared mutex that was passed to the constructor.
   /// \see GetMutex()
-  std::recursive_mutex *m_mutex_ptr = &m_mutex;
+  std::recursive_mutex *const m_mutex_ptr = &m_mutex;
   std::unique_ptr<clang::ASTContext> m_ast_up;
   std::unique_ptr<clang::LangOptions> m_language_options_up;
   std::unique_ptr<clang::FileManager> m_file_manager_up;
