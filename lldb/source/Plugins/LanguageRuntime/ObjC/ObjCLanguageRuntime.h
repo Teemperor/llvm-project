@@ -332,6 +332,16 @@ public:
     m_negative_complete_class_cache.clear();
   }
 
+  /// Returns the size of the given Objective-C type based on the ivar layout
+  /// in the Objective-C runtime.
+  ///
+  /// This only uses the class information that has already been fetched from
+  /// the process and never updates it. This is called by TypeSystemClang while
+  /// it holds its lock (which is usually a Module's lock). Updating the class
+  /// information might run a utility function in the process, and the threads
+  /// handling the resulting stop need to acquire Module locks, which would
+  /// deadlock. If the class information is not available, this returns
+  /// std::nullopt and the caller falls back to the static type size.
   std::optional<uint64_t>
   GetTypeBitSize(const CompilerType &compiler_type) override;
 
@@ -472,7 +482,11 @@ protected:
       CompleteClassSet;
   CompleteClassSet m_negative_complete_class_cache;
 
-  ISAToDescriptorIterator GetDescriptorIterator(ConstString name);
+  /// \param update_if_needed If true, update the class information from the
+  ///                         process if it is out of date. This might run a
+  ///                         utility function in the process.
+  ISAToDescriptorIterator GetDescriptorIterator(ConstString name,
+                                                bool update_if_needed = true);
 
   friend class ::CommandObjectObjC_ClassTable_Dump;
 

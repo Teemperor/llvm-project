@@ -190,11 +190,13 @@ ObjCLanguageRuntime::GetISA(ConstString name) {
 }
 
 ObjCLanguageRuntime::ISAToDescriptorIterator
-ObjCLanguageRuntime::GetDescriptorIterator(ConstString name) {
+ObjCLanguageRuntime::GetDescriptorIterator(ConstString name,
+                                           bool update_if_needed) {
   if (!name)
     return m_isa_to_descriptor.end();
 
-  UpdateISAToDescriptorMap();
+  if (update_if_needed)
+    UpdateISAToDescriptorMap();
 
   if (m_hash_to_isa_map.empty()) {
     // No name hashes were provided, we need to just linearly power through
@@ -379,8 +381,12 @@ ObjCLanguageRuntime::GetTypeBitSize(const CompilerType &compiler_type) {
   if (cached_size > 0)
     return cached_size;
 
-  ClassDescriptorSP class_descriptor_sp =
-      GetClassDescriptorFromClassName(compiler_type.GetTypeName());
+  // Don't update the class information here, see the declaration.
+  ISAToDescriptorIterator pos = GetDescriptorIterator(
+      compiler_type.GetTypeName(), /*update_if_needed=*/false);
+  if (pos == m_isa_to_descriptor.end())
+    return {};
+  ClassDescriptorSP class_descriptor_sp = pos->second;
   if (!class_descriptor_sp)
     return {};
 
