@@ -4981,6 +4981,24 @@ TypeSystemClang::GetFloatTypeSemantics(size_t byte_size, lldb::Format format) {
   return llvm::APFloatBase::Bogus();
 }
 
+void TypeSystemClang::UpdateObjCRuntimeClassInfo(
+    lldb::opaque_compiler_type_t type, Process *process) {
+  if (!type || !process)
+    return;
+  {
+    std::scoped_lock guard(GetMutex());
+    clang::QualType qual_type =
+        RemoveWrappingTypes(GetCanonicalQualType(type));
+    clang::QualType pointee_type = qual_type->getPointeeType();
+    if (!pointee_type.isNull())
+      qual_type = RemoveWrappingTypes(pointee_type.getCanonicalType());
+    if (!qual_type->isObjCObjectOrInterfaceType())
+      return;
+  }
+  if (ObjCLanguageRuntime *objc_runtime = ObjCLanguageRuntime::Get(*process))
+    objc_runtime->UpdateISAToDescriptorMap();
+}
+
 llvm::Expected<uint64_t>
 TypeSystemClang::GetObjCBitSize(QualType qual_type,
                                 ExecutionContextScope *exe_scope) {
@@ -5017,6 +5035,9 @@ TypeSystemClang::GetObjCBitSize(QualType qual_type,
 llvm::Expected<uint64_t>
 TypeSystemClang::GetBitSize(lldb::opaque_compiler_type_t type,
                             ExecutionContextScope *exe_scope) {
+  // GetObjCBitSize asks the Objective-C runtime. Must happen before locking.
+  if (exe_scope)
+    UpdateObjCRuntimeClassInfo(type, exe_scope->CalculateProcess().get());
   std::scoped_lock guard(GetMutex());
   const bool base_name_only = true;
   if (!GetCompleteType(type))
@@ -6458,6 +6479,10 @@ llvm::Expected<CompilerType> TypeSystemClang::GetDereferencedType(
     lldb::opaque_compiler_type_t type, ExecutionContext *exe_ctx,
     std::string &deref_name, uint32_t &deref_byte_size,
     int32_t &deref_byte_offset, ValueObject *valobj, uint64_t &language_flags) {
+  // GetChildAtIndex can ask the Objective-C runtime. Must happen before
+  // locking.
+  if (exe_ctx)
+    UpdateObjCRuntimeClassInfo(type, exe_ctx->GetProcessPtr());
   std::scoped_lock guard(GetMutex());
   bool type_valid = IsPointerOrReferenceType(type, nullptr) ||
                     IsArrayType(type, nullptr, nullptr, nullptr);
@@ -6480,6 +6505,10 @@ llvm::Expected<ChildTypeInfo> TypeSystemClang::GetChildAtIndex(
     lldb::opaque_compiler_type_t type, ExecutionContext *exe_ctx, size_t idx,
     bool transparent_pointers, bool omit_empty_base_classes,
     bool ignore_array_bounds, ValueObject *valobj) {
+  // Querying the size and ivar offsets of Objective-C types asks the
+  // Objective-C runtime. Must happen before locking.
+  if (exe_ctx)
+    UpdateObjCRuntimeClassInfo(type, exe_ctx->GetProcessPtr());
   std::scoped_lock guard(GetMutex());
   if (!type)
     return llvm::createStringError("invalid type");

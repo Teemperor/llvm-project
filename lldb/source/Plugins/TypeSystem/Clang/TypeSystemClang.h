@@ -1257,6 +1257,25 @@ private:
   llvm::Expected<uint64_t> GetObjCBitSize(clang::QualType qual_type,
                                           ExecutionContextScope *exe_scope);
 
+  /// Updates the Objective-C runtime's class information if \p type is an
+  /// Objective-C object type (or a pointer or reference to one).
+  ///
+  /// Querying the size or the ivar offsets of an Objective-C type asks the
+  /// Objective-C runtime, and if the runtime's class information is out of
+  /// date, updating it runs a utility function in the process. Running the
+  /// process while holding GetMutex() deadlocks, as handling the resulting
+  /// stop requires acquiring Module mutexes (see GetMutex()). Entry points
+  /// that can end up asking the runtime therefore call this function before
+  /// acquiring GetMutex(), so that nested calls find the information
+  /// up to date and don't have to run the process.
+  ///
+  /// This is a no-op if the information is already up to date for the
+  /// process' current stop.
+  ///
+  /// Must not be called while holding GetMutex().
+  void UpdateObjCRuntimeClassInfo(lldb::opaque_compiler_type_t type,
+                                  Process *process);
+
   // Classes that inherit from TypeSystemClang can see and modify these
   std::string m_target_triple;
   /// The mutex of this instance. Unused if a shared mutex was passed to the
