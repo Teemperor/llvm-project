@@ -278,6 +278,16 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     // a bare `D`, but `D::i` must still find the class. Clang picks the right
     // one for the context.
     found |= LookupType(dc, ConstString(sname), decls);
+    // Last resort: a code symbol without debug info (e.g. `strlen`). The
+    // expression must cast the call to a concrete type.
+    if (!found)
+      found = LookupSymbolFunction(ConstString(sname), decls);
+    // Last resort for a data reference: a global variable that has no debug
+    // info, present only as a data symbol (e.g. a hidden global in a stripped
+    // translation unit). Only when nothing with debug info matched, so a real
+    // variable / function / type is never shadowed by a bare symbol.
+    if (!found)
+      found = LookupGlobalDataSymbol(dc, ConstString(sname), decls);
     return found;
   }
   return false;
