@@ -39,7 +39,7 @@ class Type;
 
 /// The type's canonical name: the spelling as the debug info recorded it, with
 /// inline namespaces kept. \p base_only asks for the unqualified spelling (no
-/// enclosing namespace scopes), matching clang's
+/// enclosing namespace/class scopes), matching clang's
 /// GetTypeNameForDecl(qualified=false).
 std::string BuildCanonicalName(Type *t, bool base_only);
 
@@ -56,8 +56,8 @@ std::string BuildFunctionName(Type *fn, llvm::StringRef decl,
                               bool keep_inline_namespaces = false);
 
 /// The enclosing scopes of the named type \p t as a prefix of its name (e.g.
-/// `std::`). Inline namespaces are only kept if \p keep_inline_namespaces is
-/// set; anonymous namespaces are always elided.
+/// `std::` or `Foo<int>::`). Inline namespaces are only kept if
+/// \p keep_inline_namespaces is set; anonymous namespaces are always elided.
 std::string BuildScopePrefix(const Type &t, bool keep_inline_namespaces);
 
 /// Like BuildScopePrefix, but for an unnamed tag type (e.g. "(unnamed
