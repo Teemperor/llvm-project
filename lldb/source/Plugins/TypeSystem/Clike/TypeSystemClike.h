@@ -125,8 +125,9 @@ public:
   /// TypeSystemClike: an entry point there would try to re-take a lock this
   /// thread already holds, so those calls go to the non-locking entry points
   /// too. DWARFASTParserClike is a friend for the same reason: its
-  /// CompleteTypeFromDWARF only ever runs nested inside GetCompleteType, which
-  /// already holds the locks.
+  /// CompleteTypeFromDWARF/CompleteMemberFunctionsFromDWARF only ever run
+  /// nested inside GetCompleteType/CompleteMemberFunctions, which already hold
+  /// the locks.
   ///
   /// @{
 
@@ -223,6 +224,14 @@ public:
   bool SupportsLanguage(lldb::LanguageType language) override;
   bool GetCompleteType(lldb::opaque_compiler_type_t type) override;
   bool IsForcefullyCompleted(lldb::opaque_compiler_type_t type) override;
+
+  /// Parse \p type's Objective-C methods from debug info if they haven't been
+  /// already. Methods are only needed by the expression evaluator (to send
+  /// messages), so -- unlike fields and the superclass -- they are not parsed
+  /// as part of GetCompleteType. This is the deferred step that fills them in
+  /// on demand.
+  void CompleteMemberFunctions(clike::Type *type);
+
   uint32_t GetPointerByteSize() override;
   CompilerType GetPointerDiffType(bool is_signed) override;
   CompilerType GetSizeType() override;
@@ -372,11 +381,9 @@ private:
     return LockSet(GetLockOrder(), /*exclusive=*/false);
   }
 
-  /// Completes the record \p type desugars to from the debug info, if it
-  /// isn't complete yet, assuming the write lock is already held by the
-  /// caller. Returns the desugared type. DWARFASTParserClike also calls this
-  /// directly for base-class completion, which always happens nested inside an
-  /// outer GetCompleteType call on the same thread.
+  /// GetCompleteType, assuming the write lock is already held.
+  /// DWARFASTParserClike calls this directly to complete base classes, which
+  /// always happens nested inside an outer completion.
   clike::Type *CompleteTypeAssumingWriteLocked(clike::Type *type);
 
   /// The instance that owns \p type (whose Context created it), or null if
@@ -398,6 +405,12 @@ private:
   /// GetPromotedIntegerType).
   CompilerType
   GetBasicTypeFromASTAssumingWriteLocked(lldb::BasicType basic_type);
+
+  /// CompleteMemberFunctions, assuming the write lock is already held (see
+  /// CompleteTypeAssumingWriteLocked). Called by the public
+  /// CompleteMemberFunctions and by every query method that lazily parses
+  /// member functions before reading them.
+  void CompleteMemberFunctionsAssumingWriteLocked(clike::Type *type);
 
   /// GetTypeName, assuming the write lock is already held. Used by
   /// DumpTypeDescription, which needs a type's name for several of its own
