@@ -47,6 +47,7 @@ class TlsGlobalTestCase(TestBase):
         oslist=no_match([lldbplatformutil.getDarwinOSTriples(), "linux", "windows"])
     )
     @expectedFailureIf(lldbplatformutil.xcode15LinkerBug())
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         """Test thread-local storage."""
         self.build()
