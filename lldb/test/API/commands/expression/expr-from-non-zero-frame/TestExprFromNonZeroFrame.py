@@ -7,6 +7,7 @@ from lldbsuite.test import lldbutil
 class ExprFromNonZeroFrame(TestBase):
     NO_DEBUG_INFO_TESTCASE = True
 
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         """
         Tests that we can use SBFrame::EvaluateExpression on a frame
