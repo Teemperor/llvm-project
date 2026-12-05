@@ -246,7 +246,7 @@ class FoundationTestCase(TestBase):
             patterns=["Hello from.*a.out.*with timestamp: "],
         )
 
-    @add_test_categories(["pyapi"])
+    @add_test_categories(["pyapi", "typesystem-clike"])
     def test_print_ivars_correctly(self):
         self.build()
         # See: <rdar://problem/8717050> lldb needs to use the ObjC runtime symbols for ivar offsets
