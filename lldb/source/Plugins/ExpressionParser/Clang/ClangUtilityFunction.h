@@ -99,6 +99,9 @@ private:
     }
 
   private:
+    // Base type: this is a ClangExpressionDeclMap by default, but a
+    // ClikeExpressionDeclMap when TypeSystemClike is enabled (see
+    // ResetDeclMap).
     std::unique_ptr<ExpressionDeclMap> m_expr_decl_map_up;
   };
 
