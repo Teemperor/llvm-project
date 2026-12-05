@@ -78,13 +78,14 @@ TEST_F(TypeSystemClikeBasicQueriesTest, IsFunctionType) {
   EXPECT_FALSE(GetInt().IsFunctionType());
 }
 
-// Only a *pointer* to a function is a function-pointer type, not the function
-// type itself (mirrors clang's isFunctionPointerType()).
+// Only a *pointer* to a function is a function-pointer type; a reference to
+// one is not (mirrors clang's isFunctionPointerType()).
 TEST_F(TypeSystemClikeBasicQueriesTest, IsFunctionPointerType) {
   CompilerType fn = builder.CreateFunctionType(GetVoid(), {}, false);
   CompilerType fn_ptr = builder.CreatePointerType(fn);
+  CompilerType fn_ref = builder.CreateReferenceType(fn, /*is_rvalue=*/false);
   EXPECT_TRUE(fn_ptr.IsFunctionPointerType());
-  EXPECT_FALSE(fn.IsFunctionPointerType());
+  EXPECT_FALSE(fn_ref.IsFunctionPointerType());
   EXPECT_FALSE(GetInt().IsFunctionPointerType());
 }
 
