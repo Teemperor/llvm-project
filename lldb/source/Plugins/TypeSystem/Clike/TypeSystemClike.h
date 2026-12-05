@@ -204,6 +204,11 @@ public:
   /// on demand.
   void CompleteMemberFunctions(clike::Type *type);
 
+  /// Complete an incomplete class-template instantiation so its modeled
+  /// template arguments are available for building its display name (see the
+  /// definition for details). A no-op for non-record or already-complete types.
+  void CompleteTemplateInstantiationForName(clike::Type *type);
+
   // AST related queries
   uint32_t GetPointerByteSize() override;
   CompilerType GetPointerDiffType(bool is_signed) override;
@@ -351,6 +356,19 @@ public:
   bool IsReferenceType(lldb::opaque_compiler_type_t type,
                        CompilerType *pointee_type, bool *is_rvalue) override;
 
+  // Template argument access (used by e.g. data formatters to recover a
+  // container's element type).
+  bool IsTemplateType(lldb::opaque_compiler_type_t type) override;
+  size_t GetNumTemplateArguments(lldb::opaque_compiler_type_t type,
+                                 bool expand_pack) override;
+  lldb::TemplateArgumentKind
+  GetTemplateArgumentKind(lldb::opaque_compiler_type_t type, size_t idx,
+                          bool expand_pack) override;
+  CompilerType GetTypeTemplateArgument(lldb::opaque_compiler_type_t type,
+                                       size_t idx, bool expand_pack) override;
+  std::optional<CompilerType::IntegralTemplateArgument>
+  GetIntegralTemplateArgument(lldb::opaque_compiler_type_t type, size_t idx,
+                              bool expand_pack) override;
   CompilerType GetDirectNestedTypeWithName(lldb::opaque_compiler_type_t type,
                                            llvm::StringRef name) override;
 
@@ -407,6 +425,11 @@ private:
   /// CompleteMemberFunctions and by every query method that lazily parses
   /// member functions before reading them.
   void CompleteMemberFunctionsAssumingWriteLocked(clike::Type *type);
+
+  /// CompleteTemplateInstantiationForName, assuming the write lock is already
+  /// held. Used for this method's own self-recursion and by GetTypeName/
+  /// GetDisplayTypeName, which already hold the lock themselves.
+  void CompleteTemplateInstantiationForNameAssumingWriteLocked(clike::Type *t);
 
   /// GetTypeName, assuming the write lock is already held. Used by
   /// DumpTypeDescription, which needs a type's name for several of its own
