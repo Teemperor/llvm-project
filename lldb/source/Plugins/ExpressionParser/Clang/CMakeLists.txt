@@ -16,9 +16,11 @@ add_lldb_library(lldbPluginExpressionParserClang
   ClangHost.cpp
   ClangModulesDeclVendor.cpp
   ClangPersistentVariables.cpp
+  ClangTypeConverter.cpp
   ClangUserExpression.cpp
   ClangUtil.cpp
   ClangUtilityFunction.cpp
+  ClikeExpressionDeclMap.cpp
   CppModuleConfiguration.cpp
   CxxModuleHandler.cpp
   ExpressionDeclMap.cpp
@@ -49,6 +51,7 @@ add_lldb_library(lldbPluginExpressionParserClang
     lldbPluginCPlusPlusLanguage
     lldbPluginObjCRuntime
     lldbPluginTypeSystemClang
+    lldbPluginTypeSystemClike
   CLANG_LIBS
     clangAST
     clangCodeGen
