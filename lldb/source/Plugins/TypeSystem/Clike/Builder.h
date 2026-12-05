@@ -110,6 +110,25 @@ public:
                      llvm::ArrayRef<llvm::StringRef> param_names = {});
   /// Create a `_Complex` type over \p element_type.
   CompilerType CreateComplexType(CompilerType element_type);
+  /// Describes a C++ member function for AddMemberFunction.
+  struct MemberFunctionInfo {
+    llvm::StringRef name;
+    /// The function's type. Its parameters exclude the implicit object
+    /// parameter.
+    CompilerType function_type;
+    /// The FunctionCallLabel the call resolves through.
+    llvm::StringRef asm_label;
+    llvm::StringRef mangled_name;
+    bool is_static = false;
+    bool is_const = false;
+    bool is_volatile = false;
+    bool is_virtual = false;
+    RefQualifier ref_qualifier = RefQualifier::None;
+    MemberFunctionKind kind = MemberFunctionKind::Method;
+  };
+  /// Add a member function to \p record. Member functions are C++-only, so this
+  /// takes a ClassType.
+  void AddMemberFunction(ClassType &record, const MemberFunctionInfo &info);
   /// Add a static data member to \p record. \p mangled_name is the linkage name
   /// used to resolve the member's runtime storage (empty for a constant-only
   /// member); \p const_value is its compile-time constant, if any. Static data
