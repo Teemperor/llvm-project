@@ -6,6 +6,7 @@ add_lldb_unittest(TypeSystemCommonTests
     lldbSymbol
     lldbUtilityHelpers
     lldbPluginTypeSystemClang
+    lldbPluginTypeSystemClike
     lldbPluginTypeSystemCommon
     LLVMTestingSupport
   )
