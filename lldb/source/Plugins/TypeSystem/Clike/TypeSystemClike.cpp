@@ -1331,6 +1331,19 @@ llvm::Expected<ChildTypeInfo> TypeSystemClike::GetPointerChild(
   if (clike::IsVoid(pointee))
     return ChildTypeInfo(); // Can't dereference `void *`.
 
+  // A pointer to an ObjC interface, like any other aggregate pointee, is
+  // only expanded transparently when explicitly asked (transparent_pointers)
+  // -- e.g. `--ptr-depth`/child enumeration -- matching TypeSystemClang's
+  // ObjCObjectPointer case. A non-transparent access (idx 0, as used by
+  // `*ptr`/GetDereferencedType) must fall through to the "child 0 is the
+  // dereferenced value" path below so `*ptr` yields the whole pointee
+  // object rather than its first base/ivar.
+  //
+  // An ObjC interface is transparent even while incomplete (see
+  // PointerType::GetTransparentChildPointee), so complete it first --
+  // otherwise its ivars aren't there to splice in.
+  if (pointee->Desugar()->IsObjCInterface())
+    CompleteTypeAssumingWriteLocked(pointee);
   if (transparent_pointers && t->GetTransparentChildPointee()) {
     llvm::Expected<ChildTypeInfo> pointee_child = GetChildAtIndexImpl(
         pointee, exe_ctx, idx, transparent_pointers, omit_empty_base_classes,
@@ -1657,8 +1670,8 @@ void TypeSystemClike::DumpTypeDescription(opaque_compiler_type_t type,
   LockedType tt = GetTypeForWrite(type);
   if (!tt)
     return;
-  // A typedef is checked before desugaring (unlike the record/enum branches
-  // below, which want the canonical type): clang's equivalent dump
+  // A typedef is checked before desugaring (unlike the record/enum/ObjC
+  // branches below, which want the canonical type): clang's equivalent dump
   // only special-cases a type that IS itself a TypedefType, printing
   // "typedef <name>" and leaving the underlying type alone, matching
   // TypeSystemClang::DumpTypeDescription's `case clang::Type::Typedef`.
@@ -1687,6 +1700,28 @@ void TypeSystemClike::DumpTypeDescription(opaque_compiler_type_t type,
                value.c_str());
     }
     s.PutCString("}");
+    return;
+  }
+
+  if (t->IsObjCInterface()) {
+    CompleteTypeAssumingWriteLocked(t);
+    // An ObjC interface is a RecordType (ivars modeled as fields), but its
+    // source-level spelling is `@interface`, not `struct`/`class` -- dump it
+    // separately from the generic RecordType branch below (which it would
+    // otherwise also match).
+    s.Printf("@interface %s",
+             GetTypeNameAssumingWriteLocked(t, /*BaseOnly=*/true).GetCString());
+    s.PutCString(" {\n");
+    for (uint32_t i = 0, e = t->GetNumFields(); i != e; ++i) {
+      const clike::Field *field = t->GetFieldAtIndex(i);
+      if (!field)
+        continue;
+      s.PutCString("    ");
+      AppendMemberDeclAssumingWriteLocked(s, &field->GetType().Get(),
+                                          field->GetName().GetName());
+      s.PutCString(";\n");
+    }
+    s.PutCString("}\n");
     return;
   }
 
