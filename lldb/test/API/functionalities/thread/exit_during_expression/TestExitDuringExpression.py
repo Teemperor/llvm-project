@@ -18,6 +18,7 @@ class TestExitDuringExpression(TestBase):
     @skipIf(oslist=["linux"], archs=["arm$", "aarch64"], bugnumber="llvm.org/pr48414")
     @expectedFailureAll(oslist=["freebsd"], bugnumber="llvm.org/pr48414")
     @expectedFailureNetBSD
+    @add_test_categories(["typesystem-clike"])
     def test_exit_before_one_thread_unwind(self):
         """Test the case where we exit within the one thread timeout"""
         self.exiting_expression_test(True, True)
@@ -26,16 +27,19 @@ class TestExitDuringExpression(TestBase):
     @skipIf(oslist=["linux"], archs=["arm$", "aarch64"], bugnumber="llvm.org/pr48414")
     @expectedFailureAll(oslist=["freebsd"], bugnumber="llvm.org/pr48414")
     @expectedFailureNetBSD
+    @add_test_categories(["typesystem-clike"])
     def test_exit_before_one_thread_no_unwind(self):
         """Test the case where we exit within the one thread timeout"""
         self.exiting_expression_test(True, False)
 
     @skipIfWindows
+    @add_test_categories(["typesystem-clike"])
     def test_exit_after_one_thread_unwind(self):
         """Test the case where we exit within the one thread timeout"""
         self.exiting_expression_test(False, True)
 
     @skipIfWindows
+    @add_test_categories(["typesystem-clike"])
     def test_exit_after_one_thread_no_unwind(self):
         """Test the case where we exit within the one thread timeout"""
         self.exiting_expression_test(False, False)
