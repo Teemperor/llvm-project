@@ -43,3 +43,13 @@ class TestCase(TestBase):
         self.expect_expr("local_myint", result_type="myint", result_value="7")
         self.expect_expr("(myint)3", result_type="myint", result_value="3")
         self.expect_expr("sizeof(myint)", result_value="4")
+
+    @add_test_categories(["typesystem-clike"])
+    def test_enum(self):
+        self.build_and_run()
+        self.expect_expr("local_color", result_type="Color", result_value="Green")
+        self.expect_expr(
+            "local_color == Green", result_type="bool", result_value="true"
+        )
+        self.expect_expr("(enum Color)6", result_value="Blue")
+        self.expect_expr("sizeof(enum Color)", result_value="4")
