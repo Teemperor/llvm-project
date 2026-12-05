@@ -194,6 +194,19 @@ CompilerType Builder::CreateComplexType(CompilerType element_type) {
   return m_ts.GetCompilerType(m_ts.m_context.CreateComplexType(*element));
 }
 
+void Builder::AddStaticDataMember(clike::ClassType &record,
+                                  llvm::StringRef name, clike::Type *type,
+                                  llvm::StringRef mangled_name,
+                                  std::optional<uint64_t> const_value) {
+  std::optional<TypeRef> member_type = ToTypeRef(type);
+  if (!member_type)
+    return;
+  m_ts.m_context.AddStaticDataMember(
+      record,
+      clike::StaticDataMember{GetIdentifier(name), *member_type,
+                              GetIdentifier(mangled_name), const_value});
+}
+
 clike::Identifier Builder::GetIdentifier(llvm::StringRef name) {
   return m_ts.m_context.GetIdentifier(name);
 }

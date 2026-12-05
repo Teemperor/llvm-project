@@ -145,6 +145,12 @@ public:
 
   using LockedType = LockedIn<clike::Type *>;
   using SharedLockedType = LockedIn<const clike::Type *>;
+  /// Same idea, but for the opaque CompilerDecl pointers handed out by the
+  /// DeclGet*/GetTypeForDecl family (see clike::Decl, which wraps a
+  /// StaticDataMember). There is no write counterpart: a
+  /// Decl is created once by Context::GetOrCreateDecl and never mutated
+  /// afterward, so every consumer only ever needs read access.
+  using SharedLockedDecl = LockedIn<const clike::Decl *>;
 
   /// The ONLY sanctioned way to get a mutable Type* out of an opaque compiler
   /// type. Do not let the raw pointer outlive the returned LockedType.
@@ -157,6 +163,11 @@ public:
   SharedLockedType GetTypeForRead(lldb::opaque_compiler_type_t type) const {
     return SharedLockedType(LockSet(GetLockOrder(), /*exclusive=*/false),
                             GetClikeType(type));
+  }
+  /// The ONLY sanctioned way to get a read-only Decl* out of an opaque decl.
+  SharedLockedDecl GetDeclForRead(void *opaque_decl) const {
+    return SharedLockedDecl(LockSet(GetLockOrder(), /*exclusive=*/false),
+                            static_cast<const clike::Decl *>(opaque_decl));
   }
 
   /// The instances a query rooted at this one may touch, sorted by ascending
@@ -195,7 +206,9 @@ public:
 
   // CompilerDecl functions
   ConstString DeclGetName(void *opaque_decl) override;
+  ConstString DeclGetMangledName(void *opaque_decl) override;
   CompilerType GetTypeForDecl(void *opaque_decl) override;
+  Scalar DeclGetConstantValue(void *opaque_decl) override;
 
   // CompilerDeclContext functions
   ConstString DeclContextGetName(void *opaque_decl_ctx) override;
@@ -334,6 +347,8 @@ public:
                                std::string &name, uint64_t *bit_offset_ptr,
                                uint32_t *bitfield_bit_size_ptr,
                                bool *is_bitfield_ptr) override;
+  CompilerDecl GetStaticFieldWithName(lldb::opaque_compiler_type_t type,
+                                      llvm::StringRef name) override;
   uint32_t GetNumDirectBaseClasses(lldb::opaque_compiler_type_t type) override;
   uint32_t GetNumVirtualBaseClasses(lldb::opaque_compiler_type_t type) override;
   CompilerType GetDirectBaseClassAtIndex(lldb::opaque_compiler_type_t type,

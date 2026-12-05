@@ -127,6 +127,13 @@ public:
                      llvm::ArrayRef<llvm::StringRef> param_names = {});
   /// Create a `_Complex` type over \p element_type.
   CompilerType CreateComplexType(CompilerType element_type);
+  /// Add a static data member to \p record. \p mangled_name is the linkage name
+  /// used to resolve the member's runtime storage (empty for a constant-only
+  /// member); \p const_value is its compile-time constant, if any. Static data
+  /// members are C++-only, so this takes a ClassType.
+  void AddStaticDataMember(ClassType &record, llvm::StringRef name, Type *type,
+                           llvm::StringRef mangled_name,
+                           std::optional<uint64_t> const_value);
   /// Intern a name into the Context so it can be used for a type or record
   /// member. All Identifiers must be created this way.
   Identifier GetIdentifier(llvm::StringRef name);
