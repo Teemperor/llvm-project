@@ -14,11 +14,17 @@
 #include "RecordType.h"
 #include "Type.h"
 
+#include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/bit.h"
 #include "llvm/Support/Casting.h"
+#include "llvm/Support/FormatVariadic.h"
 
+#include <cstdio>
 #include <optional>
 
 namespace lldb_private {
+// Stay inside lldb_private rather than using it, so that bare `Type` resolves
+// to clike::Type instead of being ambiguous with lldb_private::Type.
 using namespace lldb_private::clike;
 
 namespace {
@@ -38,9 +44,8 @@ static void AppendNamespacePrefix(const clike::Namespace *ns,
   }
 }
 
-// Like AppendNamespacePrefix, but for the fully-qualified (non-display) name:
-// keeps inline namespaces (e.g. `std::__1::`), matching the raw DWARF
-// spelling that data formatters key on.
+// Like AppendNamespacePrefix, but keeps inline namespaces (e.g. `std::__1::`)
+// for fully-qualified names, matching the DWARF spelling formatters key on.
 static void AppendQualifiedNamespacePrefix(const clike::Namespace *ns,
                                            std::string &out) {
   if (!ns)
@@ -169,12 +174,88 @@ static std::string AppendDeclaratorSigil(std::string name,
   return name + (tight ? "" : " ") + sigil.str();
 }
 
+// Render a character constant as a C++ character literal (e.g. `'v'`),
+// escaping non-printable characters like clang's CharacterLiteral printer.
+static std::string BuildCharLiteral(unsigned char c) {
+  std::string out = "'";
+  switch (c) {
+  case '\\':
+    out += "\\\\";
+    break;
+  case '\'':
+    out += "\\'";
+    break;
+  case '\a':
+    out += "\\a";
+    break;
+  case '\b':
+    out += "\\b";
+    break;
+  case '\f':
+    out += "\\f";
+    break;
+  case '\n':
+    out += "\\n";
+    break;
+  case '\r':
+    out += "\\r";
+    break;
+  case '\t':
+    out += "\\t";
+    break;
+  case '\v':
+    out += "\\v";
+    break;
+  default:
+    if (c >= 0x20 && c <= 0x7e) {
+      out += static_cast<char>(c);
+    } else {
+      // Print as a hex escape, matching clang's `\xNN` form.
+      out += llvm::formatv("\\x{0:x-}", c).str();
+    }
+    break;
+  }
+  out += "'";
+  return out;
+}
+
+// Render a floating-point non-type template argument from its raw value bits,
+// matching clang's scientific `%e` formatting (e.g. `2.000000e+00`). The
+// argument type's byte size selects the IEEE semantics.
+static std::string BuildFloatArgName(uint64_t value,
+                                     const clike::Type &value_type) {
+  std::optional<uint64_t> byte_size = value_type.GetByteSize();
+  // Decode the raw bits into a double, then format with C's `%e`.
+  double d = 0.0;
+  if (byte_size == 8) {
+    d = llvm::bit_cast<double>(value);
+  } else if (byte_size == 4) {
+    d = llvm::bit_cast<float>(static_cast<uint32_t>(value));
+  } else if (byte_size == 2) {
+    // Half (__fp16/_Float16) and bfloat (__bf16) share a 16-bit width but use
+    // different semantics; distinguish by the type's spelling.
+    const llvm::fltSemantics &sem =
+        value_type.GetName().GetName().contains("bf16")
+            ? llvm::APFloat::BFloat()
+            : llvm::APFloat::IEEEhalf();
+    llvm::APFloat f(sem, llvm::APInt(16, value));
+    d = f.convertToDouble();
+  } else {
+    return std::to_string(value);
+  }
+  char buf[64];
+  ::snprintf(buf, sizeof(buf), "%e", d);
+  return buf;
+}
+
 } // namespace
 
-std::string clike::BuildDisplayName(Type *t, bool keep_inline_namespaces) {
+std::string clike::BuildDisplayName(Type *t, bool hide_default_args,
+                                    bool keep_inline_namespaces) {
   if (!t)
     return "";
   DisplayNameOptions opts;
+  opts.hide_default_args = hide_default_args;
   opts.keep_inline_namespaces = keep_inline_namespaces;
   return t->GetDisplayName(opts);
 }
@@ -251,6 +332,28 @@ clike::Type::GetPointeeDisplayName(llvm::StringRef sigil,
 std::string clike::Type::GetPointeeCanonicalName(llvm::StringRef sigil,
                                                  bool base_only) const {
   return AppendDeclaratorSigil(GetCanonicalName(base_only), sigil);
+}
+
+std::string
+clike::Type::GetTemplateArgValueName(uint64_t value,
+                                     const DisplayNameOptions &opts) const {
+  // A `char`-family argument prints as a character literal ('v'), a `bool`
+  // argument prints as true/false, and a floating-point argument prints in
+  // scientific form.
+  switch (GetFormat()) {
+  case lldb::eFormatChar:
+    return BuildCharLiteral(static_cast<unsigned char>(value));
+  case lldb::eFormatBoolean:
+    return value ? "true" : "false";
+  default:
+    break;
+  }
+  if (GetEncoding() == lldb::eEncodingIEEE754)
+    return BuildFloatArgName(value, *this);
+  // Other integral arguments: print the numeric value, honoring signedness.
+  if (GetEncoding() == lldb::eEncodingSint)
+    return std::to_string(static_cast<int64_t>(value));
+  return std::to_string(value);
 }
 
 } // namespace lldb_private
