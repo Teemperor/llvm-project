@@ -93,7 +93,7 @@ TEST_F(TypeSystemClikeNameTest, CVQualifiedNames) {
   EXPECT_EQ(volatile_int.GetTypeName(), "volatile int");
 
   CompilerType record =
-      builder.CreateRecordType(builder.GetGlobalScope(), "Foo", 4);
+      builder.CreateRecordType(builder.GetGlobalScope(), "Foo", 4, false);
   CompilerType const_record =
       builder.CreateCVQualifiedType(record, true, false);
   EXPECT_EQ(const_record.GetTypeName(), "Foo");
@@ -102,7 +102,7 @@ TEST_F(TypeSystemClikeNameTest, CVQualifiedNames) {
 // A named leaf type (record, typedef) reports its stored spelling verbatim.
 TEST_F(TypeSystemClikeNameTest, NamedLeafTypes) {
   CompilerType record =
-      builder.CreateRecordType(builder.GetGlobalScope(), "MyStruct", 4);
+      builder.CreateRecordType(builder.GetGlobalScope(), "MyStruct", 4, false);
   EXPECT_EQ(record.GetTypeName(), "MyStruct");
 
   CompilerType alias =
@@ -113,12 +113,13 @@ TEST_F(TypeSystemClikeNameTest, NamedLeafTypes) {
 // An unnamed struct/class/union prints as "(unnamed struct)" etc, matching
 // clang's anonymous-tag spelling.
 TEST_F(TypeSystemClikeNameTest, UnnamedRecordName) {
-  CompilerType anon_struct =
-      builder.CreateRecordType(builder.GetGlobalScope(), "", 4);
+  CompilerType anon_struct = builder.CreateRecordType(
+      builder.GetGlobalScope(), "", 4, /*is_cpp_class=*/false);
   EXPECT_EQ(anon_struct.GetTypeName(), "(unnamed struct)");
 
-  CompilerType anon_union = builder.CreateRecordType(builder.GetGlobalScope(),
-                                                     "", 4, /*is_union=*/true);
+  CompilerType anon_union =
+      builder.CreateRecordType(builder.GetGlobalScope(), "", 4,
+                               /*is_cpp_class=*/false, /*is_union=*/true);
   EXPECT_EQ(anon_union.GetTypeName(), "(unnamed union)");
 }
 
@@ -131,9 +132,9 @@ TEST_F(TypeSystemClikeNameTest, DisplayNameSkipsInlineNamespace) {
   const Namespace *inline_ns =
       builder.GetNamespace("__1", std_ns, /*is_inline=*/true);
 
-  CompilerType record =
-      builder.CreateRecordType(*inline_ns, "basic_string", 32,
-                               /*is_union=*/false, /*is_class_keyword=*/false);
+  CompilerType record = builder.CreateRecordType(*inline_ns, "basic_string", 32,
+                                                 true, /*is_union=*/false,
+                                                 /*is_class_keyword=*/false);
 
   EXPECT_EQ(ts->GetDisplayTypeName(record.GetOpaqueQualType()),
             "std::basic_string");
@@ -144,7 +145,7 @@ TEST_F(TypeSystemClikeNameTest, DisplayNameSkipsInlineNamespace) {
 TEST_F(TypeSystemClikeNameTest, BaseOnlyName) {
   const Namespace *ns =
       builder.GetNamespace("ns", nullptr, /*is_inline=*/false);
-  CompilerType record = builder.CreateRecordType(*ns, "Foo", 4);
+  CompilerType record = builder.CreateRecordType(*ns, "Foo", 4, true);
   EXPECT_EQ(record.GetTypeName(/*BaseOnly=*/false), "ns::Foo");
   EXPECT_EQ(record.GetTypeName(/*BaseOnly=*/true), "Foo");
   EXPECT_EQ(builder.CreateCVQualifiedType(record, true, false)
@@ -165,7 +166,7 @@ TEST_F(TypeSystemClikeNameTest, CompilerDeclContext) {
   const Namespace *inline_ns =
       builder.GetNamespace("__1", std_ns, /*is_inline=*/true);
   CompilerType record =
-      builder.CreateRecordType(*inline_ns, "Outer", 1, /*is_union=*/false,
+      builder.CreateRecordType(*inline_ns, "Outer", 1, true, /*is_union=*/false,
                                /*is_class_keyword=*/false);
   const auto *outer = llvm::cast<RecordType>(
       static_cast<clike::Type *>(record.GetOpaqueQualType()));
