@@ -22,6 +22,10 @@ namespace lldb_private::plugin::dwarf {
 class DWARFFormValue;
 } // namespace lldb_private::plugin::dwarf
 
+namespace lldb_private::clike {
+class Type;
+} // namespace lldb_private::clike
+
 namespace lldb_private::plugin::dwarf::clike_dwarf {
 
 /// Build the Declaration for \p die. Uses the flattened attribute list, which
@@ -55,6 +59,11 @@ std::string GetDIEUnqualifiedName(const DWARFDIE &die);
 /// value. Values wider than 64 bits are encoded as a block of bytes.
 llvm::APSInt ExtractConstValue(const DWARFFormValue &form_value,
                                unsigned bit_width, bool is_signed);
+
+/// Read the DW_AT_const_value \p form_value with the width and signedness of
+/// \p type (a 64-bit signed value if the type is unknown).
+llvm::APSInt ExtractConstValue(const DWARFFormValue &form_value,
+                               const clike::Type *type);
 
 } // namespace lldb_private::plugin::dwarf::clike_dwarf
 
