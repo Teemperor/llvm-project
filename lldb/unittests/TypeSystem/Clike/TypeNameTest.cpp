@@ -13,6 +13,7 @@
 #include "Plugins/TypeSystem/Clike/C/PointerType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
 #include "Plugins/TypeSystem/Clike/Context.h"
+#include "Plugins/TypeSystem/Clike/Cpp/ClassType.h"
 #include "Plugins/TypeSystem/Clike/LanguageOpts.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 
@@ -149,7 +150,8 @@ TEST_F(TypeNameTest, InlineNamespaceHiddenInDisplayName) {
 
   EXPECT_EQ(Display(record), "std::string");
   // Keeping inline namespaces spells the full scope.
-  EXPECT_EQ(BuildDisplayName(*record, /*keep_inline_namespaces=*/true),
+  EXPECT_EQ(BuildDisplayName(*record, /*hide_default_args=*/true,
+                             /*keep_inline_namespaces=*/true),
             "std::__1::string");
 }
 
@@ -164,7 +166,8 @@ TEST_F(TypeNameTest, NestedInRecordInInlineNamespace) {
   RecordType *inner = Record("Inner", /*is_cpp_class=*/true, outer);
 
   EXPECT_EQ(Display(inner), "std::Outer::Inner");
-  EXPECT_EQ(BuildDisplayName(*inner, /*keep_inline_namespaces=*/true),
+  EXPECT_EQ(BuildDisplayName(*inner, /*hide_default_args=*/true,
+                             /*keep_inline_namespaces=*/true),
             "std::__1::Outer::Inner");
 }
 
@@ -264,4 +267,48 @@ TEST_F(TypeNameTest, FunctionPointerName) {
       TypeRef(*Int()), {TypeRef(*Int())}, /*is_variadic=*/false);
   PointerType &fn_ptr = context.CreatePointerType(TypeRef(fn));
   EXPECT_EQ(Name(&fn_ptr), "int (*)(int)");
+}
+
+// A defaulted template argument is kept in the name and dropped from
+// the display name.
+TEST_F(TypeNameTest, DefaultedTemplateArgumentHiddenInDisplayName) {
+  ClassType &record = llvm::cast<ClassType>(context.CreateRecordType(
+      context.GetGlobalScope(), "Vec<int, Alloc<int> >", /*byte_size=*/8,
+      /*is_cpp_class=*/true, /*is_union=*/false, /*is_class_keyword=*/false));
+  context.SetComplete(record);
+  context.SetTemplateInstantiation(record);
+
+  TemplateArgument arg;
+  arg.kind = lldb::eTemplateArgumentKindType;
+  arg.type = TypeRef(*Int());
+  context.AddTemplateArgument(record, arg);
+
+  TemplateArgument defaulted;
+  defaulted.kind = lldb::eTemplateArgumentKindType;
+  defaulted.type = TypeRef(*Record("Alloc<int>", /*is_cpp_class=*/true));
+  defaulted.is_default = true;
+  context.AddTemplateArgument(record, defaulted);
+
+  // The name is the raw DWARF spelling, defaults and all.
+  EXPECT_EQ(Name(&record), "Vec<int, Alloc<int> >");
+  // The display name re-renders from the modeled arguments, dropping defaults.
+  EXPECT_EQ(Display(&record), "Vec<int>");
+  // ...and keeps them when asked to.
+  EXPECT_EQ(BuildDisplayName(record, /*hide_default_args=*/false),
+            "Vec<int, Alloc<int> >");
+}
+
+// A variadic template specialized over an empty pack still prints an empty
+// argument list, which is why "is a template instantiation" is tracked
+// separately from "has arguments".
+TEST_F(TypeNameTest, EmptyTemplateArgumentList) {
+  ClassType &record = llvm::cast<ClassType>(context.CreateRecordType(
+      context.GetGlobalScope(), "Pack<>", /*byte_size=*/8,
+      /*is_cpp_class=*/true, /*is_union=*/false, /*is_class_keyword=*/false));
+  context.SetComplete(record);
+  context.SetTemplateInstantiation(record);
+
+  EXPECT_EQ(record.GetNumTemplateArguments(), 0u);
+  EXPECT_TRUE(record.IsTemplateInstantiation());
+  EXPECT_EQ(Display(&record), "Pack<>");
 }
