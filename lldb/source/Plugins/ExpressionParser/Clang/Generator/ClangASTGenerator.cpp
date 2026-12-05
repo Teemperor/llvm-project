@@ -8,7 +8,6 @@
 
 #include "ClangASTGenerator.h"
 
-#include "Plugins/TypeSystem/Clike/BuiltinTypes.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
@@ -54,8 +53,16 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
 
   Log *log = GetLog(LLDBLog::Expressions);
   clang::QualType result;
-  if (llvm::isa<ct::BuiltinType>(clike_type))
+
+  if (auto *ptr = llvm::dyn_cast<ct::PointerType>(&clike_type)) {
+    result = GeneratePointerType(ts, *ptr);
+  } else if (auto *ref = llvm::dyn_cast<ct::ReferenceType>(&clike_type)) {
+    result = GenerateReferenceType(ts, *ref);
+  } else if (auto *cv = llvm::dyn_cast<ct::CVQualifiedType>(&clike_type)) {
+    result = GenerateCVQualifiedType(ts, *cv);
+  } else {
     result = GenerateBuiltin(clike_type);
+  }
 
   if (result.isNull()) {
     LLDB_LOG(log, "ClangASTGenerator: failed to translate clike type '{0}'",
