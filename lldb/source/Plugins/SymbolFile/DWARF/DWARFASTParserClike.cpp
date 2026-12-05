@@ -303,44 +303,129 @@ std::string DWARFASTParserClike::GetDIEClassTemplateParams(DWARFDIE die) {
   return {};
 }
 
-/// Emit the "Scope::" prefix for the DIE \p die by walking its ancestors,
-/// mirroring llvm::DWARFTypePrinter::appendScopes but SKIPPING DW_TAG_module
-/// scopes. In -gmodules debug info, types defined in a PCH/module are nested
-/// under a DW_TAG_module scope (named e.g. "pch.h"); that scope is a debug-info
-/// container, not a C++ decl context, so it must not appear in the type name
-/// (otherwise "IntContainer" would print as "pch.h::IntContainer"). This
-/// matches DWARFASTParserClang, which likewise ignores module scopes for
-/// naming.
-static void
-AppendScopesSkippingModules(llvm::DWARFTypePrinter<DWARFDIE> &printer,
-                            llvm::raw_ostream &os, DWARFDIE die) {
-  if (!die)
-    return;
-  switch (die.Tag()) {
-  case DW_TAG_compile_unit:
-  case DW_TAG_type_unit:
-  case DW_TAG_skeleton_unit:
-  case DW_TAG_subprogram:
-  case DW_TAG_lexical_block:
-    return;
-  case DW_TAG_module:
-    // Skip the module container entirely: don't emit it and continue up to its
-    // parent so any real enclosing scopes are still printed.
-    AppendScopesSkippingModules(printer, os, die.GetParent());
-    return;
-  default:
-    break;
+/// Follow DW_AT_abstract_origin/DW_AT_specification from a DW_TAG_subprogram
+/// to the declaration that is nested in the function's semantic scope (e.g.
+/// the in-class declaration of an out-of-line member function definition).
+static DWARFDIE GetFunctionDeclarationDIE(DWARFDIE function) {
+  // Guard against pathological cycles in the debug info.
+  for (unsigned depth = 0; depth < 8; ++depth) {
+    if (DWARFDIE origin = function.GetReferencedDIE(DW_AT_abstract_origin))
+      function = origin;
+    else if (DWARFDIE spec = function.GetReferencedDIE(DW_AT_specification))
+      function = spec;
+    else
+      break;
   }
-  AppendScopesSkippingModules(printer, os, die.GetParent());
-  printer.appendUnqualifiedName(die);
-  os << "::";
+  return function;
 }
 
-/// The fully-qualified name of a named type DIE, including enclosing namespace
-/// and class scopes (e.g. "std::__1::vector<int, std::__1::allocator<int> >")
-/// and reconstructed template arguments. Producing the scoped spelling is what
-/// lets type-name-based data formatters (such as libc++'s container summaries)
-/// match our types.
+/// Collect the scopes that qualify the name of the type \p die, outermost
+/// first, like clang's NamedDecl::printNestedNameSpecifier. A type directly in
+/// a function is unqualified, but one nested in a function-local class is
+/// qualified by the function. Lexical blocks and DW_TAG_module are skipped.
+static void CollectNameScopes(const DWARFDIE &die,
+                              llvm::SmallVectorImpl<DWARFDIE> &scopes) {
+  DWARFDIE direct_scope = die.GetParent();
+  while (direct_scope && direct_scope.Tag() == DW_TAG_lexical_block)
+    direct_scope = direct_scope.GetParent();
+  if (direct_scope && direct_scope.Tag() == DW_TAG_subprogram)
+    return;
+
+  for (DWARFDIE scope = die.GetParent(); scope; scope = scope.GetParent()) {
+    switch (scope.Tag()) {
+    case DW_TAG_compile_unit:
+    case DW_TAG_type_unit:
+    case DW_TAG_skeleton_unit:
+      break;
+    case DW_TAG_module:
+    case DW_TAG_lexical_block:
+      continue;
+    case DW_TAG_subprogram:
+      // Continue with the semantic scope of the function's declaration.
+      scope = GetFunctionDeclarationDIE(scope);
+      scopes.push_back(scope);
+      continue;
+    default:
+      scopes.push_back(scope);
+      continue;
+    }
+    break;
+  }
+  std::reverse(scopes.begin(), scopes.end());
+}
+
+/// Append the scope name of \p function for a type nested in a function-local
+/// class: its name without template arguments, followed by its parameter types
+/// (e.g. "tmpl_func(int)" for `tmpl_func<int>(int)`).
+static void AppendFunctionScopeName(llvm::DWARFTypePrinter<DWARFDIE> &printer,
+                                    llvm::raw_ostream &os,
+                                    const DWARFDIE &function) {
+  llvm::StringRef name = function.GetName() ? function.GetName() : "";
+  // Drop the template arguments of a function template specialization. The
+  // name of an operator (e.g. "operator<" or "operator->") may end in '>'
+  // without carrying any.
+  if (name.ends_with('>') && !name.starts_with("operator")) {
+    unsigned depth = 0;
+    for (size_t i = name.size(); i-- > 0;) {
+      if (name[i] == '>')
+        ++depth;
+      else if (name[i] == '<' && --depth == 0) {
+        name = name.take_front(i);
+        break;
+      }
+    }
+  }
+  os << name << '(';
+  llvm::ListSeparator sep;
+  for (DWARFDIE child : function.children()) {
+    if (child.Tag() == DW_TAG_unspecified_parameters) {
+      os << sep << "...";
+      continue;
+    }
+    if (child.Tag() != DW_TAG_formal_parameter ||
+        child.GetAttributeValueAsUnsigned(DW_AT_artificial, 0))
+      continue;
+    os << sep;
+    printer.appendQualifiedName(
+        child.GetAttributeValueAsReferenceDIE(DW_AT_type));
+  }
+  os << ')';
+}
+
+/// Append the "Scope::" prefix of the type \p die: the spelling of the scopes
+/// collected by CollectNameScopes, each followed by "::".
+static void AppendDIEScopes(llvm::DWARFTypePrinter<DWARFDIE> &printer,
+                            llvm::raw_ostream &os, const DWARFDIE &die) {
+  llvm::SmallVector<DWARFDIE, 8> scopes;
+  CollectNameScopes(die, scopes);
+  for (const DWARFDIE &scope : scopes) {
+    switch (scope.Tag()) {
+    case DW_TAG_subprogram:
+      AppendFunctionScopeName(printer, os, scope);
+      break;
+    case DW_TAG_structure_type:
+    case DW_TAG_class_type:
+    case DW_TAG_union_type:
+      // An unnamed record (e.g. a lambda closure type) prints like clang's
+      // TagDecl::printName.
+      if (!scope.GetName()) {
+        os << (scope.Tag() == DW_TAG_union_type   ? "(unnamed union)"
+               : scope.Tag() == DW_TAG_class_type ? "(unnamed class)"
+                                                  : "(unnamed struct)");
+        break;
+      }
+      [[fallthrough]];
+    default:
+      printer.appendUnqualifiedName(scope);
+      break;
+    }
+    os << "::";
+  }
+}
+
+/// The fully-qualified name of a named type DIE, including enclosing scopes
+/// and reconstructed template arguments, so that name-based data formatters
+/// (e.g. for libc++ containers) match.
 static std::string GetDIEQualifiedName(const DWARFDIE &die) {
   // A DIE with no DW_AT_name is an unnamed type (e.g. a function-local unnamed
   // struct/union/enum). llvm::DWARFTypePrinter::appendQualifiedName would emit
@@ -351,9 +436,7 @@ static std::string GetDIEQualifiedName(const DWARFDIE &die) {
   std::string name;
   llvm::raw_string_ostream os(name);
   llvm::DWARFTypePrinter<DWARFDIE> printer(os);
-  // Reimplement appendQualifiedName here so we can skip DW_TAG_module scopes
-  // (see AppendScopesSkippingModules); the upstream printer would include them.
-  AppendScopesSkippingModules(printer, os, die.GetParent());
+  AppendDIEScopes(printer, os, die);
   printer.appendUnqualifiedName(die);
   return name;
 }
@@ -443,16 +526,6 @@ static const clike::Namespace *BuildDeclNamespace(const DWARFDIE &die,
   return ns;
 }
 
-/// The declaration context of the type described by \p die: its innermost
-/// enclosing namespace (see BuildDeclNamespace), or the global scope if \p die
-/// isn't nested in any namespace.
-static const clike::DeclarationContext &
-BuildTypeDeclContext(const DWARFDIE &die, clike::Builder &builder) {
-  if (const clike::Namespace *ns = BuildDeclNamespace(die, builder))
-    return *ns;
-  return builder.GetGlobalScope();
-}
-
 /// Resolve a DW_TAG_imported_declaration namespace alias (e.g.
 /// `namespace C = B::C;`), following chains of aliases, to its
 /// DW_TAG_namespace DIE. Returns an invalid DIE if \p die doesn't resolve to a
@@ -482,6 +555,71 @@ static const clike::Namespace *BuildNamespaceForDIE(const DWARFDIE &ns_die,
   bool is_inline =
       resolved.GetAttributeValueAsUnsigned(DW_AT_export_symbols, 0) != 0;
   return builder.GetNamespace(name ? name : "", parent, is_inline);
+}
+
+/// The record \p record_die describes, as the declaration context of the types
+/// nested in it. Only parses the forward-declared record, not its members.
+/// Returns null if it isn't a TypeSystemClike record.
+static const clike::RecordType *
+ResolveRecordDeclContext(const DWARFDIE &record_die) {
+  Type *type = record_die.ResolveTypeUID(record_die);
+  if (!type)
+    return nullptr;
+  CompilerType compiler_type = type->GetForwardCompilerType();
+  if (!compiler_type.GetTypeSystem().dyn_cast_or_null<TypeSystemClike>())
+    return nullptr;
+  return llvm::dyn_cast_or_null<clike::RecordType>(
+      TypeSystemClike::GetClikeType(compiler_type.GetOpaqueQualType()));
+}
+
+/// Build the declaration context that \p die is declared in: the innermost
+/// enclosing namespace, record or function, or null for the global scope.
+/// Walks the same scopes as CollectNameScopes, except that a type in a function
+/// is declared in that function.
+static const clike::DeclarationContext *
+BuildDeclContext(const DWARFDIE &die, clike::Builder &builder,
+                 unsigned depth = 0) {
+  // Guard against pathological cycles through DW_AT_specification.
+  if (depth > 64)
+    return nullptr;
+  for (DWARFDIE scope = die.GetParent(); scope; scope = scope.GetParent()) {
+    switch (scope.Tag()) {
+    case DW_TAG_namespace:
+      return BuildNamespaceForDIE(scope, builder);
+    case DW_TAG_structure_type:
+    case DW_TAG_class_type:
+    case DW_TAG_union_type:
+      if (const clike::RecordType *record = ResolveRecordDeclContext(scope))
+        return record;
+      // Should the record not be resolvable, use its enclosing scope, which
+      // at least keeps the enclosing namespaces of \p die.
+      continue;
+    case DW_TAG_subprogram: {
+      DWARFDIE function = GetFunctionDeclarationDIE(scope);
+      std::string name;
+      llvm::raw_string_ostream os(name);
+      llvm::DWARFTypePrinter<DWARFDIE> printer(os);
+      AppendFunctionScopeName(printer, os, function);
+      return builder.GetFunctionScope(
+          name, BuildDeclContext(function, builder, depth + 1));
+    }
+    case DW_TAG_lexical_block:
+    case DW_TAG_module:
+      continue;
+    default:
+      return nullptr;
+    }
+  }
+  return nullptr;
+}
+
+/// The declaration context of the type described by \p die (see
+/// BuildDeclContext), or the global scope if \p die isn't nested in any scope.
+static const clike::DeclarationContext &
+BuildTypeDeclContext(const DWARFDIE &die, clike::Builder &builder) {
+  if (const clike::DeclarationContext *ctx = BuildDeclContext(die, builder))
+    return *ctx;
+  return builder.GetGlobalScope();
 }
 
 /// The unqualified spelling of a named type DIE, including template arguments
@@ -1463,11 +1601,12 @@ DWARFASTParserClike::ParseRecordChildren(const DWARFDIE &die,
         ParseBaseClass(child, members);
     } else if (tag == DW_TAG_member) {
       ParseDataMember(child, children);
-    } else if (tag == DW_TAG_typedef || tag == DW_TAG_structure_type ||
+    } else if (tag == DW_TAG_typedef || tag == DW_TAG_template_alias ||
+               tag == DW_TAG_structure_type || tag == DW_TAG_class_type ||
                tag == DW_TAG_union_type || tag == DW_TAG_enumeration_type) {
       // A type declared inside this record. Resolving the child DIE itself
-      // yields the nested type; data formatters look these up by name. Skip
-      // anonymous ones.
+      // yields the nested type; data formatters look these up by name (e.g. a
+      // container's "__node_pointer"). Skip anonymous ones.
       const char *nested_name = child.GetName();
       if (nested_name && nested_name[0])
         members.push_back({RecordMemberInfo::Kind::NestedType, nested_name,
@@ -1636,20 +1775,12 @@ void DWARFASTParserClike::AddRecordField(clike::Builder &ts,
   ts.AddField(record, ts.GetIdentifier(member.name), &member_type, byte_offset,
               bitfield_bit_size, bitfield_bit_offset);
 
-  // An unnamed data member (no DW_AT_name, and not an unnamed bitfield) whose
-  // type is an unnamed record is an anonymous struct/union: its members are
-  // injected into this record's scope. Mark the member's record type so
-  // SBType::IsAnonymousType reports it (mirroring clang's
-  // RecordDecl::isAnonymousStructOrUnion). A merely unnamed record given a
-  // member name (`struct { int x; } m;`) is not anonymous. Also record
-  // `record` (the enclosing MySock-like type) as its anonymous parent, so
-  // TypeSystemClike::BuildDisplayName/GetTypeName can qualify the otherwise
-  // nameless "(unnamed union)" spelling as "MySock::(anonymous union)",
-  // matching clang's NamedDecl::printNestedNameSpecifier.
+  // An unnamed, non-bitfield member of an unnamed record type is an anonymous
+  // struct/union (unlike `struct { int x; } m;`).
   if (!is_bitfield && member.name.empty())
     if (auto *field_record = llvm::dyn_cast<clike::RecordType>(&member_type))
       if (field_record->GetName().GetName().empty())
-        ts.SetRecordAnonymousStructOrUnion(*field_record, record);
+        ts.SetRecordAnonymousStructOrUnion(*field_record);
 
   layout.Advance(abs_bit_offset + this_bit_size, this_field_end_known);
 }
