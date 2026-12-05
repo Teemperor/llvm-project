@@ -27,6 +27,37 @@ TEST_F(ClangASTGeneratorTest, GenerateBuiltinInt) {
   EXPECT_EQ(qt, ast.IntTy);
 }
 
+// A pointer/reference cpp type generates the matching clang pointer/reference
+// type over the recursively-generated pointee.
+TEST_F(ClangASTGeneratorTest, GeneratePointerAndReference) {
+  ClangASTGenerator generator(ast);
+  CompilerType ptr = builder.CreatePointerType(GetInt());
+  clang::QualType ptr_qt = generator.Generate(ptr);
+  ASSERT_TRUE(ptr_qt->isPointerType());
+  EXPECT_EQ(ptr_qt->getPointeeType(), ast.IntTy);
+
+  CompilerType lref =
+      builder.CreateReferenceType(GetInt(), /*is_rvalue=*/false);
+  clang::QualType lref_qt = generator.Generate(lref);
+  EXPECT_TRUE(lref_qt->isLValueReferenceType());
+
+  CompilerType rref = builder.CreateReferenceType(GetInt(), /*is_rvalue=*/true);
+  clang::QualType rref_qt = generator.Generate(rref);
+  EXPECT_TRUE(rref_qt->isRValueReferenceType());
+}
+
+// A cv-qualified cpp type generates a clang QualType carrying the matching
+// local qualifiers.
+TEST_F(ClangASTGeneratorTest, GenerateCVQualified) {
+  ClangASTGenerator generator(ast);
+  CompilerType const_int =
+      builder.CreateCVQualifiedType(GetInt(), /*is_const=*/true,
+                                    /*is_volatile=*/false);
+  clang::QualType qt = generator.Generate(const_int);
+  EXPECT_TRUE(qt.isConstQualified());
+  EXPECT_FALSE(qt.isVolatileQualified());
+}
+
 // An empty (invalid) CompilerType generates a null QualType rather than
 // crashing.
 TEST_F(ClangASTGeneratorTest, GenerateInvalidTypeIsNull) {
