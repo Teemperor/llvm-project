@@ -17,6 +17,7 @@ class LibcCallsTestCase(TestBase):
 
     @requireDarwin
     @skipIfRemote
+    @add_test_categories(["typesystem-clike"])
     def test_libc_funcs_do_not_resolve_to_dyld(self):
         """The JIT-resolved address of each libc function must not lie in
         the private dyld copies of the same name. Calling these functions from
@@ -55,6 +56,7 @@ class LibcCallsTestCase(TestBase):
                 )
 
     @requireExpressionEvaluation
+    @add_test_categories(["typesystem-clike"])
     def test_libc_calls_succeed(self):
         """Calling memset/memcpy/memmove/memcmp from expressions must
         execute without trapping."""

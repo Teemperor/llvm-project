@@ -16,6 +16,7 @@ class IRInterpreterTestCase(TestBase):
         res = self.target.EvaluateExpression(expr, options)
         return res, time.time() - start
 
+    @add_test_categories(["typesystem-clike"])
     def test_interpreter_timeout(self):
         """Test the timeout logic in the IRInterpreter."""
         self.build()
@@ -47,6 +48,7 @@ class IRInterpreterTestCase(TestBase):
         self.assertGreaterEqual(duration_sec, 0.95)
         self.assertLess(duration_sec, 30)
 
+    @add_test_categories(["typesystem-clike"])
     def test_interpreter_interrupt(self):
         """Test interrupting the IRInterpreter."""
         self.build()
@@ -108,6 +110,7 @@ class IRInterpreterTestCase(TestBase):
         bugnumber="llvm.org/pr21765",
     )
     @add_test_categories(["pyapi"])
+    @add_test_categories(["typesystem-clike"])
     def test_ir_interpreter(self):
         self.build_and_run()
 
@@ -165,6 +168,7 @@ class IRInterpreterTestCase(TestBase):
                 interp_result, jit_result, "While evaluating " + expression
             )
 
+    @add_test_categories(["typesystem-clike"])
     def test_type_conversions(self):
         target = self.dbg.GetDummyTarget()
         short_val = target.EvaluateExpression("(short)-1")
@@ -172,6 +176,7 @@ class IRInterpreterTestCase(TestBase):
         long_val = target.EvaluateExpression("(long) " + short_val.GetName())
         self.assertEqual(long_val.GetValueAsSigned(), -1)
 
+    @add_test_categories(["typesystem-clike"])
     def test_fpconv(self):
         self.build_and_run()
 
@@ -239,6 +244,7 @@ class IRInterpreterTestCase(TestBase):
                 "Types match for " + expression,
             )
 
+    @add_test_categories(["typesystem-clike"])
     def test_fpconv_ub(self):
         target = self.dbg.GetDummyTarget()
 
