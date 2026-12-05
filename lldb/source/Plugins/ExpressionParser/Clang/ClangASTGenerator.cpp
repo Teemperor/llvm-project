@@ -12,6 +12,7 @@
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
 #include "Plugins/TypeSystem/Clike/C/ElaboratedType.h"
 #include "Plugins/TypeSystem/Clike/C/EnumType.h"
+#include "Plugins/TypeSystem/Clike/C/FunctionType.h"
 #include "Plugins/TypeSystem/Clike/C/PointerType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
 #include "Plugins/TypeSystem/Clike/Cpp/ReferenceType.h"
@@ -28,6 +29,7 @@
 #include "lldb/Utility/Log.h"
 
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/Expr.h"
@@ -64,6 +66,13 @@ static void noteReverse(llvm::DenseMap<void *, ct::Type *> &reverse,
   if (canonical.getAsOpaquePtr() == qt.getAsOpaquePtr())
     reverse[canonical.getAsOpaquePtr()] = clike_type;
 }
+
+// A pointee reached through a typedef (e.g. `typedef BaseClass
+// TypedefBaseClass; TypedefBaseClass *p;`) must still be recognized as, say, an
+// Objective-C interface so `p` is generated as a real ObjCObjectPointerType
+// rather than a plain pointer, so this file desugars in the same places
+// TypeSystemClike does. See clike::Type::Desugar.
+using ct::Desugar;
 
 clang::QualType ClangASTGenerator::Generate(const CompilerType &clike_type) {
   GenerationGuard guard(*this);
@@ -334,6 +343,25 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
     decl->completeDefinition(integer, best_promotion, num_positive,
                              num_negative);
     result = ast.getCanonicalTagType(decl);
+  } else if (auto *fn = llvm::dyn_cast<ct::FunctionType>(clike_type)) {
+    clang::QualType ret = GenerateType(ts, fn->GetReturnType());
+    if (ret.isNull())
+      ret = ast.VoidTy;
+    llvm::SmallVector<clang::QualType, 4> params;
+    bool ok = true;
+    for (uint32_t i = 0; i < fn->GetNumParameters(); ++i) {
+      clang::QualType p = GenerateType(ts, fn->GetParameterAtIndex(i));
+      if (p.isNull()) {
+        ok = false;
+        break;
+      }
+      params.push_back(p);
+    }
+    if (ok) {
+      clang::FunctionProtoType::ExtProtoInfo epi;
+      epi.Variadic = fn->IsVariadic();
+      result = ast.getFunctionType(ret, params, epi);
+    }
   } else {
     result = GenerateBuiltin(clike_type);
   }
@@ -587,6 +615,65 @@ void ClangASTGenerator::PopulateRecord(clang::RecordDecl *record_decl) {
   // needed to enumerate them.
   decl->setHasLoadedFieldsFromExternalStorage(true);
   decl->setHasExternalLexicalStorage(false);
+}
+
+void ClangASTGenerator::BuildParams(clang::FunctionDecl *func,
+                                    clang::QualType function_qt,
+                                    const clike::FunctionType *clike_fn) {
+  const auto *proto = function_qt->getAs<clang::FunctionProtoType>();
+  if (!proto)
+    return;
+  llvm::SmallVector<clang::ParmVarDecl *, 4> params;
+  for (unsigned i = 0; i < proto->getNumParams(); ++i) {
+    auto *param =
+        clang::ParmVarDecl::CreateDeserialized(m_ast, clang::GlobalDeclID());
+    param->setDeclContext(func);
+    param->setType(proto->getParamType(i));
+    param->setStorageClass(clang::SC_None);
+    // Carry the parameter's declared name (if any) so clang diagnostics can
+    // refer to it by name.
+    if (clike_fn) {
+      llvm::StringRef pname = clike_fn->GetParameterNameAtIndex(i);
+      if (!pname.empty())
+        param->setDeclName(&m_ast.Idents.get(pname));
+    }
+    params.push_back(param);
+  }
+  func->setParams(params);
+}
+
+clang::FunctionDecl *
+ClangASTGenerator::GenerateFunction(llvm::StringRef name,
+                                    const CompilerType &function_clike_type,
+                                    llvm::StringRef asm_label) {
+  GenerationGuard guard(*this);
+  clang::QualType function_qt = Generate(function_clike_type);
+  if (function_qt.isNull() || !function_qt->getAs<clang::FunctionProtoType>())
+    return nullptr;
+  clang::ASTContext &ast = m_ast;
+  auto *clike_fn = llvm::dyn_cast_or_null<ct::FunctionType>(Desugar(
+      TypeSystemClike::GetClikeType(function_clike_type.GetOpaqueQualType())));
+  return BuildFunction(clang::DeclarationName(&ast.Idents.get(name)),
+                       function_qt, asm_label, clike_fn);
+}
+
+clang::FunctionDecl *ClangASTGenerator::BuildFunction(
+    clang::DeclarationName name, clang::QualType function_qt,
+    llvm::StringRef asm_label, const clike::FunctionType *clike_fn) {
+  clang::ASTContext &ast = m_ast;
+  clang::DeclContext *dc = ast.getTranslationUnitDecl();
+  auto *fd =
+      clang::FunctionDecl::CreateDeserialized(ast, clang::GlobalDeclID());
+  fd->setDeclContext(dc);
+  fd->setDeclName(name);
+  fd->setType(function_qt);
+  fd->setStorageClass(clang::SC_Extern);
+  fd->setConstexprKind(clang::ConstexprSpecKind::Unspecified);
+  if (!asm_label.empty())
+    fd->addAttr(clang::AsmLabelAttr::CreateImplicit(ast, asm_label));
+  BuildParams(fd, function_qt, clike_fn);
+  dc->addDecl(fd);
+  return fd;
 }
 
 void ClangASTGenerator::EnsureComplete(clang::QualType qt) {
