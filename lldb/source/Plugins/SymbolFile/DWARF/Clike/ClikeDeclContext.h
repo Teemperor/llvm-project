@@ -26,12 +26,6 @@ namespace lldb_private::plugin::dwarf::clike_dwarf {
 const clike::Namespace *BuildDeclNamespace(const DWARFDIE &die,
                                            clike::Builder &builder);
 
-/// The declaration context of the type described by \p die: its innermost
-/// enclosing namespace (see BuildDeclNamespace), or the global scope if \p die
-/// isn't nested in any namespace.
-const clike::DeclarationContext &BuildTypeDeclContext(const DWARFDIE &die,
-                                                      clike::Builder &builder);
-
 /// Resolve a DW_TAG_imported_declaration namespace alias (e.g.
 /// `namespace C = B::C;`), following chains of aliases, to its
 /// DW_TAG_namespace DIE. Returns an invalid DIE if \p die doesn't resolve to a
@@ -43,6 +37,19 @@ DWARFDIE ResolveNamespaceAliasDIE(DWARFDIE die);
 /// \p ns_die is not (or does not alias) a namespace.
 const clike::Namespace *BuildNamespaceForDIE(const DWARFDIE &ns_die,
                                              clike::Builder &builder);
+
+/// Build the declaration context that \p die is declared in: the innermost
+/// enclosing namespace, record or function, or null for the global scope.
+/// Walks the same scopes as CollectNameScopes, except that a type in a function
+/// is declared in that function.
+const clike::DeclarationContext *BuildDeclContext(const DWARFDIE &die,
+                                                  clike::Builder &builder,
+                                                  unsigned depth = 0);
+
+/// The declaration context of the type described by \p die (see
+/// BuildDeclContext), or the global scope if \p die isn't nested in any scope.
+const clike::DeclarationContext &BuildTypeDeclContext(const DWARFDIE &die,
+                                                      clike::Builder &builder);
 
 } // namespace lldb_private::plugin::dwarf::clike_dwarf
 

@@ -10,9 +10,13 @@
 
 #include "C/FunctionType.h"
 #include "Cpp/Namespace.h"
+#include "FunctionScope.h"
+#include "RecordType.h"
 #include "Type.h"
 
 #include "llvm/Support/Casting.h"
+
+#include <optional>
 
 namespace lldb_private {
 using namespace lldb_private::clike;
@@ -66,6 +70,32 @@ static void AppendUnnamedTagNamespacePrefix(const clike::Namespace *ns,
   }
 }
 
+// The namespace enclosing all scopes that qualify the name of `t` (e.g. `ns`
+// for `ns::Outer::Inner`). Null for function-local types, which clang prints
+// unqualified.
+static const clike::Namespace *GetNameEnclosingNamespace(const Type &t) {
+  const DeclarationContext &ctx = t.GetDeclContext();
+  if (llvm::isa<FunctionScope>(ctx))
+    return nullptr;
+  return GetEnclosingNamespace(&ctx);
+}
+
+// Append the class and function scopes of `ctx` up to its innermost namespace,
+// outermost first, each followed by "::" (e.g. `func()::Local::`), spelled as
+// in DWARF qualified names.
+static void AppendClassAndFunctionScopes(const DeclarationContext *ctx,
+                                         std::string &out) {
+  if (!ctx || llvm::isa<Namespace, GlobalScope>(ctx))
+    return;
+  AppendClassAndFunctionScopes(ctx->GetParent(), out);
+  if (const auto *record = llvm::dyn_cast<RecordType>(ctx)) {
+    out += record->GetUnqualifiedName().GetName().str();
+  } else if (const auto *function = llvm::dyn_cast<FunctionScope>(ctx)) {
+    out += function->GetName().GetName().str();
+  }
+  out += "::";
+}
+
 // Append a pointer/reference declarator `sigil` to the name of the type it
 // applies to.
 static std::string AppendDeclaratorSigil(std::string name,
@@ -95,13 +125,19 @@ std::string clike::BuildFunctionName(const Type &fn, llvm::StringRef decl) {
 std::string clike::BuildScopePrefix(const Type &t,
                                     bool keep_inline_namespaces) {
   std::string result;
-  const clike::Namespace *ns = GetEnclosingNamespace(&t.GetDeclContext());
+  // A type declared directly in a function has no scopes in its name (see
+  // GetNameEnclosingNamespace).
+  const DeclarationContext &ctx = t.GetDeclContext();
+  if (llvm::isa<FunctionScope>(ctx))
+    return result;
+  const clike::Namespace *ns = GetNameEnclosingNamespace(t);
   if (t.IsUnnamed())
     AppendUnnamedTagNamespacePrefix(ns, result, keep_inline_namespaces);
   else if (keep_inline_namespaces)
     AppendQualifiedNamespacePrefix(ns, result);
   else
     AppendNamespacePrefix(ns, result);
+  AppendClassAndFunctionScopes(&ctx, result);
   return result;
 }
 

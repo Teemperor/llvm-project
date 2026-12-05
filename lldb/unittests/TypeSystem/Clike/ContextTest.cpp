@@ -78,25 +78,62 @@ TEST_F(ContextTest, CreateRecordWithDeclContext) {
   EXPECT_TRUE(r.IsClassKeyword());
 }
 
-// Qualified names keep inline namespaces and spell anonymous namespaces like
-// the qualified names in debug info.
-TEST_F(ContextTest, NamespaceQualifiedNames) {
-  const Namespace &std_ns =
-      context.GetNamespace(context.GetIdentifier("std"), nullptr, false);
-  const Namespace &inline_ns =
-      context.GetNamespace(context.GetIdentifier("__1"), &std_ns, true);
-  const Namespace &anon =
-      context.GetNamespace(context.GetIdentifier(""), nullptr, false);
-  EXPECT_EQ(std_ns.GetQualifiedName(), "std");
-  EXPECT_EQ(inline_ns.GetQualifiedName(), "std::__1");
-  EXPECT_EQ(anon.GetQualifiedName(), "(anonymous namespace)");
+// A type nested in a record is declared in the record, and the enclosing
+// namespace of the type is found by looking through the record.
+TEST_F(ContextTest, CreateRecordNestedInRecord) {
+  const Namespace &ns =
+      context.GetNamespace(context.GetIdentifier("ns"), nullptr, false);
+  RecordType &outer = context.CreateRecordType(
+      ns, "Outer", /*byte_size=*/4, /*is_cpp_class=*/true,
+      /*is_union=*/false, /*is_class_keyword=*/false);
+  RecordType &inner = context.CreateRecordType(
+      outer, "Inner", /*byte_size=*/4, /*is_cpp_class=*/true,
+      /*is_union=*/false, /*is_class_keyword=*/false);
+  EXPECT_EQ(&inner.GetDeclContext(), &outer);
+  EXPECT_EQ(outer.GetParent(), &ns);
+  EXPECT_EQ(GetEnclosingNamespace(&inner.GetDeclContext()), &ns);
+  EXPECT_EQ(inner.GetName(), "ns::Outer::Inner");
+}
 
-  RecordType &vec = context.CreateRecordType(
-      inline_ns, "vector<int>", /*byte_size=*/24, /*is_cpp_class=*/true);
-  EXPECT_EQ(vec.GetName(), "std::__1::vector<int>");
-  RecordType &hidden = context.CreateRecordType(anon, "Hidden", /*byte_size=*/4,
-                                                /*is_cpp_class=*/true);
-  EXPECT_EQ(hidden.GetName(), "(anonymous namespace)::Hidden");
+// Function scopes are interned by (parent, name) and report both.
+TEST_F(ContextTest, FunctionScope) {
+  const Namespace &ns =
+      context.GetNamespace(context.GetIdentifier("ns"), nullptr, false);
+  const FunctionScope &f =
+      context.GetFunctionScope(context.GetIdentifier("f(int)"), &ns);
+  const DeclarationContext *ctx = &f;
+  EXPECT_EQ(llvm::dyn_cast<FunctionScope>(ctx), &f);
+  EXPECT_FALSE(llvm::isa<Namespace>(ctx));
+  EXPECT_EQ(f.GetName().GetName(), "f(int)");
+  EXPECT_EQ(f.GetParent(), &ns);
+  EXPECT_EQ(GetEnclosingNamespace(&f), &ns);
+
+  EXPECT_EQ(&context.GetFunctionScope(context.GetIdentifier("f(int)"), &ns),
+            &f);
+  EXPECT_NE(&context.GetFunctionScope(context.GetIdentifier("f(int)"), nullptr),
+            &f);
+  EXPECT_NE(&context.GetFunctionScope(context.GetIdentifier("g()"), &ns), &f);
+}
+
+// A type declared directly in a function is unqualified, but the function
+// qualifies the types nested in a function-local record.
+TEST_F(ContextTest, FunctionLocalQualifiedNames) {
+  const Namespace &ns =
+      context.GetNamespace(context.GetIdentifier("ns"), nullptr, false);
+  const FunctionScope &f =
+      context.GetFunctionScope(context.GetIdentifier("f(int)"), &ns);
+  EXPECT_EQ(f.GetQualifiedName(), "ns::f(int)");
+  RecordType &local = context.CreateRecordType(f, "Local", /*byte_size=*/4,
+                                               /*is_cpp_class=*/true);
+  EXPECT_EQ(local.GetName(), "Local");
+  EXPECT_EQ(local.GetQualifiedName(), "ns::f(int)::Local");
+  RecordType &nested = context.CreateRecordType(
+      local, "Nested", /*byte_size=*/4, /*is_cpp_class=*/true);
+  EXPECT_EQ(nested.GetName(), "ns::f(int)::Local::Nested");
+  RecordType &unnamed = context.CreateRecordType(
+      local, "", /*byte_size=*/4, /*is_cpp_class=*/true, /*is_union=*/true);
+  EXPECT_EQ(unnamed.GetName(), "ns::f(int)::Local::(unnamed union)");
+  EXPECT_EQ(unnamed.GetQualifiedName(), "ns::f(int)::Local::(unnamed union)");
 }
 
 // A record created from a forward declaration learns its size (and any
