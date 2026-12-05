@@ -30,6 +30,7 @@ class PointerType;
 class ReferenceType;
 class CVQualifiedType;
 class TypedefType;
+class EnumType;
 } // namespace clike
 
 /// Synthesizes a Clang AST from TypeSystemClike types for LLDB's Clang-based
@@ -83,6 +84,8 @@ private:
                                       clang::DeclContext *decl_ctx);
   clang::QualType GenerateCVQualifiedType(TypeSystemClike &ts,
                                           clike::CVQualifiedType *cv);
+  clang::QualType GenerateEnumType(TypeSystemClike &ts, clike::EnumType *en,
+                                   clang::DeclContext *decl_ctx);
   /// @}
 
   /// Map a clike builtin type to a Clang builtin QualType.
