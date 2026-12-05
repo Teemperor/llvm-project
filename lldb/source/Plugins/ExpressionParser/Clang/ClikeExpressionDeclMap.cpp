@@ -321,6 +321,10 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     // a bare `D`, but `D::i` must still find the class. Clang picks the right
     // one for the context.
     found |= LookupType(dc, ConstString(sname), decls);
+    // Persistent types aren't backed by debug info. Only tried after all
+    // debug-info candidates missed so they never shadow a real type.
+    if (!found)
+      found = LookupPersistentType(dc, ConstString(sname), decls);
     // Last resort: a code symbol without debug info (e.g. `strlen`). The
     // expression must cast the call to a concrete type.
     if (!found)
