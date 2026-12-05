@@ -127,9 +127,51 @@ TEST_F(BuilderTest, AddBaseClass) {
             base.GetOpaqueQualType());
 }
 
-// A TypeRef always names a type, so the Builder resolves the things debug info
-// spells as "no type" into real ones: a missing pointee is `void` and a missing
-// enum base is `int`.
+// AddTemplateArgument records a type-kind template argument (e.g. the `int`
+// of `vector<int>`), used by data formatters to recover element types.
+TEST_F(BuilderTest, AddTemplateArgument) {
+  Builder builder(*ts);
+  CompilerType int_type = builder.GetBuiltinType("int", 4, lldb::eEncodingSint,
+                                                 lldb::eFormatDecimal);
+  CompilerType record =
+      builder.CreateRecordType(builder.GetGlobalScope(), "vector<int>", 24,
+                               /*is_cpp_class=*/true);
+  auto *r = llvm::cast<ClassType>(
+      static_cast<clike::Type *>(record.GetOpaqueQualType()));
+  builder.SetRecordTemplateInstantiation(*r);
+
+  builder.AddTemplateArgument(
+      *r, lldb::eTemplateArgumentKindType,
+      static_cast<clike::Type *>(int_type.GetOpaqueQualType()),
+      /*integral_value=*/0, /*is_default=*/false);
+  ASSERT_EQ(r->GetNumTemplateArguments(), 1u);
+  const TemplateArgument *arg = r->GetTemplateArgumentAtIndex(0);
+  EXPECT_EQ(arg->kind, lldb::eTemplateArgumentKindType);
+  EXPECT_EQ(&arg->type->Get(), int_type.GetOpaqueQualType());
+  EXPECT_TRUE(r->IsTemplateInstantiation());
+}
+
+// AddTemplateTemplateArgument records a template-template argument by name
+// only (it names another template, which isn't itself a modeled Type).
+TEST_F(BuilderTest, AddTemplateTemplateArgument) {
+  Builder builder(*ts);
+  CompilerType record = builder.CreateRecordType(
+      builder.GetGlobalScope(), "C<float, T1>", std::nullopt, true);
+  auto *r = llvm::cast<ClassType>(
+      static_cast<clike::Type *>(record.GetOpaqueQualType()));
+
+  builder.AddTemplateTemplateArgument(*r, "T1", /*is_default=*/false);
+  ASSERT_EQ(r->GetNumTemplateArguments(), 1u);
+  const TemplateArgument *arg = r->GetTemplateArgumentAtIndex(0);
+  EXPECT_EQ(arg->kind, lldb::eTemplateArgumentKindTemplate);
+  EXPECT_EQ(arg->name.GetName(), "T1");
+  EXPECT_FALSE(arg->type);
+}
+
+// A TypeRef always names a type, so the Builder resolves the three things
+// debug info spells as "no type" into real ones: a missing pointee is `void`,
+// a missing enum base is `int`, and a `void` template type argument (which
+// DWARF spells by omitting DW_AT_type) is the `void` builtin.
 TEST_F(BuilderTest, AbsentTypesResolveToRealOnes) {
   Builder builder(*ts);
 
@@ -153,6 +195,20 @@ TEST_F(BuilderTest, AbsentTypesResolveToRealOnes) {
   EXPECT_EQ(opaque_enum->GetUnderlyingType()->GetName().GetName(), "int");
   EXPECT_TRUE(opaque_enum->IsSigned());
   EXPECT_EQ(opaque_enum->GetEncoding(), lldb::eEncodingSint);
+
+  // A `void` type argument, e.g. `coroutine_handle<void>`.
+  CompilerType record = builder.CreateRecordType(builder.GetGlobalScope(),
+                                                 "coroutine_handle<void>", 8,
+                                                 /*is_cpp_class=*/true);
+  auto *r = llvm::cast<ClassType>(
+      static_cast<clike::Type *>(record.GetOpaqueQualType()));
+  builder.AddTemplateArgument(*r, lldb::eTemplateArgumentKindType,
+                              /*type=*/nullptr, /*integral_value=*/0,
+                              /*is_default=*/false);
+  ASSERT_EQ(r->GetNumTemplateArguments(), 1u);
+  const TemplateArgument *arg = r->GetTemplateArgumentAtIndex(0);
+  ASSERT_TRUE(arg->type);
+  EXPECT_TRUE(IsVoid(&arg->type->Get()));
 }
 
 // A function type always has a return type: nothing-returned is `void`. A
