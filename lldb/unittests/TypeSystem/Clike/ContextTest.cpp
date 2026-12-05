@@ -10,6 +10,7 @@
 #include "Plugins/TypeSystem/Clike/C/ArrayType.h"
 #include "Plugins/TypeSystem/Clike/C/BlockPointerType.h"
 #include "Plugins/TypeSystem/Clike/C/ComplexType.h"
+#include "Plugins/TypeSystem/Clike/C/FunctionType.h"
 #include "Plugins/TypeSystem/Clike/C/PointerType.h"
 #include "Plugins/TypeSystem/Clike/C/StructType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
@@ -383,19 +384,26 @@ TEST_F(ContextTest, ReferenceToAnotherContextsTypeIsDirect) {
 }
 
 // GetOrCreateDecl deduplicates by payload: the same payload pointer always
-// maps to the same Decl, and a different payload maps to a distinct one.
+// maps to the same Decl, and a different payload -- whether a different
+// object of the same alternative (StaticDataMember/MemberFunction) or an
+// object of the other alternative -- maps to a distinct one.
 TEST_F(ContextTest, DeclInterning) {
   BuiltinType *void_type = context.GetBuiltinType(BuiltinKind::Void);
-  StaticDataMember payload_a{Identifier(), TypeRef(*void_type), Identifier(),
-                             std::nullopt};
-  StaticDataMember payload_b{Identifier(), TypeRef(*void_type), Identifier(),
-                             std::nullopt};
+  FunctionType *fn = context.CreateFunctionType(TypeRef(*void_type), {},
+                                                /*is_variadic=*/false);
+  MemberFunction payload_a{TypeRef(*fn)};
+  MemberFunction payload_b{TypeRef(*fn)};
   const Decl *d1 = context.GetOrCreateDecl(&payload_a);
   const Decl *d2 = context.GetOrCreateDecl(&payload_a);
   EXPECT_EQ(d1, d2);
 
   const Decl *d3 = context.GetOrCreateDecl(&payload_b);
   EXPECT_NE(d1, d3);
+
+  StaticDataMember payload_c{Identifier(), TypeRef(*void_type), Identifier(),
+                             std::nullopt};
+  const Decl *d4 = context.GetOrCreateDecl(&payload_c);
+  EXPECT_NE(d1, d4);
 }
 
 // ForEachRecordType visits every RecordType owned by the Context (in creation
