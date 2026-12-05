@@ -12,12 +12,20 @@
 #include "lldb/Symbol/CompilerType.h"
 #include "lldb/lldb-forward.h"
 
+#include "clang/AST/CharUnits.h"
 #include "clang/AST/Type.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/StringMap.h"
+
+#include <memory>
 
 namespace clang {
 class ASTContext;
 class DeclContext;
+class RecordDecl;
+class CXXRecordDecl;
+class FieldDecl;
+class TagDecl;
 } // namespace clang
 
 namespace lldb_private {
@@ -32,33 +40,44 @@ class CVQualifiedType;
 class TypedefType;
 class EnumType;
 class ArrayType;
+class RecordType;
+class Field;
 } // namespace clike
 
-/// Translates types from the module-level TypeSystemClike (see the
-/// clike::Type hierarchy) into a Clang AST, so that LLDB's Clang-based
-/// expression parser can reason about them.
-///
-/// This is the TypeSystemClike counterpart of what the ASTImporter does for the
-/// Clang module type system: it materializes clang::Decls/QualTypes for the
-/// entities referenced by an expression. Unlike the importer, it never copies
-/// from another Clang AST; it synthesizes the AST from scratch out of the
-/// (Clang-AST-free) clike description, writing directly into a
-/// clang::ASTContext. It intentionally does not depend on TypeSystemClang.
-///
-/// The generator also keeps the reverse mapping (generated Clang type ->
-/// originating clike type) so an expression's result type can be
-/// mapped back onto a TypeSystemClike type without ever translating Clang types
-/// back.
+/// Synthesizes a Clang AST from TypeSystemClike types for LLDB's Clang-based
+/// expression parser. Unlike the ASTImporter it never copies from another Clang
+/// AST and doesn't depend on TypeSystemClang. Records are completed lazily, and
+/// generated types are mapped back to their clike origin.
 class ClangASTGenerator {
-  // Reads the reverse map (m_reverse) and the ASTContext to map generated
-  // Clang types back to their clike origin.
+  // Reads the reverse map (m_reverse / m_cross_module_complete) and the
+  // ASTContext to map generated Clang types back to their clike origin.
   friend class ClangTypeConverter;
 
 public:
   explicit ClangASTGenerator(clang::ASTContext &ast) : m_ast(ast) {}
+  /// Set the target whose modules are searched to complete a record that is
+  /// only forward-declared in the module it was parsed from. Without a target
+  /// such records stay forward declarations.
+  void SetTarget(const lldb::TargetSP &target) { m_target = target; }
+
   /// Translate \p clike_type (a CompilerType owned by a TypeSystemClike) into a
   /// clang::QualType. Returns a null QualType on failure.
   clang::QualType Generate(const CompilerType &clike_type);
+
+  /// Complete a record previously handed out by Generate(). Called by the
+  /// external source when Clang requires the full definition. Returns true if
+  /// \p tag_decl was created by this generator (and is now complete).
+  bool CompleteRecord(clang::TagDecl *tag_decl);
+
+  /// Provide the debug-info layout for a record created by this generator.
+  /// Returns false when the record is unknown (letting Clang lay it out).
+  bool LayoutRecord(
+      const clang::RecordDecl *record_decl, uint64_t &size, uint64_t &alignment,
+      llvm::DenseMap<const clang::FieldDecl *, uint64_t> &field_offsets,
+      llvm::DenseMap<const clang::CXXRecordDecl *, clang::CharUnits>
+          &base_offsets,
+      llvm::DenseMap<const clang::CXXRecordDecl *, clang::CharUnits>
+          &vbase_offsets);
 
   /// True while this generator is synthesizing decls. Adding decls to the
   /// translation unit triggers reentrant external lookups, which callers can
@@ -88,6 +107,9 @@ private:
 
   /// GenerateType for the individual kinds of clike types.
   /// @{
+  clang::QualType GenerateRecordType(TypeSystemClike &ts,
+                                     clike::RecordType *rec,
+                                     clang::DeclContext *decl_ctx);
   clang::QualType GeneratePointerType(TypeSystemClike &ts,
                                       clike::PointerType *ptr);
   clang::QualType GenerateReferenceType(TypeSystemClike &ts,
@@ -102,10 +124,27 @@ private:
                                    clang::DeclContext *decl_ctx);
   /// @}
 
+  /// Complete a record's fields/bases from its clike description.
+  void PopulateRecord(clang::RecordDecl *record_decl);
+
+  /// If \p rec is incomplete and its definition lives in another module of the
+  /// target, rebind \p ts and \p rec to that definition and return true. Only
+  /// called when completing a record by value, so lazy completion is preserved.
+  bool RedirectToCrossModuleDefinition(TypeSystemClike *&ts,
+                                       clike::RecordType *&rec);
+
+  /// Complete any record type embedded by value in \p qt (the type itself, or
+  /// an array element) so it can be used as a base/field.
+  void EnsureComplete(clang::QualType qt);
+
   /// Map a clike builtin type to a Clang builtin QualType.
   clang::QualType GenerateBuiltin(clike::Type *clike_type);
 
   clang::ASTContext &m_ast;
+
+  /// Target whose modules are searched for a cross-module complete definition
+  /// (see SetTarget / RedirectToCrossModuleDefinition). May be null.
+  lldb::TargetSP m_target;
 
   /// Nonzero while inside a public AST-synthesizing entry point. See
   /// IsGenerating() / GenerationGuard.
@@ -113,6 +152,13 @@ private:
 
   /// clike::Type -> produced clang QualType (opaque pointer).
   llvm::DenseMap<clike::Type *, void *> m_generated;
+
+  /// Named records generated so far, keyed by qualified name. Modules describe
+  /// the same record with distinct clike::RecordTypes, which would otherwise
+  /// become distinct, incompatible clang types, so by the ODR the first decl
+  /// generated for a name is reused. Unnamed records are not entered.
+  llvm::StringMap<void *> m_records_by_name;
+
   /// Reverse map: opaque QualType (quals included) -> originating
   /// clike::Type, so cv-qualified variants stay distinct.
   llvm::DenseMap<void *, clike::Type *> m_reverse;
@@ -122,6 +168,35 @@ private:
   /// state lives in the owning module's TypeSystemClike and the scratch one has
   /// no SymbolFile.
   llvm::DenseMap<clike::Type *, TypeSystemClike *> m_type_owner;
+
+  /// Maps a record completed from another module (see
+  /// RedirectToCrossModuleDefinition) to its complete definition, so
+  /// ClangTypeConverter sizes expression results from the definition.
+  llvm::DenseMap<clike::Type *, CompilerType> m_cross_module_complete;
+
+  /// Per-record bookkeeping for lazy completion and layout.
+  struct RecordInfo {
+    TypeSystemClike *ts = nullptr;
+    clike::RecordType *clike_record = nullptr;
+    clang::CXXRecordDecl *clang_decl = nullptr;
+    bool completed = false;
+    /// The record the layout was read from: clike_record or its definition in
+    /// another module. LayoutRecord must use the same record as PopulateRecord,
+    /// or Clang asserts on a size mismatch.
+    clike::RecordType *layout_record = nullptr;
+    /// Bit offset of every field decl we added while populating this record.
+    /// LayoutRecord reports these to Clang.
+    llvm::DenseMap<const clang::FieldDecl *, uint64_t> field_bit_offsets;
+  };
+  // Values are held behind unique_ptr so a RecordInfo& stays valid across the
+  // recursive GenerateType/completion calls that insert new entries here (a
+  // DenseMap rehash would otherwise invalidate references into it).
+  llvm::DenseMap<const clang::RecordDecl *, std::unique_ptr<RecordInfo>>
+      m_records;
+
+  // Helpers of PopulateRecord.
+  clang::FieldDecl *AddField(TypeSystemClike &ts, RecordInfo &info,
+                             const clike::Field &field);
 };
 
 } // namespace lldb_private
