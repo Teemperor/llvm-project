@@ -15,29 +15,58 @@
 
 namespace lldb_private {
 
+class ClangASTGenerator;
 class TypeSystemClike;
 
-/// Maps a Clang type from an expression's AST onto a TypeSystemClike type, so
-/// an expression's result type can be expressed as a TypeSystemClike type.
+/// Maps a Clang type produced by a ClangASTGenerator back onto its
+/// clike origin, so an expression's result type can be expressed as a
+/// TypeSystemClike type without ever translating Clang types back "for real".
+///
+/// This is the inverse direction of ClangASTGenerator (which maps
+/// clike -> Clang). It relies on the generator's reverse map (Clang
+/// type -> originating clike type) for everything the generator
+/// synthesized, and reconstructs the remainder (builtins and simple derived
+/// types the parser formed on its own) directly from the Clang type.
 ///
 /// All reconstructed types are created in the target TypeSystemClike (typically
 /// the scratch TypeSystemClike that owns expression result/persistent types),
 /// which is fixed for the lifetime of the converter.
 class ClangTypeConverter {
 public:
+  /// \param generator the generator whose reverse map (Clang type ->
+  /// clike type) is consulted; must outlive this converter.
   /// \param target the TypeSystemClike that owns every reconstructed type.
-  explicit ClangTypeConverter(TypeSystemClike &target);
+  ClangTypeConverter(ClangASTGenerator &generator, TypeSystemClike &target);
 
-  /// Map \p qt (a Clang type) onto a TypeSystemClike type. Returns an
+  /// Map \p qt (a Clang type) back to its clike origin. Returns an
   /// invalid CompilerType if the type can't be mapped.
+  ///
+  /// A type the expression parser merely *reached* is handed back still owned
+  /// by the TypeSystemClike that parsed it, so that its completion state -- the
+  /// forward-decl-to-DIE map, the SymbolFile -- stays reachable (see
+  /// ConvertViaReverseMap); only types this converter has to *rebuild* are
+  /// created in the target. Either can be referenced by a type built in the
+  /// target: a reference names a node, and the node records its own owner (see
+  /// clike::Type::GetOwningContext).
   CompilerType Convert(clang::QualType qt);
 
 private:
+  /// Look up a type the generator synthesized (or its canonical type) in the
+  /// generator's reverse map. Sets \p found when \p qt was found there (in
+  /// which case the returned type is authoritative, even if invalid); leaves it
+  /// false to let Convert fall through to the reconstruction paths below.
+  CompilerType ConvertViaReverseMap(clang::QualType qt, bool &found);
+
   /// Map a clang::BuiltinType the parser created on its own (e.g. the result of
   /// `1 + 1` or a `sizeof`) onto the corresponding TypeSystemClike builtin.
   /// Returns an invalid CompilerType for a builtin kind we don't model.
   CompilerType ConvertBuiltin(const clang::BuiltinType *bt);
 
+  /// Rebuild a simple derived type the parser formed on its own (a reference
+  /// or pointer) from its recursively-mapped pointee.
+  CompilerType ConvertDerived(clang::QualType qt);
+
+  ClangASTGenerator &m_generator;
   TypeSystemClike &m_target;
 };
 

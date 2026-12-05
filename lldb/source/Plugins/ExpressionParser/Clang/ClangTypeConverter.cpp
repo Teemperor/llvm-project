@@ -8,28 +8,74 @@
 
 #include "ClangTypeConverter.h"
 
+#include "ClangASTGenerator.h"
+
+#include "Plugins/TypeSystem/Clike/Builder.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
 using namespace lldb_private;
 using namespace lldb;
 
-ClangTypeConverter::ClangTypeConverter(TypeSystemClike &target)
-    : m_target(target) {}
+ClangTypeConverter::ClangTypeConverter(ClangASTGenerator &generator,
+                                       TypeSystemClike &target)
+    : m_generator(generator), m_target(target) {}
 
 CompilerType ClangTypeConverter::Convert(clang::QualType qt) {
   if (qt.isNull())
     return {};
 
+  // Types we generated map back directly.
+  bool found = false;
+  if (CompilerType mapped = ConvertViaReverseMap(qt, found); found)
+    return mapped;
+
   // Builtin types (int, unsigned long, bool, ...) the parser created on its own
-  // -- e.g. the result type of `1 + 1`, a `sizeof` expression, or a cast. Map
-  // them onto the corresponding TypeSystemClike builtin so the result type can
-  // be sized.
+  // -- e.g. the result type of `1 + 1`, a `sizeof` expression, or a cast -- are
+  // never in the reverse map because we didn't generate them. Map them onto the
+  // corresponding TypeSystemClike builtin so the result type can be sized.
   if (const auto *bt = qt->getAs<clang::BuiltinType>()) {
     if (CompilerType builtin = ConvertBuiltin(bt))
       return builtin;
   }
 
-  return {};
+  // Simple derived types (a reference or pointer created by the parser itself,
+  // e.g. the `T &` VarDecls we synthesize for locals or the result
+  // synthesizer's pointer wrappers) aren't in the map. Reconstruct them.
+  return ConvertDerived(qt);
+}
+
+CompilerType ClangTypeConverter::ConvertViaReverseMap(clang::QualType qt,
+                                                      bool &found) {
+  found = false;
+  auto find = m_generator.m_reverse.find(qt.getAsOpaquePtr());
+  if (find == m_generator.m_reverse.end())
+    find = m_generator.m_reverse.find(qt.getCanonicalType().getAsOpaquePtr());
+  if (find == m_generator.m_reverse.end())
+    return {};
+
+  found = true;
+
+  // Map the recovered type back into the TypeSystemClike that actually owns it
+  // (the module it was parsed from), not always m_target (the scratch
+  // TypeSystemClike that owns expression result/persistent types). A type that
+  // merely passed through the expression unchanged (e.g. the plain
+  // DeclRefExpr type of a local variable, or any record/field reachable from
+  // it) still needs its completion state -- forward-decl-to-DIE map,
+  // SymbolFile -- which lives on its owning module's TypeSystemClike; the
+  // scratch TypeSystemClike has no SymbolFile of its own, so tagging the result
+  // with it would silently make the type (and everything nested inside it,
+  // e.g. a member whose own type is only discovered/completed for the first
+  // time via this very access) permanently uncompletable. This does not
+  // affect the lazy-completion contract: reusing the module's TypeSystemClike
+  // does not force anything complete by itself, it just makes on-demand
+  // completion (e.g. GetCompleteType, or a formatter's Cast()+child access)
+  // possible when something actually asks for it, exactly as it would be had
+  // the value never passed through the expression evaluator. Fall back to
+  // m_target for a type the generator doesn't have a recorded owner for
+  // (shouldn't normally happen for anything reachable via m_reverse, but stay
+  // defensive).
+  TypeSystemClike *owner = m_generator.m_type_owner.lookup(find->second);
+  return (owner ? *owner : m_target).GetCompilerType(find->second);
 }
 
 CompilerType ClangTypeConverter::ConvertBuiltin(const clang::BuiltinType *bt) {
@@ -108,5 +154,17 @@ CompilerType ClangTypeConverter::ConvertBuiltin(const clang::BuiltinType *bt) {
   }
   if (basic != lldb::eBasicTypeInvalid)
     return m_target.GetBasicTypeFromAST(basic);
+  return {};
+}
+
+CompilerType ClangTypeConverter::ConvertDerived(clang::QualType qt) {
+  if (qt->isReferenceType()) {
+    if (CompilerType pointee = Convert(qt->getPointeeType()))
+      return clike::Builder(m_target).CreateReferenceType(
+          pointee, qt->isRValueReferenceType());
+  } else if (qt->isPointerType()) {
+    if (CompilerType pointee = Convert(qt->getPointeeType()))
+      return clike::Builder(m_target).CreatePointerType(pointee);
+  }
   return {};
 }
