@@ -149,6 +149,9 @@ public:
   void AddField(RecordType &record, Identifier name, Type *type,
                 uint64_t byte_offset, uint32_t bitfield_bit_size = 0,
                 uint32_t bitfield_bit_offset = 0);
+  void AddBaseClass(ClassType &record, Type *type, uint64_t byte_offset,
+                    bool is_virtual = false,
+                    std::optional<uint64_t> vbase_offset_offset = std::nullopt);
   /// Mark \p record as a polymorphic C++ class (it -- or a base -- has a
   /// vtable). Recorded eagerly during completion so C++ dynamic-type detection
   /// need not force lazy member-function parsing (see
