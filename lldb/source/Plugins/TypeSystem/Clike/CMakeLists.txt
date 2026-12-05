@@ -26,6 +26,7 @@ add_lldb_library(lldbPluginTypeSystemClike PLUGIN
   C/StructType.cpp
   C/TypedefType.cpp
   Cpp/ClassType.cpp
+  Cpp/MemberPointerType.cpp
   Cpp/Namespace.cpp
   Cpp/ReferenceType.cpp
   ObjC/Interface.cpp
