@@ -1230,6 +1230,11 @@ llvm::Expected<ChildTypeInfo> TypeSystemClike::GetPointerChild(
   if (clike::IsVoid(&pointee))
     return ChildTypeInfo(); // Can't dereference `void *`.
 
+  // An ObjC interface pointee is transparent even while incomplete (see
+  // PointerType::GetTransparentChildPointee), so complete it first to have its
+  // ivars available.
+  if (pointee.Desugar()->IsObjCInterface())
+    CompleteTypeAssumingWriteLocked(pointee);
   if (transparent_pointers && t.GetTransparentChildPointee()) {
     llvm::Expected<ChildTypeInfo> pointee_child = GetChildAtIndexImpl(
         pointee, exe_ctx, idx, transparent_pointers, omit_empty_base_classes,
@@ -1572,6 +1577,26 @@ void TypeSystemClike::DumpTypeDescription(lldb::opaque_compiler_type_t type,
                value.c_str());
     }
     s.PutCString("}");
+    return;
+  }
+
+  if (t->IsObjCInterface()) {
+    CompleteTypeAssumingWriteLocked(*t);
+    // An ObjC interface is a RecordType (ivars modeled as fields), but its
+    // source-level spelling is `@interface`, not `struct`/`class` -- dump it
+    // separately from the generic RecordType branch below (which it would
+    // otherwise also match).
+    s.Printf("@interface %s",
+             GetTypeNameAssumingWriteLocked(*t, /*BaseOnly=*/true).c_str());
+    s.PutCString(" {\n");
+    for (uint32_t i = 0, e = t->GetNumFields(); i != e; ++i) {
+      const clike::Field *field = t->GetFieldAtIndex(i);
+      s.PutCString("    ");
+      AppendMemberDeclAssumingWriteLocked(s, field->GetType().Get(),
+                                          field->GetName().GetName());
+      s.PutCString(";\n");
+    }
+    s.PutCString("}\n");
     return;
   }
 
