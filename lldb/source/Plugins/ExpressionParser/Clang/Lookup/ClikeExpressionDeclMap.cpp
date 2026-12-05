@@ -20,6 +20,7 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
+#include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclarationName.h"
 #include "clang/Sema/ExternalSemaSource.h"
 
@@ -52,6 +53,21 @@ public:
     return true;
   }
 
+  void CompleteType(clang::TagDecl *tag_decl) override {
+    m_map.CompleteType(tag_decl);
+  }
+
+  bool layoutRecordType(
+      const clang::RecordDecl *record, uint64_t &size, uint64_t &alignment,
+      llvm::DenseMap<const clang::FieldDecl *, uint64_t> &field_offsets,
+      llvm::DenseMap<const clang::CXXRecordDecl *, clang::CharUnits>
+          &base_offsets,
+      llvm::DenseMap<const clang::CXXRecordDecl *, clang::CharUnits>
+          &vbase_offsets) override {
+    return m_map.LayoutRecordType(record, size, alignment, field_offsets,
+                                  base_offsets, vbase_offsets);
+  }
+
   void StartTranslationUnit(clang::ASTConsumer *) override {
     m_map.StartTranslationUnit();
   }
@@ -77,8 +93,13 @@ ClikeExpressionDeclMap::~ClikeExpressionDeclMap() {
 
 ClangASTGenerator &ClikeExpressionDeclMap::GetGenerator() {
   assert(m_ast_context && "parser AST context not installed yet");
-  if (!m_generator)
+  if (!m_generator) {
     m_generator.emplace(*m_ast_context);
+    // Let the generator resolve a type that is only forward-declared in the
+    // module it was parsed from but fully defined in another module of the
+    // target (TypeSystemClike has no cross-module ASTImporter).
+    m_generator->SetTarget(m_target);
+  }
   return *m_generator;
 }
 
@@ -158,6 +179,24 @@ void ClikeExpressionDeclMap::StartTranslationUnit() {
     return;
   m_ast_context->getTranslationUnitDecl()->setHasExternalVisibleStorage();
   m_ast_context->getTranslationUnitDecl()->setHasExternalLexicalStorage();
+}
+
+void ClikeExpressionDeclMap::CompleteType(clang::TagDecl *tag_decl) {
+  if (m_ast_context)
+    GetGenerator().CompleteRecord(tag_decl);
+}
+
+bool ClikeExpressionDeclMap::LayoutRecordType(
+    const clang::RecordDecl *record, uint64_t &size, uint64_t &alignment,
+    llvm::DenseMap<const clang::FieldDecl *, uint64_t> &field_offsets,
+    llvm::DenseMap<const clang::CXXRecordDecl *, clang::CharUnits>
+        &base_offsets,
+    llvm::DenseMap<const clang::CXXRecordDecl *, clang::CharUnits>
+        &vbase_offsets) {
+  if (!m_ast_context)
+    return false;
+  return GetGenerator().LayoutRecord(record, size, alignment, field_offsets,
+                                     base_offsets, vbase_offsets);
 }
 
 bool ClikeExpressionDeclMap::FindExternalVisibleDecls(

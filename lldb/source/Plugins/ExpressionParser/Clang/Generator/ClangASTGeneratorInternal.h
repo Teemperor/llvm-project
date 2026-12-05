@@ -18,6 +18,19 @@
 
 namespace lldb_private {
 
+/// Record the clang type -> clike type mapping, keyed by the opaque QualType so
+/// cv-qualified variants stay distinct and sugared types (e.g. `int32_t`) don't
+/// claim their canonical type. Also record \p clike_type's owning \p ts.
+inline void noteReverse(llvm::DenseMap<void *, clike::Type *> &reverse,
+                        llvm::DenseMap<clike::Type *, TypeSystemClike *> &owner,
+                        TypeSystemClike &ts, clang::QualType qt,
+                        clike::Type &clike_type) {
+  if (qt.isNull())
+    return;
+  reverse[qt.getAsOpaquePtr()] = &clike_type;
+  owner[&clike_type] = &ts;
+}
+
 /// The name a type is declared under in its clang DeclContext (empty for an
 /// unnamed type).
 inline llvm::StringRef unqualifiedName(const clike::Type &t) {
