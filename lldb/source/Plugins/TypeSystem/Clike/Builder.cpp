@@ -48,11 +48,12 @@ CompilerType Builder::GetVoidType() {
 CompilerType Builder::CreateRecordType(const DeclarationContext &decl_context,
                                        llvm::StringRef name,
                                        std::optional<uint64_t> byte_size,
-                                       bool is_union, bool is_class_keyword,
+                                       bool is_cpp_class, bool is_union,
+                                       bool is_class_keyword,
                                        Identifier unqualified_name) {
-  return m_ts.GetCompilerType(
-      m_ts.m_context.CreateRecordType(decl_context, name, byte_size, is_union,
-                                      is_class_keyword, unqualified_name));
+  return m_ts.GetCompilerType(m_ts.m_context.CreateRecordType(
+      decl_context, name, byte_size, is_cpp_class, is_union, is_class_keyword,
+      unqualified_name));
 }
 
 CompilerType Builder::CreateObjCInterfaceType(
@@ -239,6 +240,10 @@ void Builder::AddField(clike::RecordType &record, clike::Identifier name,
   if (std::optional<TypeRef> field_type = ToTypeRef(type))
     m_ts.m_context.AddField(record, name, *field_type, byte_offset,
                             bitfield_bit_size, bitfield_bit_offset);
+}
+
+void Builder::SetRecordPolymorphic(clike::ClassType &record) {
+  m_ts.m_context.SetPolymorphic(record);
 }
 
 void Builder::SetObjCSuperClass(clike::ObjCInterfaceType &record,
