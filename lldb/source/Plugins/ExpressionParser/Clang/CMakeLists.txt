@@ -16,6 +16,7 @@ add_lldb_library(lldbPluginExpressionParserClang
   ClangHost.cpp
   ClangModulesDeclVendor.cpp
   ClangPersistentVariables.cpp
+  ClangTypeConverter.cpp
   ClangUserExpression.cpp
   ClangUtil.cpp
   ClangUtilityFunction.cpp
@@ -25,6 +26,9 @@ add_lldb_library(lldbPluginExpressionParserClang
   IRDynamicChecks.cpp
   IRForTarget.cpp
   InjectPointerSigningFixups.cpp
+  Lookup/ClikeExpressionDeclMap.cpp
+  Lookup/Materialization.cpp
+  Lookup/SymbolLookup.cpp
   NameSearchContext.cpp
 
   DEPENDS
@@ -49,6 +53,7 @@ add_lldb_library(lldbPluginExpressionParserClang
     lldbPluginCPlusPlusLanguage
     lldbPluginObjCRuntime
     lldbPluginTypeSystemClang
+    lldbPluginTypeSystemClike
   CLANG_LIBS
     clangAST
     clangCodeGen

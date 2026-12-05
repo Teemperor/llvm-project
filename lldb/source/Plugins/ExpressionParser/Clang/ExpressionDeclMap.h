@@ -35,12 +35,10 @@ class DiagnosticManager;
 class ExecutionContext;
 class Materializer;
 
-/// Abstract interface that the Clang expression parser and IRForTarget use to
-/// resolve external entities, lay out the materialization struct and report
-/// results.
-///
-/// This decouples those components from ClangExpressionDeclMap, which
-/// implements it on top of a TypeSystemClang and the ClangASTImporter.
+/// Interface the Clang expression parser and IRForTarget use to resolve
+/// external entities, lay out the materialization struct and report results.
+/// Implemented by ClangExpressionDeclMap (TypeSystemClang) and
+/// ClikeExpressionDeclMap (TypeSystemClike).
 class ExpressionDeclMap {
 public:
   virtual ~ExpressionDeclMap();
@@ -59,7 +57,9 @@ public:
   /// Create a clang::ExternalASTSource proxy for the parser's ASTContext.
   virtual llvm::IntrusiveRefCntPtr<clang::ExternalASTSource> CreateProxy() = 0;
 
-  /// Wrap a QualType from the parser's ASTContext into a CompilerType.
+  /// Wrap a QualType from the parser's ASTContext into a CompilerType. The
+  /// legacy path wraps it in the parser's TypeSystemClang; the TypeSystemClike
+  /// path maps it back onto a TypeSystemClike type.
   virtual CompilerType WrapType(clang::QualType qt) = 0;
 
   /// Add a persistent variable (including the result).
@@ -87,6 +87,10 @@ public:
   /// Resolve a symbol address by name.
   virtual lldb::addr_t GetSymbolAddress(ConstString name,
                                         lldb::SymbolType symbol_type) = 0;
+
+  /// True for the TypeSystemClike-backed implementation
+  /// (ClikeExpressionDeclMap).
+  virtual bool IsClikeDeclMap() const { return false; }
 };
 
 } // namespace lldb_private
