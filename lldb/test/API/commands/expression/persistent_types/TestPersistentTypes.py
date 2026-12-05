@@ -11,6 +11,7 @@ from lldbsuite.test import lldbutil
 
 @requireExpressionEvaluation
 class PersistenttypesTestCase(TestBase):
+    @add_test_categories(["typesystem-clike"])
     def test_persistent_types(self):
         """Test that lldb persistent types works correctly."""
         self.build()
