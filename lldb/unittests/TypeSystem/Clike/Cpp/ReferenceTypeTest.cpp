@@ -7,9 +7,12 @@
 //===----------------------------------------------------------------------===//
 
 #include "Plugins/TypeSystem/Clike/Cpp/ReferenceType.h"
+#include "Plugins/TypeSystem/Clike/Cpp/ClassType.h"
 #include "Plugins/TypeSystem/Clike/Identifier.h"
 #include "Plugins/TypeSystem/Clike/RecordType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
+
+#include <vector>
 
 #include "gtest/gtest.h"
 
@@ -49,6 +52,39 @@ TEST_F(ReferenceTypeTest, Reference) {
                            /*byte_size=*/std::nullopt};
   EXPECT_TRUE(rvalue_ref.IsRValue());
   EXPECT_TRUE(rvalue_ref.IsRValueReference());
+}
+
+// A reference reports the language of what it refers to (C++ for a record),
+// and is a possible dynamic type exactly when that is a polymorphic class.
+TEST_F(ReferenceTypeTest, ReferenceLanguageAndDynamicType) {
+  ClassType referent(Identifier(), global, Identifier());
+  ReferenceType ref{TypeRef(referent), /*is_rvalue=*/false,
+                    /*byte_size=*/std::nullopt};
+  EXPECT_EQ(ref.GetMinimumLanguage(), lldb::eLanguageTypeC_plus_plus);
+
+  // Whether the class is polymorphic is only known once it is complete, so it
+  // is completed first.
+  std::vector<Type *> completed;
+  auto complete = [&completed](Type *t) { completed.push_back(t); };
+  EXPECT_EQ(ref.GetDynamicTypeCandidate(DynamicTypeCheck::CPlusPlus, complete),
+            nullptr);
+  ASSERT_EQ(completed.size(), 1u);
+  EXPECT_EQ(completed[0], &referent);
+
+  // Not asked about C++: nothing to complete.
+  completed.clear();
+  EXPECT_EQ(ref.GetDynamicTypeCandidate(DynamicTypeCheck::ObjC, complete),
+            nullptr);
+  EXPECT_TRUE(completed.empty());
+
+  // A reference to a non-class has nothing to complete either.
+  Type scalar;
+  ReferenceType scalar_ref{TypeRef(scalar), /*is_rvalue=*/false,
+                           /*byte_size=*/std::nullopt};
+  EXPECT_EQ(scalar_ref.GetMinimumLanguage(), lldb::eLanguageTypeC);
+  EXPECT_EQ(scalar_ref.GetDynamicTypeCandidate(
+                DynamicTypeCheck::CPlusPlus | DynamicTypeCheck::ObjC, complete), nullptr);
+  EXPECT_TRUE(completed.empty());
 }
 
 // A reference stores the target's pointer width, and reports "unknown" until
