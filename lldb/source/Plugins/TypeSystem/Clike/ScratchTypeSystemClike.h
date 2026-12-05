@@ -11,6 +11,7 @@
 
 #include "TypeSystemClike.h"
 
+#include "lldb/Expression/Expression.h"
 #include "lldb/lldb-forward.h"
 
 #include <memory>
@@ -19,14 +20,16 @@
 
 namespace lldb_private {
 
+class Address;
+class EvaluateExpressionOptions;
+class PersistentExpressionState;
 class Target;
+class UtilityFunction;
+class ValueList;
 
-/// The per-Target TypeSystemClike: the one that owns types that aren't tied to
-/// any single module (e.g. types reconstructed from the Objective-C runtime).
-///
-/// It is created by TypeSystemClang::CreateInstance when
-/// `symbols.experimental.enable-typesystem-clike` is on, which is how
-/// TypeSystemClike piggybacks on the Clang plugin's language registration.
+/// The per-Target TypeSystemClike, owning types not tied to a module
+/// (expression results, persistent variables, types rebuilt from the ObjC
+/// runtime).
 class ScratchTypeSystemClike : public TypeSystemClike {
   static char ID;
 
@@ -46,6 +49,26 @@ public:
     return ClassID == &ID || TypeSystemClike::isA(ClassID);
   }
   static bool classof(const TypeSystem *ts) { return ts->isA(&ID); }
+
+  // Expressions are parsed by the Clang expression parser;
+  // ClikeExpressionDeclMap translates types into its AST and back. No scratch
+  // TypeSystemClang is involved.
+  UserExpression *GetUserExpression(llvm::StringRef expr,
+                                    llvm::StringRef prefix,
+                                    SourceLanguage language,
+                                    Expression::ResultType desired_type,
+                                    const EvaluateExpressionOptions &options,
+                                    ValueObject *ctx_obj) override;
+
+  FunctionCaller *GetFunctionCaller(const CompilerType &return_type,
+                                    const Address &function_address,
+                                    const ValueList &arg_value_list,
+                                    const char *name) override;
+
+  std::unique_ptr<UtilityFunction>
+  CreateUtilityFunction(std::string text, std::string name) override;
+
+  PersistentExpressionState *GetPersistentExpressionState() override;
 
 protected:
   /// Scratch types are routinely built around module-owned types (e.g. a `T *`
@@ -67,6 +90,9 @@ private:
   /// The target's images as of the last AppendLockOrder. Guarded by
   /// m_lock_order_mutex (only touched from AppendLockOrder/IsLockOrderStale).
   mutable std::vector<lldb::ModuleWP> m_lock_order_images;
+  /// Persistent variables ($0, $foo, ...) for expressions evaluated in this
+  /// scratch context. Created lazily.
+  std::unique_ptr<PersistentExpressionState> m_persistent_variables;
 };
 
 } // namespace lldb_private
