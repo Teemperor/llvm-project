@@ -181,6 +181,14 @@ public:
   bool SupportsLanguage(lldb::LanguageType language) override;
   bool GetCompleteType(lldb::opaque_compiler_type_t type) override;
   bool IsForcefullyCompleted(lldb::opaque_compiler_type_t type) override;
+
+  /// Parse \p type's Objective-C methods from debug info if they haven't been
+  /// already. Methods are only needed by the expression evaluator (to send
+  /// messages), so -- unlike fields and the superclass -- they are not parsed
+  /// as part of GetCompleteType. This is the deferred step that fills them in
+  /// on demand.
+  void CompleteMemberFunctions(clike::Type *type);
+
   uint32_t GetPointerByteSize() override;
   CompilerType GetPointerDiffType(bool is_signed) override;
   CompilerType GetSizeType() override;
@@ -349,6 +357,9 @@ private:
   /// GetBasicTypeFromAST, assuming the write lock is already held.
   CompilerType
   GetBasicTypeFromASTAssumingWriteLocked(lldb::BasicType basic_type);
+
+  /// CompleteMemberFunctions, assuming the write lock is already held.
+  void CompleteMemberFunctionsAssumingWriteLocked(clike::Type *type);
 
   /// GetTypeName, assuming the write lock is already held.
   std::string GetTypeNameAssumingWriteLocked(clike::Type *t, bool BaseOnly);
