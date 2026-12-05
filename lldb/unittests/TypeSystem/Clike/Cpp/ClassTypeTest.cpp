@@ -23,8 +23,8 @@ struct ClassTypeTest : public testing::Test {
 };
 } // namespace
 
-// A C++ class reports the type class of its tag keyword and is not
-// polymorphic until marked so.
+// A C++ class reports the type class of its tag keyword and, unlike a plain C
+// struct, can carry base classes and the C++-only member lists.
 TEST_F(ClassTypeTest, ClassDefaults) {
   ClassType record(Identifier(), global);
   EXPECT_EQ(record.GetTypeClass(), lldb::eTypeClassStruct);
@@ -38,6 +38,8 @@ TEST_F(ClassTypeTest, ClassDefaults) {
             lldb::eTypeClassUnion);
   EXPECT_TRUE(record.IsAggregate());
   EXPECT_FALSE(record.IsPolymorphic());
+  EXPECT_EQ(record.GetNumBaseClasses(), 0u);
+  EXPECT_EQ(record.GetBaseClassAtIndex(0), nullptr);
   // A class is still a record, so RTTI sees it as both.
   Type *as_type = &record;
   EXPECT_TRUE(llvm::isa<RecordType>(as_type));
