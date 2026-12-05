@@ -178,11 +178,19 @@ private:
   ParseRecordChildren(const lldb_private::plugin::dwarf::DWARFDIE &die,
                       const lldb_private::clike::RecordType &record);
   static void ParseBaseClass(const lldb_private::plugin::dwarf::DWARFDIE &die,
-                             std::vector<RecordMemberInfo> &members);
+                             RecordChildren &children);
   static void ParseDataMember(const lldb_private::plugin::dwarf::DWARFDIE &die,
                               RecordChildren &children);
   std::vector<lldb_private::clike::Type *>
   ResolveMemberTypes(llvm::ArrayRef<RecordMemberInfo> members);
+  bool CompleteAndCheckPolymorphic(lldb_private::clike::Type *base);
+  bool InheritsPolymorphicBase(
+      llvm::ArrayRef<RecordMemberInfo> members,
+      llvm::ArrayRef<lldb_private::clike::Type *> member_types);
+  bool HasNearlyEmptyPolymorphicBase(
+      llvm::ArrayRef<RecordMemberInfo> members,
+      llvm::ArrayRef<lldb_private::clike::Type *> member_types,
+      uint64_t ptr_bits);
   std::optional<uint64_t> GetBasesExtentInBits(
       llvm::ArrayRef<RecordMemberInfo> members,
       llvm::ArrayRef<lldb_private::clike::Type *> member_types);
