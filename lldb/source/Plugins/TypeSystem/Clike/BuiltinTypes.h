@@ -110,6 +110,14 @@ public:
   /// Every builtin with an integer encoding.
   bool IsInteger() const override;
 
+  /// The DWARF producer's DW_AT_name suffixes a non-`int` integral template
+  /// argument to disambiguate its type (`Foo<1L>`, `Foo<1U>`), which clang's
+  /// printer never does (`Foo<1>`) because the type is already known from
+  /// context.
+  bool HasDivergentTemplateArgSpelling() const override {
+    return m_kind != BuiltinKind::Int;
+  }
+
 private:
   std::optional<uint64_t> m_alignment_in_bits;
   lldb::Encoding m_encoding = lldb::eEncodingInvalid;

@@ -19,6 +19,7 @@ using namespace lldb_private::clike;
 
 namespace {
 struct ClassTypeTest : public testing::Test {
+  IdentifierMap ids;
   GlobalScope global;
 };
 } // namespace
@@ -30,8 +31,11 @@ TEST_F(ClassTypeTest, ClassDefaults) {
   EXPECT_EQ(record.GetTypeClass(), lldb::eTypeClassClass);
   EXPECT_TRUE(record.IsAggregate());
   EXPECT_FALSE(record.IsPolymorphic());
+  EXPECT_FALSE(record.IsTemplateInstantiation());
   EXPECT_EQ(record.GetNumBaseClasses(), 0u);
   EXPECT_EQ(record.GetBaseClassAtIndex(0), nullptr);
+  EXPECT_EQ(record.GetNumTemplateArguments(), 0u);
+  EXPECT_EQ(record.GetTemplateArgumentAtIndex(0), nullptr);
   // A class is still a record, so RTTI sees it as both.
   Type *as_type = &record;
   EXPECT_TRUE(llvm::isa<RecordType>(as_type));
@@ -45,4 +49,38 @@ TEST_F(ClassTypeTest, PlainRecordIsNotAClass) {
   Type *as_type = &plain;
   EXPECT_FALSE(llvm::isa<ClassType>(as_type));
   EXPECT_EQ(plain.GetTypeClass(), lldb::eTypeClassOther);
+}
+
+// A template argument is a type argument, an integral value, or a
+// template-template argument that names a template and has no type at all.
+TEST_F(ClassTypeTest, TemplateArgument) {
+  RecordType int_type(Identifier(), global, Identifier());
+
+  TemplateArgument type_arg;
+  type_arg.kind = lldb::eTemplateArgumentKindType;
+  type_arg.type = TypeRef(int_type);
+  ASSERT_TRUE(type_arg.type.has_value());
+  EXPECT_EQ(&type_arg.type->Get(), &int_type);
+  EXPECT_FALSE(type_arg.is_default);
+
+  TemplateArgument integral;
+  integral.kind = lldb::eTemplateArgumentKindIntegral;
+  integral.type = TypeRef(int_type);
+  integral.integral_value = 7;
+  EXPECT_EQ(integral.integral_value, 7u);
+
+  // The one genuinely optional reference in the model.
+  TemplateArgument tmpl_arg;
+  tmpl_arg.kind = lldb::eTemplateArgumentKindTemplate;
+  tmpl_arg.name = ids.get("T1");
+  EXPECT_FALSE(tmpl_arg.type.has_value());
+  EXPECT_EQ(tmpl_arg.name.GetName(), "T1");
+
+  // A defaulted argument is flagged so it can be hidden from a display name.
+  TemplateArgument defaulted;
+  defaulted.kind = lldb::eTemplateArgumentKindType;
+  defaulted.type = TypeRef(int_type);
+  defaulted.is_default = true;
+  EXPECT_TRUE(defaulted.is_default);
+  EXPECT_EQ(TemplateArgument().kind, lldb::eTemplateArgumentKindNull);
 }
