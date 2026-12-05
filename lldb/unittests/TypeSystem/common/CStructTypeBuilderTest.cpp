@@ -8,6 +8,8 @@
 
 #include "Plugins/TypeSystem/common/CStructTypeBuilder.h"
 #include "Plugins/TypeSystem/Clang/TypeSystemClang.h"
+#include "Plugins/TypeSystem/Clike/LanguageOpts.h"
+#include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 #include "TestingSupport/SubsystemRAII.h"
 #include "lldb/Host/FileSystem.h"
 #include "lldb/Host/HostInfo.h"
@@ -157,5 +159,14 @@ TypeSystemSP CreateTypeSystemClang() {
 
 INSTANTIATE_TEST_SUITE_P(TypeSystemClang, CStructTypeBuilderTest,
                          testing::Values(CreateTypeSystemClang));
+
+TypeSystemSP CreateTypeSystemClike() {
+  return std::make_shared<TypeSystemClike>(
+      "test", llvm::cantFail(clike::LanguageOpts::Create(
+                  llvm::Triple("x86_64-pc-linux-gnu"))));
+}
+
+INSTANTIATE_TEST_SUITE_P(TypeSystemClike, CStructTypeBuilderTest,
+                         testing::Values(CreateTypeSystemClike));
 
 } // namespace
