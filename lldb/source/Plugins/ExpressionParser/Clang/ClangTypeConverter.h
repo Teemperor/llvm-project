@@ -59,7 +59,7 @@ private:
   CompilerType ConvertTypedef(const clang::TypedefType *tdt);
 
   /// Rebuild a simple derived type the parser formed on its own (a reference,
-  /// pointer, function, vector, or array) from its recursively-mapped
+  /// pointer, complex, function, vector, or array) from its recursively-mapped
   /// pointee/element.
   CompilerType ConvertDerived(clang::QualType qt);
 
