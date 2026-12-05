@@ -191,6 +191,26 @@ CompilerType Builder::CreateComplexType(CompilerType element_type) {
   return m_ts.GetCompilerType(m_ts.m_context.CreateComplexType(*element));
 }
 
+void Builder::AddMemberFunction(clike::ClassType &record,
+                                const MemberFunctionInfo &info) {
+  // A method whose signature couldn't be modeled can't be called or displayed,
+  // so drop it rather than record one with no type.
+  std::optional<TypeRef> type = ToTypeRef(info.function_type);
+  if (!type)
+    return;
+  clike::MemberFunction method(*type);
+  method.name = GetIdentifier(info.name);
+  method.asm_label = GetIdentifier(info.asm_label);
+  method.mangled_name = GetIdentifier(info.mangled_name);
+  method.is_static = info.is_static;
+  method.is_const = info.is_const;
+  method.is_volatile = info.is_volatile;
+  method.is_virtual = info.is_virtual;
+  method.ref_qualifier = info.ref_qualifier;
+  method.kind = info.kind;
+  m_ts.m_context.AddMemberFunction(record, method);
+}
+
 void Builder::AddStaticDataMember(clike::ClassType &record,
                                   llvm::StringRef name, clike::Type *type,
                                   llvm::StringRef mangled_name,
@@ -271,8 +291,8 @@ void Builder::SetObjCSuperClass(clike::ObjCInterfaceType &record,
 
 void Builder::AddObjCMethod(clike::ObjCInterfaceType &record,
                             const ObjCMethodInfo &info) {
-  // A method with no modeled signature can't be sent, so drop it instead of
-  // recording an untyped one.
+  // As for a C++ member function: a method with no modeled signature can't be
+  // sent, so drop it instead of recording an untyped one.
   std::optional<TypeRef> type = ToTypeRef(info.function_type);
   if (!type)
     return;
