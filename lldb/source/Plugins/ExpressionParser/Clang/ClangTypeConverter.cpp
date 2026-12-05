@@ -229,6 +229,26 @@ CompilerType ClangTypeConverter::ConvertDerived(clang::QualType qt) {
   } else if (qt->isPointerType()) {
     if (CompilerType pointee = Convert(qt->getPointeeType()))
       return clike::Builder(m_target).CreatePointerType(pointee);
+  } else if (const clang::VectorType *vt = qt->getAs<clang::VectorType>()) {
+    // A vector type (e.g. an ext_vector `float
+    // __attribute__((ext_vector_type(4)))` or a vector-format reinterpretation
+    // result). Rebuild it as a cpp vector array so it can be sized and
+    // formatted as a vector.
+    if (CompilerType element = Convert(vt->getElementType())) {
+      return clike::Builder(m_target).CreateArrayType(
+          element, vt->getNumElements(), /*is_vector=*/true);
+    }
+  } else if (const clang::ArrayType *at = m_ast.getAsArrayType(qt)) {
+    // An array the parser formed (e.g. the `const char16_t[6]` result type of a
+    // `u"hello"` string literal). Map the element type recursively and rebuild
+    // the array so the result type can be sized. A constant array carries its
+    // element count; an incomplete array (`char[]`) has no bound.
+    if (CompilerType element = Convert(at->getElementType())) {
+      std::optional<uint64_t> num_elements;
+      if (const auto *cat = llvm::dyn_cast<clang::ConstantArrayType>(at))
+        num_elements = cat->getSize().getZExtValue();
+      return clike::Builder(m_target).CreateArrayType(element, num_elements);
+    }
   }
   return {};
 }
