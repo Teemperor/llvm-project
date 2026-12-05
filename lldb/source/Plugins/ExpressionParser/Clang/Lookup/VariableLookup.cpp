@@ -161,3 +161,50 @@ bool ClikeExpressionDeclMap::LookupGlobalVariable(
   }
   return false;
 }
+
+bool ClikeExpressionDeclMap::LookupPersistentVariable(
+    const clang::DeclContext *dc, ConstString name,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  Log *log = GetLog(LLDBLog::Expressions);
+  if (!m_persistent_vars)
+    return false;
+
+  lldb::ExpressionVariableSP pvar_sp = m_persistent_vars->GetVariable(name);
+  if (!pvar_sp)
+    return false;
+  auto *pvar = llvm::dyn_cast<ClangExpressionVariable>(pvar_sp.get());
+  if (!pvar)
+    return false;
+
+  CompilerType pvar_type = pvar->GetCompilerType();
+  if (!pvar_type || !pvar_type.GetTypeSystem<TypeSystemClike>())
+    return false;
+
+  clang::QualType qt = GetGenerator().Generate(pvar_type);
+  if (qt.isNull()) {
+    LLDB_LOG(log, "ClikeEDM: couldn't generate a parser type for pvar {0}",
+             name);
+    return false;
+  }
+
+  // Persistent variables are referenced through their storage, so hand out a
+  // reference-typed VarDecl (unless the variable is itself a reference).
+  clang::QualType var_qt =
+      qt->isReferenceType() ? qt : m_ast_context->getLValueReferenceType(qt);
+  auto *vd = clang::VarDecl::Create(
+      *m_ast_context, const_cast<clang::DeclContext *>(dc),
+      clang::SourceLocation(), clang::SourceLocation(),
+      &m_ast_context->Idents.get(name.GetStringRef()), var_qt, nullptr,
+      clang::SC_Static);
+  decls.push_back(vd);
+
+  // Bind the persistent variable (which lives in the persistent state, not in
+  // m_found_entities) to this decl.
+  pvar->EnableParserVars(GetParserID());
+  ClangExpressionVariable::ParserVars *parser_vars =
+      pvar->GetParserVars(GetParserID());
+  parser_vars->m_named_decl = vd;
+  parser_vars->m_llvm_value = nullptr;
+  parser_vars->m_lldb_value.Clear();
+  return true;
+}
