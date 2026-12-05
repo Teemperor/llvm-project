@@ -83,6 +83,14 @@ public:
 
     void CommitPersistentDecls() override;
 
+    /// Remember the source and file name of the top-level expression being
+    /// parsed so CommitPersistentDecls can register it for re-injection.
+    /// See ClangPersistentVariables::RegisterTopLevelSource.
+    void SetPendingTopLevelSource(std::string source, std::string filename) {
+      m_pending_top_level_source = std::move(source);
+      m_pending_top_level_filename = std::move(filename);
+    }
+
   private:
     Target &m_target;
     std::unique_ptr<ExpressionDeclMap> m_expr_decl_map_up;
@@ -92,6 +100,12 @@ public:
                                                                ///struct layout.
     std::unique_ptr<ASTResultSynthesizer> m_result_synthesizer_up;
     bool m_top_level;
+    /// Raw source of the top-level expression being parsed (see
+    /// SetPendingTopLevelSource); consumed by CommitPersistentDecls.
+    std::string m_pending_top_level_source;
+    /// Synthetic file name the top-level expression is parsed under (e.g.
+    /// "<user expression 8>"); stashed together with the source above.
+    std::string m_pending_top_level_filename;
   };
 
   /// Constructor
