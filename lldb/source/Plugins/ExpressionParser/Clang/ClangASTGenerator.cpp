@@ -8,7 +8,9 @@
 
 #include "ClangASTGenerator.h"
 
-#include "Plugins/TypeSystem/Clike/BuiltinTypes.h"
+#include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
+#include "Plugins/TypeSystem/Clike/C/PointerType.h"
+#include "Plugins/TypeSystem/Clike/Cpp/ReferenceType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
@@ -137,8 +139,16 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
 
   Log *log = GetLog(LLDBLog::Expressions);
   clang::QualType result;
-  if (llvm::isa<ct::BuiltinType>(clike_type))
+
+  if (auto *ptr = llvm::dyn_cast<ct::PointerType>(clike_type)) {
+    result = GeneratePointerType(ts, ptr);
+  } else if (auto *ref = llvm::dyn_cast<ct::ReferenceType>(clike_type)) {
+    result = GenerateReferenceType(ts, ref);
+  } else if (auto *cv = llvm::dyn_cast<ct::CVQualifiedType>(clike_type)) {
+    result = GenerateCVQualifiedType(ts, cv);
+  } else {
     result = GenerateBuiltin(clike_type);
+  }
 
   if (result.isNull()) {
     LLDB_LOG(log, "ClangASTGenerator: failed to translate cpp type '{0}'",
@@ -149,4 +159,39 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
   m_generated[clike_type] = result.getAsOpaquePtr();
   noteReverse(m_reverse, m_type_owner, ts, result, clike_type);
   return result;
+}
+
+clang::QualType ClangASTGenerator::GeneratePointerType(TypeSystemClike &ts,
+                                                       ct::PointerType *ptr) {
+  clang::ASTContext &ast = m_ast;
+  // A `void *` pointee is the `void` builtin, which maps to ast.VoidTy like
+  // any other.
+  clang::QualType pointee = GenerateType(ts, ptr->GetPointeeType());
+  if (pointee.isNull())
+    return {};
+  return ast.getPointerType(pointee);
+}
+
+clang::QualType
+ClangASTGenerator::GenerateReferenceType(TypeSystemClike &ts,
+                                         ct::ReferenceType *ref) {
+  clang::ASTContext &ast = m_ast;
+  clang::QualType pointee = GenerateType(ts, ref->GetPointeeType());
+  if (pointee.isNull())
+    return {};
+  return ref->IsRValue() ? ast.getRValueReferenceType(pointee)
+                         : ast.getLValueReferenceType(pointee);
+}
+
+clang::QualType
+ClangASTGenerator::GenerateCVQualifiedType(TypeSystemClike &ts,
+                                           ct::CVQualifiedType *cv) {
+  clang::QualType underlying = GenerateType(ts, cv->GetUnderlyingType());
+  if (underlying.isNull())
+    return {};
+  if (cv->IsConst())
+    underlying.addConst();
+  if (cv->IsVolatile())
+    underlying.addVolatile();
+  return underlying;
 }
