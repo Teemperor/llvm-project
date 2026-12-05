@@ -22,20 +22,10 @@ namespace lldb_private {
 class ClangASTGenerator;
 class TypeSystemClike;
 
-/// Maps a Clang type produced by a ClangASTGenerator back onto its
-/// clike origin, so an expression's result type can be expressed as a
-/// TypeSystemClike type without ever translating Clang types back "for real".
-///
-/// This is the inverse direction of ClangASTGenerator (which maps
-/// clike -> Clang). It relies on the generator's reverse map (Clang
-/// type -> originating clike type) for everything the generator
-/// synthesized, and reconstructs the remainder (builtins, cv-qualifiers,
-/// parser-defined typedefs, and simple derived types the parser formed on its
-/// own) directly from the Clang type.
-///
-/// All reconstructed types are created in the target TypeSystemClike (typically
-/// the scratch TypeSystemClike that owns expression result/persistent types),
-/// which is fixed for the lifetime of the converter.
+/// Maps Clang types produced by a ClangASTGenerator back to their
+/// TypeSystemClike origin using the generator's reverse map. Types the parser
+/// formed itself (builtins, cv-qualifiers, records, ...) are reconstructed in
+/// the target TypeSystemClike, typically the scratch one.
 class ClangTypeConverter {
 public:
   /// \param generator its reverse map is consulted; must outlive this object.
@@ -58,6 +48,10 @@ private:
   /// `1 + 1` or a `sizeof`) onto the corresponding TypeSystemClike builtin.
   /// Returns an invalid CompilerType for a builtin kind we don't model.
   CompilerType ConvertBuiltin(const clang::BuiltinType *bt);
+
+  /// Rebuild a record the parser defined itself in the target from the clang
+  /// record's layout. A forward declaration becomes an incomplete record.
+  CompilerType ConvertRecord(const clang::RecordType *rt);
 
   /// Rebuild a typedef the parser defined itself (e.g. a persistent typedef,
   /// `typedef int $bar`, which has no cpp counterpart) as a TypeSystemClike
