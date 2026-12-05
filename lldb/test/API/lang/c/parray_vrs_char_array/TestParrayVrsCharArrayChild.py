@@ -8,6 +8,7 @@ GetAddressOf which relies on the live address.
 
 
 import lldb
+from lldbsuite.test.decorators import *
 import lldbsuite.test.lldbutil as lldbutil
 from lldbsuite.test.lldbtest import *
 
@@ -15,6 +16,7 @@ from lldbsuite.test.lldbtest import *
 class TestParrayVrsCharArrayChild(TestBase):
     NO_DEBUG_INFO_TESTCASE = True
 
+    @add_test_categories(["typesystem-clike"])
     def test_parray_struct_with_char_array_child(self):
         """This is the basic test for does parray get the char values right."""
         self.build()
