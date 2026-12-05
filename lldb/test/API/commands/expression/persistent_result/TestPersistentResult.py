@@ -14,23 +14,27 @@ class TestCase(TestBase):
         self.build()
         lldbutil.run_to_source_breakpoint(self, "break here", lldb.SBFileSpec("main.c"))
 
+    @add_test_categories(["typesystem-clike"])
     def test_enable_persistent_result(self):
         """Test explicitly enabling result variables persistence."""
         self.expect("expression --persistent-result on -- i", substrs=["(int) $0 = 30"])
         # Verify the lifetime of $0 extends beyond the `expression` it was created in.
         self.expect("expression $0", substrs=["(int) $0 = 30"])
 
+    @add_test_categories(["typesystem-clike"])
     def test_disable_persistent_result(self):
         """Test explicitly disabling persistent result variables."""
         self.expect("expression --persistent-result off -- i", substrs=["(int) 30"])
         # Verify a persistent result was not silently created.
         self.expect("expression $0", error=True)
 
+    @add_test_categories(["typesystem-clike"])
     def test_expression_persists_result(self):
         """Test `expression`'s default behavior is to persist a result variable."""
         self.expect("expression i", substrs=["(int) $0 = 30"])
         self.expect("expression $0", substrs=["(int) $0 = 30"])
 
+    @add_test_categories(["typesystem-clike"])
     def test_p_does_not_persist_results(self):
         """Test `p` does not persist a result variable."""
         self.expect("p i", startstr="(int) 30")
