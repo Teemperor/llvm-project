@@ -56,6 +56,8 @@ LLVM_ENABLE_BITMASK_ENUMS_IN_NAMESPACE();
 
 /// \see Type::GetDisplayName
 struct DisplayNameOptions {
+  /// Drop defaulted template arguments.
+  bool hide_default_args = true;
   /// Keep inline namespaces (e.g. `std::__1::`) rather than hiding them.
   bool keep_inline_namespaces = false;
 };
@@ -266,6 +268,26 @@ public:
   /// name is taken from the underlying decl, which carries no qualifiers, so
   /// `const Enum` prints as `Enum` (while `const int` stays `const int`).
   virtual bool SpellsCVQualifiersInCanonicalName() const { return true; }
+
+  /// The display name of a non-type template argument of this type with the
+  /// raw value bits \p value, mirroring clang's TemplateArgument::print. The
+  /// default prints the numeric value (a `char`-family value as a character
+  /// literal, a `bool` as true/false and a floating-point value in scientific
+  /// form).
+  virtual std::string
+  GetTemplateArgValueName(uint64_t value, const DisplayNameOptions &opts) const;
+
+  /// True if the DWARF producer spells a non-type template argument of this
+  /// type differently than clang's TemplateArgument::print does, so that the
+  /// name of an instantiation with such an argument has to be reconstructed
+  /// from the modeled template arguments (see
+  /// NeedsTemplateNameReconstruction).
+  virtual bool HasDivergentTemplateArgSpelling() const { return false; }
+
+  /// True if this is a class-template instantiation whose name needs to be
+  /// reconstructed from the modeled template arguments rather than taken
+  /// verbatim from the DWARF producer's spelling of the instantiation name.
+  virtual bool NeedsTemplateNameReconstruction() const { return false; }
 
   /// The size of this type in bytes, or std::nullopt if unknown (e.g., for an
   /// incomplete record or a function type).

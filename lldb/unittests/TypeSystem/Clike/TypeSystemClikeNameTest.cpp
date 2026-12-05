@@ -167,3 +167,31 @@ TEST_F(TypeSystemClikeNameTest, CompilerDeclContext) {
   EXPECT_TRUE(std_ctx.IsContainedInLookup(ns_ctx));
   EXPECT_FALSE(std_ctx.IsContainedInLookup(record_ctx));
 }
+
+// A class-template instantiation's display name hides defaulted template
+// arguments (e.g. `vector<int>` instead of `vector<int, allocator<int>>`),
+// while GetTypeName (the fully-qualified/DWARF-matching name) keeps them.
+TEST_F(TypeSystemClikeNameTest, TemplateDisplayNameHidesDefaultArgs) {
+  CompilerType record = builder.CreateRecordType(
+      builder.GetGlobalScope(), "vector<int, allocator<int> >", 24, true,
+      /*is_union=*/false, /*is_class_keyword=*/false,
+      builder.GetIdentifier("vector<int, allocator<int> >"));
+  auto *r = llvm::cast<ClassType>(
+      static_cast<clike::Type *>(record.GetOpaqueQualType()));
+  builder.SetRecordTemplateInstantiation(*r);
+
+  CompilerType allocator = builder.CreateRecordType(builder.GetGlobalScope(),
+                                                    "allocator<int>", 1, true);
+
+  builder.AddTemplateArgument(
+      *r, lldb::eTemplateArgumentKindType,
+      static_cast<clike::Type *>(GetInt().GetOpaqueQualType()), 0,
+      /*is_default=*/false);
+  builder.AddTemplateArgument(
+      *r, lldb::eTemplateArgumentKindType,
+      static_cast<clike::Type *>(allocator.GetOpaqueQualType()), 0,
+      /*is_default=*/true);
+
+  EXPECT_EQ(ts->GetDisplayTypeName(record.GetOpaqueQualType()).GetStringRef(),
+            "vector<int>");
+}
