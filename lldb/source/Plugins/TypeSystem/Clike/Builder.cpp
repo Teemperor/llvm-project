@@ -217,6 +217,11 @@ void Builder::AddField(clike::RecordType &record, clike::Identifier name,
                             bitfield_bit_size, bitfield_bit_offset);
 }
 
+void Builder::SetObjCSuperClass(clike::ObjCInterfaceType &record,
+                                clike::Type &superclass) {
+  m_ts.m_context.SetObjCSuperClass(record, TypeRef(superclass));
+}
+
 const clike::Namespace &Builder::GetNamespace(llvm::StringRef name,
                                               const clike::Namespace *parent,
                                               bool is_inline) {
