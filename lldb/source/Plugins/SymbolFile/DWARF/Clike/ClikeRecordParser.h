@@ -26,6 +26,7 @@ namespace lldb_private {
 class TypeSystemClike;
 namespace clike {
 class Builder;
+class ClassType;
 class ObjCInterfaceType;
 class RecordType;
 class Type;
@@ -80,6 +81,9 @@ private:
                          std::vector<RecordMemberInfo> &members);
   static void ParseDataMember(const lldb_private::plugin::dwarf::DWARFDIE &die,
                               RecordChildren &children);
+  static void
+  ParseStaticDataMember(const lldb_private::plugin::dwarf::DWARFDIE &die,
+                        std::vector<RecordMemberInfo> &members);
   std::vector<lldb_private::clike::Type *>
   ResolveMemberTypes(llvm::ArrayRef<RecordMemberInfo> members);
   bool CompleteAndCheckPolymorphic(lldb_private::clike::Type *base);
@@ -107,6 +111,10 @@ private:
                              const RecordMemberInfo &member,
                              lldb_private::clike::Type &member_type,
                              FieldLayoutState &layout);
+  static void AddStaticDataMember(lldb_private::clike::Builder &ts,
+                                  lldb_private::clike::ClassType &clike_class,
+                                  const RecordMemberInfo &member,
+                                  lldb_private::clike::Type &member_type);
 
   DWARFASTParserClike &m_parser;
   lldb_private::TypeSystemClike &m_ts;
