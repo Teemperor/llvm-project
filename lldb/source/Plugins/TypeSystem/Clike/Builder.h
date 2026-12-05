@@ -51,6 +51,13 @@ public:
                                 bool is_union = false,
                                 bool is_class_keyword = false,
                                 Identifier unqualified_name = Identifier());
+  /// Create an Objective-C class type (`@interface`). Ivars are added as fields
+  /// (via AddField) during completion.
+  CompilerType
+  CreateObjCInterfaceType(const DeclarationContext &decl_context,
+                          llvm::StringRef name,
+                          std::optional<uint64_t> byte_size,
+                          Identifier unqualified_name = Identifier());
   /// Create an array of \p num_elements \p element_type elements (of unknown
   /// bound if std::nullopt). \p is_vector marks a vector type; \p die_uid is
   /// the DIE used to re-resolve a runtime bound (see ArrayType).
