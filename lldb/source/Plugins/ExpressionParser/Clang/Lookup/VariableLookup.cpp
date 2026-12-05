@@ -8,11 +8,15 @@
 
 #include "ClikeExpressionDeclMap.h"
 
+#include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
+
+#include "lldb/Core/ModuleList.h"
 #include "lldb/Expression/ExpressionVariable.h"
 #include "lldb/Symbol/Type.h"
 #include "lldb/Symbol/Variable.h"
 #include "lldb/Symbol/VariableList.h"
 #include "lldb/Target/StackFrame.h"
+#include "lldb/Target/Target.h"
 #include "lldb/Utility/LLDBLog.h"
 #include "lldb/Utility/Log.h"
 #include "lldb/ValueObject/ValueObjectVariable.h"
@@ -93,5 +97,67 @@ bool ClikeExpressionDeclMap::LookupLocalVariable(
     return true;
   }
 
+  return false;
+}
+
+bool ClikeExpressionDeclMap::LookupGlobalVariable(
+    const clang::DeclContext *dc, ConstString name,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  Log *log = GetLog(LLDBLog::Expressions);
+  Target *target = m_exe_ctx.GetTargetPtr();
+  if (!target)
+    return false;
+
+  VariableList vars;
+  target->GetImages().FindGlobalVariables(name, -1, vars);
+
+  for (size_t i = 0, e = vars.GetSize(); i != e; ++i) {
+    VariableSP var = vars.GetVariableAtIndex(i);
+    if (!var || var->GetName() != name)
+      continue;
+
+    Type *var_type = var->GetType();
+    if (!var_type)
+      continue;
+    CompilerType var_clike_type = var_type->GetFullCompilerType();
+    // Only handle variables whose type is described by a TypeSystemClike; other
+    // language plugins own their own decl-map path.
+    if (!var_clike_type || !var_clike_type.GetTypeSystem<TypeSystemClike>())
+      continue;
+
+    clang::QualType qt = GetGenerator().Generate(var_clike_type);
+    if (qt.isNull()) {
+      LLDB_LOG(log, "ClikeEDM: couldn't generate a parser type for global {0}",
+               name);
+      continue;
+    }
+
+    // Like locals, globals are represented by a reference to their storage
+    // (unless the variable is itself a reference), so the materializer can bind
+    // the decl to the variable's load address.
+    clang::QualType var_qt =
+        qt->isReferenceType() ? qt : m_ast_context->getLValueReferenceType(qt);
+
+    auto *vd = clang::VarDecl::Create(
+        *m_ast_context, const_cast<clang::DeclContext *>(dc),
+        clang::SourceLocation(), clang::SourceLocation(),
+        &m_ast_context->Idents.get(name.GetStringRef()), var_qt, nullptr,
+        clang::SC_Static);
+    decls.push_back(vd);
+
+    ValueObjectSP valobj = ValueObjectVariable::Create(
+        m_exe_ctx.GetBestExecutionContextScope(), var);
+    auto *entity = new ClangExpressionVariable(valobj);
+    m_found_entities.AddNewlyConstructedVariable(entity);
+    entity->EnableParserVars(GetParserID());
+    ClangExpressionVariable::ParserVars *pv =
+        entity->GetParserVars(GetParserID());
+    pv->m_named_decl = vd;
+    pv->m_llvm_value = nullptr;
+    pv->m_lldb_var = var;
+    if (var_qt->isReferenceType())
+      entity->m_flags |= ClangExpressionVariable::EVTypeIsReference;
+    return true;
+  }
   return false;
 }
