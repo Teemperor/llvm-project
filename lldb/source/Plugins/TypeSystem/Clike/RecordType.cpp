@@ -8,8 +8,6 @@
 
 #include "RecordType.h"
 
-#include "TypeName.h"
-
 #include <algorithm>
 
 using namespace lldb_private::clike;
@@ -119,22 +117,4 @@ Type *RecordType::GetHomogeneousAggregateBase(uint32_t &num_fields) const {
 
 std::string RecordType::GetQualifiedName() const {
   return QualifyName(GetParent(), GetUnqualifiedName().GetName());
-}
-
-// An anonymous struct/union is named with its parent record as scope, e.g.
-// "MySock::(anonymous union)" for the union in
-// `struct MySock { union { ... }; };`, like clang's
-// NamedDecl::printNestedNameSpecifier.
-std::string RecordType::GetDisplayName(const DisplayNameOptions &opts) const {
-  if (!m_anonymous_parent)
-    return Type::GetDisplayName(opts);
-  return m_anonymous_parent->GetDisplayName(DisplayNameOptions()) +
-         "::" + GetUnqualifiedName().GetName().str();
-}
-
-std::string RecordType::GetName() const {
-  if (!m_anonymous_parent)
-    return ScopedType::GetName();
-  return m_anonymous_parent->GetDisplayName(DisplayNameOptions()) +
-         "::" + GetUnqualifiedName().GetName().str();
 }
