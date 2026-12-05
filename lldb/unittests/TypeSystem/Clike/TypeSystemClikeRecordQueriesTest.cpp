@@ -124,6 +124,28 @@ TEST_F(TypeSystemClikeRecordQueriesTest, NoVirtualBaseClasses) {
   EXPECT_EQ(ts->GetNumVirtualBaseClasses(record.GetOpaqueQualType()), 0u);
 }
 
+// GetStaticFieldWithName finds a static data member by name and returns an
+// (invalid) empty decl when there is none by that name.
+TEST_F(TypeSystemClikeRecordQueriesTest, StaticFieldLookup) {
+  CompilerType record =
+      builder.CreateRecordType(builder.GetGlobalScope(), "Foo", 4, true);
+  auto *r = llvm::cast<ClassType>(
+      static_cast<clike::Type *>(record.GetOpaqueQualType()));
+  builder.AddStaticDataMember(
+      *r, "s_count", static_cast<clike::Type *>(GetInt().GetOpaqueQualType()),
+      "_ZN3Foo7s_countE", std::nullopt);
+  builder.SetRecordComplete(*r);
+
+  CompilerDecl decl =
+      ts->GetStaticFieldWithName(record.GetOpaqueQualType(), "s_count");
+  EXPECT_TRUE(decl.IsValid());
+  EXPECT_EQ(ts->DeclGetName(decl.GetOpaqueDecl()).GetStringRef(), "s_count");
+
+  CompilerDecl missing =
+      ts->GetStaticFieldWithName(record.GetOpaqueQualType(), "nonexistent");
+  EXPECT_FALSE(missing.IsValid());
+}
+
 // IsAnonymousType recognizes a record marked as an anonymous struct/union
 // (its members are injected into the enclosing scope), not an ordinary named
 // or unnamed-but-not-anonymous record.

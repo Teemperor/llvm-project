@@ -382,6 +382,22 @@ TEST_F(ContextTest, ReferenceToAnotherContextsTypeIsDirect) {
   EXPECT_EQ(context.CreatePointerType(TypeRef(*foreign_record)), ptr);
 }
 
+// GetOrCreateDecl deduplicates by payload: the same payload pointer always
+// maps to the same Decl, and a different payload maps to a distinct one.
+TEST_F(ContextTest, DeclInterning) {
+  BuiltinType *void_type = context.GetBuiltinType(BuiltinKind::Void);
+  StaticDataMember payload_a{Identifier(), TypeRef(*void_type), Identifier(),
+                             std::nullopt};
+  StaticDataMember payload_b{Identifier(), TypeRef(*void_type), Identifier(),
+                             std::nullopt};
+  const Decl *d1 = context.GetOrCreateDecl(&payload_a);
+  const Decl *d2 = context.GetOrCreateDecl(&payload_a);
+  EXPECT_EQ(d1, d2);
+
+  const Decl *d3 = context.GetOrCreateDecl(&payload_b);
+  EXPECT_NE(d1, d3);
+}
+
 // ForEachRecordType visits every RecordType owned by the Context (in creation
 // order), but not non-record types.
 TEST_F(ContextTest, ForEachRecordTypeVisitsRecordsOnly) {
