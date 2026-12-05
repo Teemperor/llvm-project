@@ -110,6 +110,10 @@ ClangExpressionDeclMap::~ClangExpressionDeclMap() {
   DisableStructVars();
 }
 
+CompilerType ClangExpressionDeclMap::WrapType(clang::QualType qt) {
+  return m_clang_ast_context->GetType(qt);
+}
+
 bool ClangExpressionDeclMap::WillParse(ExecutionContext &exe_ctx,
                                        Materializer *materializer) {
   EnableParserVars();
