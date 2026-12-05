@@ -40,15 +40,21 @@ TEST_F(TypeSystemClikeNameTest, InvalidBasicType) {
   EXPECT_FALSE(ts->GetBasicTypeFromAST(lldb::eBasicTypeInvalid));
 }
 
-// A pointer has no name of its own; it's built from the pointee's name plus
-// the sigil, mirroring C declarator syntax.
-TEST_F(TypeSystemClikeNameTest, PointerNames) {
+// A pointer/reference has no name of its own; it's built from the pointee's
+// name plus the sigil, mirroring C declarator syntax.
+TEST_F(TypeSystemClikeNameTest, PointerAndReferenceNames) {
   CompilerType ptr = builder.CreatePointerType(GetInt());
   EXPECT_EQ(ptr.GetTypeName(), "int *");
 
   CompilerType ptr_ptr = builder.CreatePointerType(ptr);
   // No space between two pointer sigils.
   EXPECT_EQ(ptr_ptr.GetTypeName(), "int **");
+
+  CompilerType lref = builder.CreateReferenceType(GetInt(), false);
+  EXPECT_EQ(lref.GetTypeName(), "int &");
+
+  CompilerType rref = builder.CreateReferenceType(GetInt(), true);
+  EXPECT_EQ(rref.GetTypeName(), "int &&");
 }
 
 // An array's name is "<element>[<count>]"; an array of unknown bound omits
