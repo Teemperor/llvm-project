@@ -308,6 +308,7 @@ class CppDataFormatterTestCase(TestBase):
         self.expect("frame variable iAmInt", substrs=["(int) iAmInt = 1"])
 
     @skipIfWindows
+    @add_test_categories(["typesystem-clike"])
     def test_mem_func_ptr_formats(self):
         self.build()
 
