@@ -61,6 +61,21 @@ TEST_F(ClangASTGeneratorTest, GenerateCVQualified) {
   EXPECT_FALSE(qt.isVolatileQualified());
 }
 
+// A bounded array generates a clang ConstantArrayType with the matching
+// element count; an unbounded array generates an IncompleteArrayType.
+TEST_F(ClangASTGeneratorTest, GenerateArrays) {
+  ClangASTGenerator generator(ast);
+  CompilerType bounded = builder.CreateArrayType(GetInt(), 4);
+  clang::QualType bounded_qt = generator.Generate(bounded);
+  auto *cat = llvm::dyn_cast<clang::ConstantArrayType>(bounded_qt.getTypePtr());
+  ASSERT_NE(cat, nullptr);
+  EXPECT_EQ(cat->getSize(), 4u);
+
+  CompilerType unbounded = builder.CreateArrayType(GetInt(), std::nullopt);
+  clang::QualType unbounded_qt = generator.Generate(unbounded);
+  EXPECT_TRUE(llvm::isa<clang::IncompleteArrayType>(unbounded_qt.getTypePtr()));
+}
+
 // A typedef generates a clang TypedefType wrapping the (recursively
 // generated) underlying type, with its own name preserved.
 TEST_F(ClangASTGeneratorTest, GenerateTypedef) {
