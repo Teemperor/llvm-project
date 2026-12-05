@@ -43,6 +43,7 @@ class CVQualifiedType;
 class TypedefType;
 class EnumType;
 class ArrayType;
+class ComplexType;
 class RecordType;
 class Field;
 class FunctionType;
@@ -149,6 +150,8 @@ private:
                                    clang::DeclContext *decl_ctx);
   clang::QualType GenerateFunctionType(TypeSystemClike &ts,
                                        clike::FunctionType *fn);
+  clang::QualType GenerateComplexType(TypeSystemClike &ts,
+                                      clike::ComplexType *cx);
   /// @}
 
   /// Complete a record's fields/bases from its clike description.
