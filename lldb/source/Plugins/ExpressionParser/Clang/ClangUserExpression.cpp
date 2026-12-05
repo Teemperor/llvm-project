@@ -424,8 +424,49 @@ void ClangUserExpression::CreateSourceCode(
   std::string prefix = m_expr_prefix;
 
   if (m_options.GetExecutionPolicy() == eExecutionPolicyTopLevel) {
-    m_transformed_text = m_expr_text;
+    // Under TypeSystemClike, prepend the sources of any previously declared
+    // top-level decls this top-level expression refers to, so that e.g. an
+    // out-of-line member definition (`int MyClass::f() {...}`) or a derived
+    // class (`class D : Base {...}`) can see the earlier top-level decls it
+    // depends on. Without this, each top-level parse would only see the debug
+    // info, not the decls introduced by earlier top-level expressions.
+    std::string injected;
+    if (ModuleList::GetGlobalModuleListProperties()
+            .GetEnableTypeSystemClike() &&
+        m_clang_state)
+      injected = m_clang_state->GetInjectedTopLevelSource(
+          m_expr_text, /*emit_line_markers=*/true);
+    if (injected.empty())
+      m_transformed_text = m_expr_text;
+    else
+      // Each injected source carries its own `#line 1 "<orig file>"` marker (so
+      // a diagnostic that refers to it points at the original expression).
+      // Reset the file/line back to *this* expression's file before its own
+      // text, so its diagnostics read as line 1 of this expression's file.
+      m_transformed_text =
+          injected + "#line 1 \"" + m_filename + "\"\n" + m_expr_text;
+    // Remember this top-level source so a later expression can re-inject any
+    // decl it declares (see RegisterTopLevelSource /
+    // ClangPersistentVariables::GetInjectedTopLevelSource). Only meaningful
+    // under TypeSystemClike, which persists top-level decls by re-injecting
+    // their original source rather than round-tripping them through the
+    // ASTImporter. Note we stash the *original* m_expr_text (not
+    // m_transformed_text with the injected prefix) so a decl's source is stored
+    // exactly once.
+    if (ModuleList::GetGlobalModuleListProperties().GetEnableTypeSystemClike())
+      m_type_system_helper.SetPendingTopLevelSource(m_expr_text, m_filename);
   } else {
+    // Under TypeSystemClike, prepend the sources of any previously declared
+    // top-level function/variable this expression refers to, so they are
+    // compiled (and JITed) together with it.
+    if (ModuleList::GetGlobalModuleListProperties()
+            .GetEnableTypeSystemClike() &&
+        m_clang_state) {
+      std::string injected =
+          m_clang_state->GetInjectedTopLevelSource(m_expr_text);
+      if (!injected.empty())
+        prefix = prefix + "\n" + injected;
+    }
     m_source_code.reset(ClangExpressionSourceCode::CreateWrapped(
         m_filename, prefix, m_expr_text, GetWrapKind()));
 
@@ -1077,7 +1118,14 @@ void ClangUserExpression::ClangUserExpressionHelper::CommitPersistentDecls() {
   // We deliberately SKIP it when the ClikeExpressionDeclMap is in use: that
   // lookup never consults the deported decls (the TypeSystemClike-specific
   // commit below is what actually makes a persistent decl usable from a later
-  // TypeSystemClike expression), so the deport is pure overhead.
+  // TypeSystemClike expression), so the deport is pure overhead -- and worse,
+  // it can crash. A `--top-level` parse now textually re-injects the source of
+  // earlier top-level decls it references (see CreateSourceCode /
+  // GetInjectedTopLevelSource), so this AST can contain e.g. a full class
+  // definition AND an out-of-line member definition referring to it; deporting
+  // those through ClangASTImporter::DeportDecl trips a structural-equivalence
+  // assertion/crash. The reinjection + RegisterPersistentType paths below fully
+  // cover persistence under TypeSystemClike, so nothing is lost by skipping it.
   if (!is_clike_decl_map)
     m_result_synthesizer_up->CommitPersistentDecls();
 
@@ -1101,10 +1149,52 @@ void ClangUserExpression::ClangUserExpressionHelper::CommitPersistentDecls() {
     return;
   auto *persistent_vars = llvm::cast<ClangPersistentVariables>(state);
 
-  // Only a `$`-prefixed TypeDecl is recorded as a persistent decl (see
-  // MaybeRecordPersistentType). Round-trip it into a persistent CompilerType,
-  // surfaced later via LookupPersistentType, matching TypeSystemClang's `$foo`
-  // behavior.
+  // A `--top-level` parse and a plain (non-top-level) `$foo` parse take two
+  // very different persistence strategies here:
+  //
+  //  * Top-level (`expr --top-level -- ...`): the ENTIRE original source of
+  //    this parse is stashed (keyed by every name it declares -- types,
+  //    functions, and variables alike) and textually re-injected into a later
+  //    expression that references any of those names (see
+  //    RegisterTopLevelSource / GetInjectedTopLevelSource). We deliberately do
+  //    NOT also round-trip a top-level *type* through a persistent
+  //    CompilerType: doing both would double-define the type (the injected
+  //    source declares it, and LookupPersistentType would surface a second,
+  //    generator-built decl of the same name during the same parse).
+  //    Reinjecting the original source is also strictly more faithful than a
+  //    CompilerType round-trip -- it preserves user constructors, out-of-line
+  //    member definitions, and base-class relationships that a layout-only
+  //    round-trip loses (e.g. `Derived : Base` needs `Base`'s constructors to
+  //    still be callable). A top-level function/variable could never be a
+  //    self-contained CompilerType anyway (its body would have to be re-emitted
+  //    into the new expression's IR), so source reinjection is the only
+  //    mechanism that works uniformly for all top-level decl kinds.
+  //
+  //  * Non-top-level `$foo` (`expr struct $foo {...};`): m_pending_top_level_
+  //    source is empty (CreateSourceCode only sets it for top-level parses),
+  //    and MaybeRecordPersistentType only records `$`-prefixed TypeDecls. These
+  //    are round-tripped into a persistent CompilerType and surfaced later via
+  //    LookupPersistentType, matching TypeSystemClang's `$foo` behavior.
+  if (m_top_level) {
+    std::vector<std::string> top_level_names;
+    for (clang::NamedDecl *decl :
+         m_result_synthesizer_up->GetPersistentDecls()) {
+      if (!decl->getIdentifier())
+        continue;
+      llvm::StringRef name = decl->getName();
+      if (name.empty())
+        continue;
+      top_level_names.push_back(name.str());
+    }
+    // Stash the raw top-level source keyed by every name it declares, so a
+    // later expression referencing one of them can re-inject and recompile it.
+    if (!top_level_names.empty() && !m_pending_top_level_source.empty())
+      persistent_vars->RegisterTopLevelSource(std::move(top_level_names),
+                                              m_pending_top_level_source,
+                                              m_pending_top_level_filename);
+    return;
+  }
+
   for (clang::NamedDecl *decl : m_result_synthesizer_up->GetPersistentDecls()) {
     if (!decl->getIdentifier())
       continue;
