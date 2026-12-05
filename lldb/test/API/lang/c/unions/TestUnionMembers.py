@@ -5,6 +5,7 @@ from lldbsuite.test import lldbutil
 
 
 class TestCase(TestBase):
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         self.build_and_run()
 
