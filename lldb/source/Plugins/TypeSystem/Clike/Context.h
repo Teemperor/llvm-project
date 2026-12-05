@@ -39,11 +39,20 @@
 
 #include <map>
 #include <tuple>
+#include <variant>
 
 namespace lldb_private {
 class TypeSystemClike;
 
 namespace clike {
+
+/// A declaration handed out as an opaque CompilerDecl, wrapping one of the
+/// modeled declaration kinds. The variant ensures the payload is only ever
+/// accessed as its actual type.
+struct Decl {
+  using Payload = std::variant<const StaticDataMember *>;
+  Payload payload;
+};
 
 /// Owns all the Type nodes for one TypeSystemClike instance.
 class Context {
@@ -237,6 +246,10 @@ public:
     AssertOwnsType(record);
     record.AddNestedType(name, type);
   }
+  void AddStaticDataMember(ClassType &record, StaticDataMember member) {
+    AssertOwnsType(record);
+    record.AddStaticDataMember(member);
+  }
   /// @}
 
   /// Intern a namespace. Namespaces are deduplicated by (parent, name, inline),
@@ -251,6 +264,12 @@ public:
   /// FunctionScope instance owned by this Context.
   const FunctionScope *GetFunctionScope(Identifier name,
                                         const DeclarationContext *parent);
+
+  /// Intern a declaration reference (a static data member), returning a stable
+  /// pointer for use as a CompilerDecl's opaque pointer. Deduplicated by
+  /// payload so the same member always maps to the same Decl (needed for
+  /// CompilerDecl equality/ordering).
+  const Decl *GetOrCreateDecl(Decl::Payload payload);
 
   /// Intern a name into this Context's IdentifierMap. All Identifiers used by
   /// types owned by this Context must be created here so that their backing
@@ -309,6 +328,10 @@ private:
   /// equality) and a plain `T *` stays distinct from a block `T (^)`. See
   /// CreatePointerType / CreateBlockPointerType.
   std::map<std::pair<Type *, bool>, PointerType *> m_pointer_map;
+  /// Interned CompilerDecls (static data members), owned for the Context's
+  /// lifetime and deduplicated by payload.
+  std::vector<std::unique_ptr<Decl>> m_decls;
+  std::map<Decl::Payload, const Decl *> m_decl_map;
   /// Target/language configuration (triple, builtin sizes, float semantics).
   LanguageOpts m_opts;
   TypeSystemClike *m_type_system = nullptr;
