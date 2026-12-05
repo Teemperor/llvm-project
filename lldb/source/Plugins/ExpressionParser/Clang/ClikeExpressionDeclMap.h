@@ -27,6 +27,7 @@ namespace clang {
 class ASTContext;
 class DeclContext;
 class DeclarationName;
+class FunctionDecl;
 class NamedDecl;
 class RecordDecl;
 class TagDecl;
@@ -119,6 +120,27 @@ private:
   /// placed in \p dc.
   bool LookupFunctions(const clang::DeclContext *dc, ConstString name,
                        llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
+  /// Fallback for a code symbol without debug info (e.g. `strlen`): create a
+  /// variadic `__unknown_anytype` FunctionDecl bound to the symbol's address.
+  /// Only used at TU scope after all debug-info candidates failed.
+  bool LookupSymbolFunction(const clang::DeclContext *dc, ConstString name,
+                            llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
+  /// Find the preferred callable code/resolver symbol named \p name (external
+  /// before file-local, re-exports resolved). Returns null if there is none.
+  const Symbol *FindCallableSymbol(ConstString name);
+
+  /// Bind a generated FunctionDecl to a target symbol so the materializer
+  /// resolves the callee to the symbol's load address (used when the decl
+  /// carries no FunctionCallLabel asm label of its own).
+  void BindFunctionDeclToSymbol(clang::FunctionDecl *fd, const Symbol *symbol);
+
+  /// Fallback for a data symbol without debug info: create a `void *&` VarDecl
+  /// bound to the symbol's address. Only used at TU scope after all debug-info
+  /// candidates failed. Mirrors ClangExpressionDeclMap::AddOneGenericVariable.
+  bool LookupGlobalDataSymbol(const clang::DeclContext *dc, ConstString name,
+                              llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
   /// Look up a global (or file-static) variable named \p name and create a
   /// VarDecl referencing its storage, mirroring LookupLocalVariable.

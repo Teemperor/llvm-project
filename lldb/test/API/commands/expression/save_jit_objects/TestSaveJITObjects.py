@@ -22,6 +22,7 @@ class SaveJITObjectsTestCase(TestBase):
             os.remove(j)
         return
 
+    @add_test_categories(["typesystem-clike"])
     def test_save_jit_objects(self):
         self.build()
         os.chdir(self.getBuildDir())
