@@ -15,6 +15,7 @@ class FrameRecognizerTestCase(TestBase):
     NO_DEBUG_INFO_TESTCASE = True
 
     @skipIfWasm  # the recognizer reads the arguments from $argN, and Wasm has no argument registers
+    @add_test_categories(["typesystem-clike"])
     def test_frame_recognizer_1(self):
         self.build()
         exe = self.getBuildArtifact("a.out")
