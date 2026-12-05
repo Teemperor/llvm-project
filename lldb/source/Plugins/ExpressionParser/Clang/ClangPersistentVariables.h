@@ -16,6 +16,8 @@
 
 #include "lldb/Expression/ExpressionVariable.h"
 #include <optional>
+#include <string>
+#include <vector>
 
 namespace lldb_private {
 
@@ -81,6 +83,20 @@ public:
   /// across expressions. Checked first by GetCompilerTypeFromPersistentDecl.
   void RegisterPersistentType(llvm::StringRef name, CompilerType type);
 
+  /// Remember the source of a top-level expression that declares the
+  /// functions or variables \p names. Unlike types, these can't be stored as a
+  /// CompilerType, so the TypeSystemClike path re-injects the source into any
+  /// later expression that references one of \p names.
+  void RegisterTopLevelSource(std::vector<std::string> names,
+                              std::string source, std::string filename);
+
+  /// Return the concatenation, in declaration order, of every stored top-level
+  /// source that (transitively) defines an identifier used in \p expr_text.
+  /// If \p emit_line_markers is set, each source is preceded by a `#line`
+  /// directive restoring its original file and line.
+  std::string GetInjectedTopLevelSource(llvm::StringRef expr_text,
+                                        bool emit_line_markers = false) const;
+
   void AddHandLoadedClangModule(ClangModulesDeclVendor::ModuleID module) {
     m_hand_loaded_clang_modules.push_back(module);
   }
@@ -116,6 +132,19 @@ private:
   /// TypeSystemClike path), keyed by name (e.g. "$foo"). See
   /// RegisterPersistentType.
   llvm::StringMap<CompilerType> m_persistent_types;
+
+  /// A top-level expression's raw source plus the function/variable names it
+  /// declares. See RegisterTopLevelSource / GetInjectedTopLevelSource.
+  struct TopLevelSource {
+    std::vector<std::string> names;
+    std::string source;
+    /// The synthetic file name this expression was parsed under (e.g.
+    /// "<user expression 8>"), restored via `#line` on re-injection.
+    std::string filename;
+  };
+  /// Stored top-level sources, in declaration order (the order the user
+  /// declared them, which is the order they must be re-emitted for C).
+  std::vector<TopLevelSource> m_top_level_sources;
 
   ClangModulesDeclVendor::ModuleVector
       m_hand_loaded_clang_modules; ///< These are Clang modules we hand-loaded;
