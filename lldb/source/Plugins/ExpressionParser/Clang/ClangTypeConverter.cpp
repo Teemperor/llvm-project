@@ -24,10 +24,23 @@ CompilerType ClangTypeConverter::Convert(clang::QualType qt) {
   if (qt.isNull())
     return {};
 
-  // Types we generated map back directly.
+  // Types we generated (including cv-qualified variants) map back directly.
   bool found = false;
   if (CompilerType mapped = ConvertViaReverseMap(qt, found); found)
     return mapped;
+
+  // Preserve cv-qualifiers the parser applied but that we didn't generate
+  // ourselves (e.g. the `const` of the `const char *` parameter in a function
+  // cast, or a `const` on a parser-defined typedef/record/builtin): map the
+  // unqualified type and re-wrap it. Must run before the BuiltinType check
+  // below, which uses qt->getAs<T>() -- that desugars through (and so
+  // silently drops) any local qualifier.
+  if (qt.hasLocalQualifiers()) {
+    if (CompilerType inner = Convert(qt.getLocalUnqualifiedType()))
+      return clike::Builder(m_target).CreateCVQualifiedType(
+          inner, qt.isLocalConstQualified(), qt.isLocalVolatileQualified());
+    return {};
+  }
 
   // Builtin types (int, unsigned long, bool, ...) the parser created on its own
   // -- e.g. the result type of `1 + 1`, a `sizeof` expression, or a cast -- are
