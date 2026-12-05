@@ -67,6 +67,7 @@
 #include "ClangHost.h"
 #include "ClangModulesDeclVendor.h"
 #include "ClangPersistentVariables.h"
+#include "ClikeExpressionDeclMap.h"
 #include "ExpressionDeclMap.h"
 #include "IRDynamicChecks.h"
 #include "IRForTarget.h"
@@ -1351,8 +1352,15 @@ ClangExpressionParser::ParseInternal(DiagnosticManager &diagnostic_manager,
       ast_context.setExternalSource(ast_source);
     }
     m_compiler->getSema().addExternalSource(ast_source_wrapper);
-    static_cast<ClangExpressionDeclMap *>(decl_map)->InstallASTContext(
-        *m_ast_context);
+    // Hand the parser's ASTContext to the decl map. The TypeSystemClike-backed
+    // map only wants the raw clang::ASTContext (it never touches
+    // TypeSystemClang); the legacy Clang map wants its TypeSystemClang.
+    if (decl_map->IsClikeDeclMap())
+      static_cast<ClikeExpressionDeclMap *>(decl_map)->InstallASTContext(
+          m_ast_context->getASTContext());
+    else
+      static_cast<ClangExpressionDeclMap *>(decl_map)->InstallASTContext(
+          *m_ast_context);
   }
 
   // Check that the ASTReader is properly attached to ASTContext and Sema.
@@ -1626,8 +1634,9 @@ lldb_private::Status ClangExpressionParser::DoPrepareForExecution(
 
           DiagnosticManager install_diags;
           if (Error Err = dynamic_checkers->Install(install_diags, exe_ctx))
-            return Status::FromError(install_diags.GetAsError(
-                lldb::eExpressionSetupError, "couldn't install checkers:"));
+            // Install() reports failures through the returned Error and often
+            // leaves the DiagnosticManager empty, so return Err itself.
+            return Status::FromError(std::move(Err));
 
           process->SetDynamicCheckers(dynamic_checkers);
 
