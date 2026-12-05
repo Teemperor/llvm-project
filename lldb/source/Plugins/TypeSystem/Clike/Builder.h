@@ -44,7 +44,7 @@ public:
   CompilerType CreateRecordType(const DeclarationContext &decl_context,
                                 llvm::StringRef name,
                                 std::optional<uint64_t> byte_size,
-                                bool is_union = false,
+                                bool is_cpp_class, bool is_union = false,
                                 bool is_class_keyword = false);
   /// Create an Objective-C class type (`@interface`). Ivars are added as fields
   /// (via AddField) and the superclass via SetObjCSuperClass during completion.
@@ -141,6 +141,10 @@ public:
   void AddField(RecordType &record, Identifier name, Type *type,
                 uint64_t byte_offset, uint32_t bitfield_bit_size = 0,
                 uint32_t bitfield_bit_offset = 0);
+  /// Mark \p record as a polymorphic C++ class (it -- or a base -- has a
+  /// vtable). Recorded eagerly during completion so C++ dynamic-type detection
+  /// need not force lazy member-function parsing.
+  void SetRecordPolymorphic(ClassType &record);
   /// Set \p record's Objective-C superclass (its single base class).
   void SetObjCSuperClass(ObjCInterfaceType &record, Type *superclass);
   /// Describes an Objective-C method for AddObjCMethod.

@@ -117,6 +117,7 @@ class TestVTableValue(TestBase):
         )
 
     @skipUnlessPlatform(["linux", "macosx"])
+    @add_test_categories(["typesystem-clike"])
     def test_overwrite_vtable(self):
         self.build()
         (target, process, thread, bkpt) = lldbutil.run_to_source_breakpoint(
