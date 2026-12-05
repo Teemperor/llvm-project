@@ -33,8 +33,8 @@ struct BuilderTest : public testing::Test {
 // SetRecordComplete (the gated mutator) flips it to complete.
 TEST_F(BuilderTest, CreateAndCompleteRecord) {
   Builder builder(*ts);
-  CompilerType record =
-      builder.CreateRecordType(builder.GetGlobalScope(), "Foo", 4);
+  CompilerType record = builder.CreateRecordType(
+      builder.GetGlobalScope(), "Foo", 4, /*is_cpp_class=*/false);
   ASSERT_TRUE(record.IsValid());
   auto *r = llvm::cast<RecordType>(
       static_cast<clike::Type *>(record.GetOpaqueQualType()));
@@ -52,8 +52,8 @@ TEST_F(BuilderTest, ReferenceToAnotherTypeSystemIsDirect) {
       "other", llvm::cantFail(clike::LanguageOpts::Create(
                    llvm::Triple("x86_64-pc-linux-gnu"))));
   Builder other_builder(*other_ts);
-  CompilerType other_record =
-      other_builder.CreateRecordType(other_builder.GetGlobalScope(), "Foo", 4);
+  CompilerType other_record = other_builder.CreateRecordType(
+      other_builder.GetGlobalScope(), "Foo", 4, /*is_cpp_class=*/false);
   auto *other_node =
       static_cast<clike::Type *>(other_record.GetOpaqueQualType());
 
@@ -67,7 +67,9 @@ TEST_F(BuilderTest, ReferenceToAnotherTypeSystemIsDirect) {
 
   // Same via the raw-node entry points (what the DWARF parser uses).
   auto *record = llvm::cast<RecordType>(static_cast<clike::Type *>(
-      builder.CreateRecordType(builder.GetGlobalScope(), "Bar", 8)
+      builder
+          .CreateRecordType(builder.GetGlobalScope(), "Bar", 8,
+                            /*is_cpp_class=*/true)
           .GetOpaqueQualType()));
   builder.AddField(*record, builder.GetIdentifier("foo"), other_node,
                    /*byte_offset=*/0);
@@ -87,8 +89,8 @@ TEST_F(BuilderTest, AddField) {
   Builder builder(*ts);
   CompilerType int_type = builder.GetBuiltinType("int", 4, lldb::eEncodingSint,
                                                  lldb::eFormatDecimal);
-  CompilerType record =
-      builder.CreateRecordType(builder.GetGlobalScope(), "Foo", 4);
+  CompilerType record = builder.CreateRecordType(
+      builder.GetGlobalScope(), "Foo", 4, /*is_cpp_class=*/false);
   auto *r = llvm::cast<RecordType>(
       static_cast<clike::Type *>(record.GetOpaqueQualType()));
 
@@ -163,7 +165,7 @@ TEST_F(BuilderTest, FunctionReturnFallsBackToVoidButParametersDoNot) {
 TEST_F(BuilderTest, PointerTypesUniquedThroughBuilder) {
   Builder builder(*ts);
   CompilerType record =
-      builder.CreateRecordType(builder.GetGlobalScope(), "Foo", 4);
+      builder.CreateRecordType(builder.GetGlobalScope(), "Foo", 4, false);
   CompilerType p1 = builder.CreatePointerType(record);
   CompilerType p2 = builder.CreatePointerType(record);
   EXPECT_EQ(p1.GetOpaqueQualType(), p2.GetOpaqueQualType());
@@ -177,8 +179,8 @@ TEST_F(BuilderTest, DeclContextAndUnqualifiedName) {
   const Namespace *ns =
       builder.GetNamespace("std", nullptr, /*is_inline=*/false);
   CompilerType record = builder.CreateRecordType(
-      *ns, "std::string", 32, /*is_union=*/false, /*is_class_keyword=*/false,
-      builder.GetIdentifier("string"));
+      *ns, "std::string", 32, true, /*is_union=*/false,
+      /*is_class_keyword=*/false, builder.GetIdentifier("string"));
 
   auto *t = static_cast<clike::Type *>(record.GetOpaqueQualType());
   EXPECT_EQ(&t->GetDeclContext(), ns);

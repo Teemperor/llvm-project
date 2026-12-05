@@ -1,0 +1,46 @@
+//===----------------------------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "Plugins/TypeSystem/Clike/Cpp/ClassType.h"
+#include "Plugins/TypeSystem/Clike/Identifier.h"
+#include "Plugins/TypeSystem/Clike/RecordType.h"
+#include "Plugins/TypeSystem/Clike/Type.h"
+
+#include "llvm/Support/Casting.h"
+
+#include "gtest/gtest.h"
+
+using namespace lldb_private::clike;
+
+namespace {
+struct ClassTypeTest : public testing::Test {
+  GlobalScope global;
+};
+} // namespace
+
+// A C++ class reports the class type class and is not polymorphic until marked
+// so.
+TEST_F(ClassTypeTest, ClassDefaults) {
+  ClassType record(Identifier(), global, Identifier());
+  EXPECT_EQ(record.GetTypeClass(), lldb::eTypeClassClass);
+  EXPECT_TRUE(record.IsAggregate());
+  EXPECT_FALSE(record.IsPolymorphic());
+  // A class is still a record, so RTTI sees it as both.
+  Type *as_type = &record;
+  EXPECT_TRUE(llvm::isa<RecordType>(as_type));
+  EXPECT_TRUE(llvm::isa<ClassType>(as_type));
+}
+
+// A plain RecordType is not a ClassType: the C++-only storage exists only on
+// the latter.
+TEST_F(ClassTypeTest, PlainRecordIsNotAClass) {
+  RecordType plain(Identifier(), global, Identifier());
+  Type *as_type = &plain;
+  EXPECT_FALSE(llvm::isa<ClassType>(as_type));
+  EXPECT_EQ(plain.GetTypeClass(), lldb::eTypeClassOther);
+}
