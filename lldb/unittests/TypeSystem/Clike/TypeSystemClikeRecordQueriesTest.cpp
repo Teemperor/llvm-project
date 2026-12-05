@@ -30,8 +30,8 @@ struct TypeSystemClikeRecordQueriesTest : public testing::Test {
   /// Create a complete record with one `int` field named `x`.
   CompilerType MakeRecordWithField(llvm::StringRef record_name,
                                    llvm::StringRef field_name) {
-    CompilerType record =
-        builder.CreateRecordType(builder.GetGlobalScope(), record_name, 4);
+    CompilerType record = builder.CreateRecordType(builder.GetGlobalScope(),
+                                                   record_name, 4, false);
     auto *r = llvm::cast<RecordType>(
         static_cast<clike::Type *>(record.GetOpaqueQualType()));
     builder.AddField(*r, builder.GetIdentifier(field_name),
@@ -66,7 +66,7 @@ TEST_F(TypeSystemClikeRecordQueriesTest, FieldsBasic) {
 // bitfield's own bit offset within it, and reports is_bitfield.
 TEST_F(TypeSystemClikeRecordQueriesTest, BitfieldOffsets) {
   CompilerType record =
-      builder.CreateRecordType(builder.GetGlobalScope(), "BF", 4);
+      builder.CreateRecordType(builder.GetGlobalScope(), "BF", 4, false);
   auto *r = llvm::cast<RecordType>(
       static_cast<clike::Type *>(record.GetOpaqueQualType()));
   builder.AddField(*r, builder.GetIdentifier("flag"),
@@ -104,7 +104,7 @@ TEST_F(TypeSystemClikeRecordQueriesTest, NoVirtualBaseClasses) {
 // or unnamed-but-not-anonymous record.
 TEST_F(TypeSystemClikeRecordQueriesTest, IsAnonymousType) {
   CompilerType record = builder.CreateRecordType(
-      builder.GetGlobalScope(), "", 4, /*is_union=*/true,
+      builder.GetGlobalScope(), "", 4, false, /*is_union=*/true,
       /*is_class_keyword=*/false, /*is_anonymous=*/true);
   EXPECT_EQ(record.GetTypeName(), "(anonymous union)");
   EXPECT_TRUE(ts->IsAnonymousType(record.GetOpaqueQualType()));
@@ -119,7 +119,7 @@ TEST_F(TypeSystemClikeRecordQueriesTest, TypeBitAlign) {
   CompilerType ld = builder.GetBuiltinType(
       "long double", 16, lldb::eEncodingIEEE754, lldb::eFormatFloat);
   CompilerType record =
-      builder.CreateRecordType(builder.GetGlobalScope(), "LD", 16);
+      builder.CreateRecordType(builder.GetGlobalScope(), "LD", 16, false);
   auto *r = llvm::cast<RecordType>(
       static_cast<clike::Type *>(record.GetOpaqueQualType()));
   builder.AddField(*r, builder.GetIdentifier("ld"),

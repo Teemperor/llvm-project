@@ -13,6 +13,7 @@
 #include "Plugins/TypeSystem/Clike/C/PointerType.h"
 #include "Plugins/TypeSystem/Clike/C/StructType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
+#include "Plugins/TypeSystem/Clike/Cpp/ClassType.h"
 #include "Plugins/TypeSystem/Clike/LanguageOpts.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 
@@ -31,11 +32,14 @@ struct ContextTest : public testing::Test {
 };
 } // namespace
 
-// A record is created as a StructType and starts out incomplete.
+// A plain (non-C++) record is created as a StructType, not a ClassType, and
+// starts out incomplete.
 TEST_F(ContextTest, CreateStructRecord) {
-  RecordType &r = context.CreateRecordType(context.GetGlobalScope(), "Foo",
-                                           /*byte_size=*/4);
+  RecordType &r =
+      context.CreateRecordType(context.GetGlobalScope(), "Foo", /*byte_size=*/4,
+                               /*is_cpp_class=*/false);
   EXPECT_TRUE(llvm::isa<StructType>(r));
+  EXPECT_FALSE(llvm::isa<ClassType>(r));
   EXPECT_EQ(r.GetName(), "Foo");
   EXPECT_EQ(&r.GetDeclContext(), &context.GetGlobalScope());
   EXPECT_EQ(r.GetByteSize(), 4u);
@@ -43,11 +47,21 @@ TEST_F(ContextTest, CreateStructRecord) {
   EXPECT_FALSE(r.IsUnion());
 }
 
+// A C++ record is created as a ClassType (which can carry base classes), even
+// though it is also still a RecordType.
+TEST_F(ContextTest, CreateClassRecord) {
+  RecordType &r = context.CreateRecordType(context.GetGlobalScope(), "Foo",
+                                           /*byte_size=*/8,
+                                           /*is_cpp_class=*/true);
+  EXPECT_TRUE(llvm::isa<ClassType>(r));
+  EXPECT_TRUE(llvm::isa<RecordType>(r));
+}
+
 // The is_union flag is threaded through to the created record.
 TEST_F(ContextTest, CreateUnionRecord) {
-  RecordType &r =
-      context.CreateRecordType(context.GetGlobalScope(), "U", /*byte_size=*/4,
-                               /*is_union=*/true);
+  RecordType &r = context.CreateRecordType(
+      context.GetGlobalScope(), "U", /*byte_size=*/4, /*is_cpp_class=*/false,
+      /*is_union=*/true);
   EXPECT_TRUE(r.IsUnion());
 }
 
@@ -55,9 +69,9 @@ TEST_F(ContextTest, CreateUnionRecord) {
 TEST_F(ContextTest, CreateRecordWithDeclContext) {
   const Namespace &ns =
       context.GetNamespace(context.GetIdentifier("std"), nullptr, false);
-  RecordType &r =
-      context.CreateRecordType(ns, "string", /*byte_size=*/32,
-                               /*is_union=*/false, /*is_class_keyword=*/true);
+  RecordType &r = context.CreateRecordType(
+      ns, "string", /*byte_size=*/32, /*is_cpp_class=*/true,
+      /*is_union=*/false, /*is_class_keyword=*/true);
   EXPECT_EQ(r.GetName(), "std::string");
   EXPECT_EQ(&r.GetDeclContext(), &ns);
   EXPECT_EQ(r.GetUnqualifiedName().GetName(), "string");
@@ -77,11 +91,11 @@ TEST_F(ContextTest, NamespaceQualifiedNames) {
   EXPECT_EQ(inline_ns.GetQualifiedName(), "std::__1");
   EXPECT_EQ(anon.GetQualifiedName(), "(anonymous namespace)");
 
-  RecordType &vec =
-      context.CreateRecordType(inline_ns, "vector<int>", /*byte_size=*/24);
+  RecordType &vec = context.CreateRecordType(
+      inline_ns, "vector<int>", /*byte_size=*/24, /*is_cpp_class=*/true);
   EXPECT_EQ(vec.GetName(), "std::__1::vector<int>");
-  RecordType &hidden =
-      context.CreateRecordType(anon, "Hidden", /*byte_size=*/4);
+  RecordType &hidden = context.CreateRecordType(anon, "Hidden", /*byte_size=*/4,
+                                                /*is_cpp_class=*/true);
   EXPECT_EQ(hidden.GetName(), "(anonymous namespace)::Hidden");
 }
 
@@ -90,7 +104,8 @@ TEST_F(ContextTest, NamespaceQualifiedNames) {
 // the size dynamically, so it picks up the size learned later.
 TEST_F(ContextTest, RecordLearnsSizeOnCompletion) {
   RecordType &r = context.CreateRecordType(context.GetGlobalScope(), "Fwd",
-                                           /*byte_size=*/std::nullopt);
+                                           /*byte_size=*/std::nullopt,
+                                           /*is_cpp_class=*/false);
   TypedefType &td = context.CreateTypedefType(context.GetGlobalScope(),
                                               "FwdAlias", TypeRef(r));
   EXPECT_FALSE(td.GetByteSize().has_value());
@@ -103,7 +118,8 @@ TEST_F(ContextTest, RecordLearnsSizeOnCompletion) {
 // of the members.
 TEST_F(ContextTest, ExplicitAlignmentWins) {
   RecordType &r = context.CreateRecordType(context.GetGlobalScope(), "Aligned",
-                                           /*byte_size=*/8);
+                                           /*byte_size=*/8,
+                                           /*is_cpp_class=*/false);
   context.SetExplicitAlignmentInBits(r, 1024);
   EXPECT_EQ(r.GetExplicitAlignmentInBits(), std::optional<uint64_t>(1024));
   EXPECT_EQ(r.GetAlignmentInBits(), std::optional<uint64_t>(1024));
@@ -112,7 +128,8 @@ TEST_F(ContextTest, ExplicitAlignmentWins) {
 // An explicitly-recorded zero alignment is ignored, not reported.
 TEST_F(ContextTest, ExplicitZeroAlignmentIgnored) {
   RecordType &r = context.CreateRecordType(
-      context.GetGlobalScope(), "Unaligned", /*byte_size=*/std::nullopt);
+      context.GetGlobalScope(), "Unaligned", /*byte_size=*/std::nullopt,
+      /*is_cpp_class=*/false);
   context.SetExplicitAlignmentInBits(r, 0);
   EXPECT_FALSE(r.GetAlignmentInBits().has_value());
 }
@@ -126,7 +143,8 @@ TEST_F(ContextTest, RecordAlignmentFromMembers) {
   Type *ld = context.GetBuiltinType(BuiltinKind::LongDouble);
 
   RecordType &r =
-      context.CreateRecordType(context.GetGlobalScope(), "R", /*byte_size=*/32);
+      context.CreateRecordType(context.GetGlobalScope(), "R", /*byte_size=*/32,
+                               /*is_cpp_class=*/false);
   EXPECT_FALSE(r.GetAlignmentInBits().has_value());
   context.AddField(r, context.GetIdentifier("c"), TypeRef(*c), 0);
   context.AddField(r, context.GetIdentifier("ld"), TypeRef(*ld), 16);
@@ -134,7 +152,8 @@ TEST_F(ContextTest, RecordAlignmentFromMembers) {
   EXPECT_EQ(r.GetAlignmentInBits(), 128u);
 
   RecordType &bits = context.CreateRecordType(context.GetGlobalScope(), "Bits",
-                                              /*byte_size=*/2);
+                                              /*byte_size=*/2,
+                                              /*is_cpp_class=*/false);
   context.AddField(bits, context.GetIdentifier("c"), TypeRef(*c), 0);
   context.AddField(bits, context.GetIdentifier(""), TypeRef(*i), 0,
                    /*bitfield_bit_size=*/3, /*bitfield_bit_offset=*/8);
@@ -145,9 +164,23 @@ TEST_F(ContextTest, RecordAlignmentFromMembers) {
   EXPECT_EQ(bits.GetAlignmentInBits(), 8u);
 
   RecordType &empty = context.CreateRecordType(context.GetGlobalScope(),
-                                               "Empty", /*byte_size=*/1);
+                                               "Empty", /*byte_size=*/1,
+                                               /*is_cpp_class=*/false);
   context.SetComplete(empty);
   EXPECT_EQ(empty.GetAlignmentInBits(), 8u);
+}
+
+// A polymorphic C++ class is at least aligned like its vtable pointer.
+TEST_F(ContextTest, ClassAlignment) {
+  Type *c = context.GetBuiltinType(BuiltinKind::Char);
+
+  auto &dynamic = llvm::cast<ClassType>(context.CreateRecordType(
+      context.GetGlobalScope(), "Dynamic", /*byte_size=*/16,
+      /*is_cpp_class=*/true));
+  context.AddField(dynamic, context.GetIdentifier("c"), TypeRef(*c), 8);
+  context.SetPolymorphic(dynamic);
+  context.SetComplete(dynamic);
+  EXPECT_EQ(dynamic.GetAlignmentInBits(), 64u);
 }
 
 // A record whose members aren't at a multiple of their alignment, or whose
@@ -157,14 +190,16 @@ TEST_F(ContextTest, PackedRecordAlignment) {
   Type *i = context.GetBuiltinType(BuiltinKind::Int);
 
   RecordType &misaligned =
-      context.CreateRecordType(context.GetGlobalScope(), "M", /*byte_size=*/5);
+      context.CreateRecordType(context.GetGlobalScope(), "M", /*byte_size=*/5,
+                               /*is_cpp_class=*/false);
   context.AddField(misaligned, context.GetIdentifier("c"), TypeRef(*c), 0);
   context.AddField(misaligned, context.GetIdentifier("i"), TypeRef(*i), 1);
   context.SetComplete(misaligned);
   EXPECT_EQ(misaligned.GetAlignmentInBits(), 8u);
 
   RecordType &short_size =
-      context.CreateRecordType(context.GetGlobalScope(), "S", /*byte_size=*/5);
+      context.CreateRecordType(context.GetGlobalScope(), "S", /*byte_size=*/5,
+                               /*is_cpp_class=*/false);
   context.AddField(short_size, context.GetIdentifier("i"), TypeRef(*i), 0);
   context.AddField(short_size, context.GetIdentifier("c"), TypeRef(*c), 4);
   context.SetComplete(short_size);
@@ -214,7 +249,8 @@ TEST_F(ContextTest, UnscopedTypeIsInGlobalScope) {
 // Pointer types are uniqued by (pointee, is_block): forming the same pointer
 // twice returns the identical instance.
 TEST_F(ContextTest, PointerTypesAreUniqued) {
-  Type &record = context.CreateRecordType(context.GetGlobalScope(), "Foo", 4);
+  Type &record =
+      context.CreateRecordType(context.GetGlobalScope(), "Foo", 4, false);
   PointerType &p1 = context.CreatePointerType(TypeRef(record));
   PointerType &p2 = context.CreatePointerType(TypeRef(record));
   EXPECT_EQ(&p1, &p2);
@@ -225,7 +261,8 @@ TEST_F(ContextTest, PointerTypesAreUniqued) {
 // A block pointer and a plain pointer to the same pointee are distinct types
 // (the block pointer is a separate BlockPointerType kind).
 TEST_F(ContextTest, BlockPointerDistinctFromPlainPointer) {
-  Type &record = context.CreateRecordType(context.GetGlobalScope(), "Foo", 4);
+  Type &record =
+      context.CreateRecordType(context.GetGlobalScope(), "Foo", 4, false);
   PointerType &plain = context.CreatePointerType(TypeRef(record));
   BlockPointerType &block = context.CreateBlockPointerType(TypeRef(record));
   EXPECT_NE(static_cast<Type *>(&plain), static_cast<Type *>(&block));
@@ -247,7 +284,8 @@ TEST_F(ContextTest, VoidPointer) {
 
 // A typedef inherits the byte size of the type it aliases.
 TEST_F(ContextTest, TypedefInheritsByteSize) {
-  Type &record = context.CreateRecordType(context.GetGlobalScope(), "Foo", 16);
+  Type &record =
+      context.CreateRecordType(context.GetGlobalScope(), "Foo", 16, false);
   TypedefType &td = context.CreateTypedefType(context.GetGlobalScope(),
                                               "FooAlias", TypeRef(record));
   EXPECT_EQ(td.GetByteSize(), 16u);
@@ -278,7 +316,8 @@ TEST_F(ContextTest, ComplexByteSizeIsDoubleElement) {
 // Every type records the Context that created it, including the canonical
 // builtins (which KnownBuiltinTypes, not Track, creates).
 TEST_F(ContextTest, TypesKnowTheirOwningContext) {
-  Type &record = context.CreateRecordType(context.GetGlobalScope(), "Foo", 4);
+  Type &record = context.CreateRecordType(context.GetGlobalScope(), "Foo", 4,
+                                          /*is_cpp_class=*/false);
   EXPECT_EQ(&record.GetOwningContext(), &context);
   Type &pointer = context.CreatePointerType(TypeRef(record));
   EXPECT_EQ(&pointer.GetOwningContext(), &context);
@@ -293,7 +332,8 @@ TEST_F(ContextTest, ReferenceToAnotherContextsTypeIsDirect) {
   Context other{llvm::cantFail(
       LanguageOpts::Create(llvm::Triple("x86_64-pc-linux-gnu")))};
   Type &foreign_record =
-      other.CreateRecordType(other.GetGlobalScope(), "Foo", 4);
+      other.CreateRecordType(other.GetGlobalScope(), "Foo", 4,
+                             /*is_cpp_class=*/false);
   EXPECT_EQ(&foreign_record.GetOwningContext(), &other);
 
   // A pointer created here points straight at it -- no wrapper node, and the
@@ -317,10 +357,10 @@ TEST_F(ContextTest, ReferenceToAnotherContextsTypeIsDirect) {
 // order), but not non-record types.
 TEST_F(ContextTest, ForEachRecordTypeVisitsRecordsOnly) {
   RecordType &r1 =
-      context.CreateRecordType(context.GetGlobalScope(), "First", 4);
+      context.CreateRecordType(context.GetGlobalScope(), "First", 4, false);
   context.GetBuiltinType("int", 4, lldb::eEncodingSint, lldb::eFormatDecimal);
   RecordType &r2 =
-      context.CreateRecordType(context.GetGlobalScope(), "Second", 8);
+      context.CreateRecordType(context.GetGlobalScope(), "Second", 8, true);
 
   std::vector<RecordType *> seen;
   context.ForEachRecordType([&](RecordType *r) { seen.push_back(r); });
