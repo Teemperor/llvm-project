@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/ExtensibleRTTI.h"
@@ -25,8 +26,8 @@
 namespace lldb_private {
 namespace clike {
 
-/// A C++ class type: a record declared in a C++ unit, which can be
-/// polymorphic.
+/// A C++ class type. In addition to the data members every record has, it can
+/// carry direct base classes.
 class ClassType : public llvm::RTTIExtends<ClassType, RecordType> {
 public:
   static char ID;
@@ -44,6 +45,13 @@ public:
     return lldb::eTypeClassClass;
   }
 
+  uint32_t GetNumBaseClasses() const override { return m_bases.size(); }
+  const BaseClass *GetBaseClassAtIndex(uint32_t idx) const override {
+    if (idx < m_bases.size())
+      return &m_bases[idx];
+    return nullptr;
+  }
+
   /// Like RecordType::GetAlignmentInBits, but a polymorphic class is at least
   /// aligned like its vtable pointer.
   std::optional<uint64_t> GetAlignmentInBits() const override;
@@ -58,8 +66,15 @@ private:
   // Gated like RecordType's mutators (see there): only Context, reached through
   // a Builder, may mutate a class.
   friend class Context;
+  void
+  AddBaseClass(TypeRef type, uint64_t byte_offset, bool is_virtual = false,
+               std::optional<uint64_t> vbase_offset_offset = std::nullopt) {
+    m_bases.push_back(
+        BaseClass{type, byte_offset, is_virtual, vbase_offset_offset});
+  }
   void SetPolymorphic() { m_is_polymorphic = true; }
 
+  std::vector<BaseClass> m_bases;
   bool m_is_polymorphic : 1;
 };
 

@@ -86,7 +86,32 @@ TEST_F(TypeSystemClikeRecordQueriesTest, BitfieldOffsets) {
   EXPECT_EQ(bit_offset, 3u);
 }
 
-// A plain struct never has base classes, even after completion.
+// GetNumDirectBaseClasses/GetDirectBaseClassAtIndex report a ClassType's base
+// classes, with the bit offset derived from the base's byte offset.
+TEST_F(TypeSystemClikeRecordQueriesTest, DirectBaseClasses) {
+  CompilerType base =
+      builder.CreateRecordType(builder.GetGlobalScope(), "Base", 4, true);
+  builder.SetRecordComplete(*llvm::cast<ClassType>(
+      static_cast<clike::Type *>(base.GetOpaqueQualType())));
+
+  CompilerType derived =
+      builder.CreateRecordType(builder.GetGlobalScope(), "Derived", 8, true);
+  auto *derived_class = llvm::cast<ClassType>(
+      static_cast<clike::Type *>(derived.GetOpaqueQualType()));
+  builder.AddBaseClass(*derived_class,
+                       static_cast<clike::Type *>(base.GetOpaqueQualType()),
+                       /*byte_offset=*/4);
+  builder.SetRecordComplete(*derived_class);
+
+  EXPECT_EQ(ts->GetNumDirectBaseClasses(derived.GetOpaqueQualType()), 1u);
+  uint32_t bit_offset = 0;
+  CompilerType base_from_ts = ts->GetDirectBaseClassAtIndex(
+      derived.GetOpaqueQualType(), 0, &bit_offset);
+  EXPECT_EQ(base_from_ts.GetOpaqueQualType(), base.GetOpaqueQualType());
+  EXPECT_EQ(bit_offset, 32u);
+}
+
+// A plain (non-C++) struct never has base classes, even after completion.
 TEST_F(TypeSystemClikeRecordQueriesTest, StructHasNoBaseClasses) {
   CompilerType record = MakeRecordWithField("PlainStruct", "x");
   EXPECT_EQ(ts->GetNumDirectBaseClasses(record.GetOpaqueQualType()), 0u);
