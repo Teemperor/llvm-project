@@ -337,11 +337,11 @@ ClikeRecordParser::ParseRecordChildren(const DWARFDIE &die,
         ParseBaseClass(child, members);
     } else if (tag == DW_TAG_member) {
       ParseDataMember(child, children);
-    } else if (tag == DW_TAG_typedef || tag == DW_TAG_structure_type ||
+    } else if (tag == DW_TAG_typedef || tag == DW_TAG_template_alias ||
+               tag == DW_TAG_structure_type || tag == DW_TAG_class_type ||
                tag == DW_TAG_union_type || tag == DW_TAG_enumeration_type) {
       // A type declared inside this record. Resolving the child DIE itself
-      // yields the nested type; data formatters look these up by name. Skip
-      // anonymous ones.
+      // yields the nested type. Skip anonymous ones.
       const char *nested_name = child.GetName();
       if (nested_name && nested_name[0])
         members.push_back({RecordMemberInfo::Kind::NestedType, nested_name,
@@ -497,13 +497,6 @@ void ClikeRecordParser::AddRecordField(clike::Builder &ts,
   // is owned alongside the types (rather than pointing into DWARF data).
   ts.AddField(record, ts.GetIdentifier(member.name), &member_type, byte_offset,
               bitfield_bit_size, bitfield_bit_offset);
-
-  // An anonymous struct/union (see IsAnonymousStructOrUnion) is named with
-  // this record as its scope, e.g. "MySock::(anonymous union)".
-  if (!is_bitfield && member.name.empty())
-    if (auto *field_record = llvm::dyn_cast<clike::RecordType>(&member_type))
-      if (field_record->IsAnonymousStructOrUnion())
-        ts.SetRecordAnonymousParent(*field_record, record);
 
   layout.Advance(abs_bit_offset + this_bit_size, this_field_end_known);
 }

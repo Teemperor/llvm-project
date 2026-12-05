@@ -19,7 +19,11 @@
 #include "lldb/Utility/Scalar.h"
 
 #include "llvm/ADT/APSInt.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/DebugInfo/DWARF/DWARFTypePrinter.h"
+
+#include <algorithm>
 
 using namespace lldb;
 using namespace lldb_private;
@@ -55,37 +59,117 @@ Declaration GetDIEDeclaration(const DWARFDIE &die) {
   return decl;
 }
 
-/// Emit the "Scope::" prefix for the DIE \p die by walking its ancestors,
-/// mirroring llvm::DWARFTypePrinter::appendScopes but SKIPPING DW_TAG_module
-/// scopes. In -gmodules debug info, types defined in a PCH/module are nested
-/// under a DW_TAG_module scope (named e.g. "pch.h"); that scope is a debug-info
-/// container, not a C++ decl context, so it must not appear in the type name
-/// (otherwise "IntContainer" would print as "pch.h::IntContainer"). This
-/// matches DWARFASTParserClang, which likewise ignores module scopes for
-/// naming.
-static void
-AppendScopesSkippingModules(llvm::DWARFTypePrinter<DWARFDIE> &printer,
-                            llvm::raw_ostream &os, DWARFDIE die) {
-  if (!die)
+DWARFDIE GetFunctionDeclarationDIE(DWARFDIE function) {
+  // Guard against pathological cycles in the debug info.
+  for (unsigned depth = 0; depth < 8; ++depth) {
+    if (DWARFDIE origin = function.GetReferencedDIE(DW_AT_abstract_origin))
+      function = origin;
+    else if (DWARFDIE spec = function.GetReferencedDIE(DW_AT_specification))
+      function = spec;
+    else
+      break;
+  }
+  return function;
+}
+
+/// Collect the scopes that qualify the name of the type \p die, outermost
+/// first, like clang's NamedDecl::printNestedNameSpecifier. A type directly in
+/// a function is unqualified, but one nested in a function-local class is
+/// qualified by the function. Lexical blocks and DW_TAG_module are skipped.
+static void CollectNameScopes(const DWARFDIE &die,
+                              llvm::SmallVectorImpl<DWARFDIE> &scopes) {
+  DWARFDIE direct_scope = die.GetParent();
+  while (direct_scope && direct_scope.Tag() == DW_TAG_lexical_block)
+    direct_scope = direct_scope.GetParent();
+  if (direct_scope && direct_scope.Tag() == DW_TAG_subprogram)
     return;
-  switch (die.Tag()) {
-  case DW_TAG_compile_unit:
-  case DW_TAG_type_unit:
-  case DW_TAG_skeleton_unit:
-  case DW_TAG_subprogram:
-  case DW_TAG_lexical_block:
-    return;
-  case DW_TAG_module:
-    // Skip the module container entirely: don't emit it and continue up to its
-    // parent so any real enclosing scopes are still printed.
-    AppendScopesSkippingModules(printer, os, die.GetParent());
-    return;
-  default:
+
+  for (DWARFDIE scope = die.GetParent(); scope; scope = scope.GetParent()) {
+    switch (scope.Tag()) {
+    case DW_TAG_compile_unit:
+    case DW_TAG_type_unit:
+    case DW_TAG_skeleton_unit:
+      break;
+    case DW_TAG_module:
+    case DW_TAG_lexical_block:
+      continue;
+    case DW_TAG_subprogram:
+      // Continue with the semantic scope of the function's declaration.
+      scope = GetFunctionDeclarationDIE(scope);
+      scopes.push_back(scope);
+      continue;
+    default:
+      scopes.push_back(scope);
+      continue;
+    }
     break;
   }
-  AppendScopesSkippingModules(printer, os, die.GetParent());
-  printer.appendUnqualifiedName(die);
-  os << "::";
+  std::reverse(scopes.begin(), scopes.end());
+}
+
+void AppendFunctionScopeName(llvm::DWARFTypePrinter<DWARFDIE> &printer,
+                             llvm::raw_ostream &os, const DWARFDIE &function) {
+  llvm::StringRef name = function.GetName() ? function.GetName() : "";
+  // Drop the template arguments of a function template specialization. The
+  // name of an operator (e.g. "operator<" or "operator->") may end in '>'
+  // without carrying any.
+  if (name.ends_with('>') && !name.starts_with("operator")) {
+    unsigned depth = 0;
+    for (size_t i = name.size(); i-- > 0;) {
+      if (name[i] == '>')
+        ++depth;
+      else if (name[i] == '<' && --depth == 0) {
+        name = name.take_front(i);
+        break;
+      }
+    }
+  }
+  os << name << '(';
+  llvm::ListSeparator sep;
+  for (DWARFDIE child : function.children()) {
+    if (child.Tag() == DW_TAG_unspecified_parameters) {
+      os << sep << "...";
+      continue;
+    }
+    if (child.Tag() != DW_TAG_formal_parameter ||
+        child.GetAttributeValueAsUnsigned(DW_AT_artificial, 0))
+      continue;
+    os << sep;
+    printer.appendQualifiedName(
+        child.GetAttributeValueAsReferenceDIE(DW_AT_type));
+  }
+  os << ')';
+}
+
+/// Append the "Scope::" prefix of the type \p die: the spelling of the scopes
+/// collected by CollectNameScopes, each followed by "::".
+static void AppendDIEScopes(llvm::DWARFTypePrinter<DWARFDIE> &printer,
+                            llvm::raw_ostream &os, const DWARFDIE &die) {
+  llvm::SmallVector<DWARFDIE, 8> scopes;
+  CollectNameScopes(die, scopes);
+  for (const DWARFDIE &scope : scopes) {
+    switch (scope.Tag()) {
+    case DW_TAG_subprogram:
+      AppendFunctionScopeName(printer, os, scope);
+      break;
+    case DW_TAG_structure_type:
+    case DW_TAG_class_type:
+    case DW_TAG_union_type:
+      // An unnamed record (e.g. a lambda closure type) prints like clang's
+      // TagDecl::printName.
+      if (!scope.GetName()) {
+        os << (scope.Tag() == DW_TAG_union_type   ? "(unnamed union)"
+               : scope.Tag() == DW_TAG_class_type ? "(unnamed class)"
+                                                  : "(unnamed struct)");
+        break;
+      }
+      [[fallthrough]];
+    default:
+      printer.appendUnqualifiedName(scope);
+      break;
+    }
+    os << "::";
+  }
 }
 
 std::string GetDIEQualifiedName(const DWARFDIE &die) {
@@ -98,9 +182,7 @@ std::string GetDIEQualifiedName(const DWARFDIE &die) {
   std::string name;
   llvm::raw_string_ostream os(name);
   llvm::DWARFTypePrinter<DWARFDIE> printer(os);
-  // Reimplement appendQualifiedName here so we can skip DW_TAG_module scopes
-  // (see AppendScopesSkippingModules); the upstream printer would include them.
-  AppendScopesSkippingModules(printer, os, die.GetParent());
+  AppendDIEScopes(printer, os, die);
   printer.appendUnqualifiedName(die);
   return name;
 }
