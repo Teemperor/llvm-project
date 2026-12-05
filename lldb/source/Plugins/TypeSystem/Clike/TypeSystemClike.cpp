@@ -1080,8 +1080,23 @@ TypeSystemClike::GetNumChildrenImpl(clike::Type *type,
   // meant for.
   if (!t->IsComplete())
     return 0;
-  // The children of a record are its fields.
-  return t->GetNumFields();
+  // Children of a record are its direct base classes followed by its fields.
+  // Empty base classes (no data members, recursively) are omitted when
+  // requested, matching TypeSystemClang.
+  uint32_t num_bases = t->GetNumBaseClasses();
+  if (omit_empty_base_classes) {
+    auto complete = [this](clike::Type *bt) {
+      CompleteTypeAssumingWriteLocked(bt);
+    };
+    uint32_t non_empty_bases = 0;
+    for (uint32_t i = 0; i < num_bases; ++i) {
+      const clike::BaseClass *base = t->GetBaseClassAtIndex(i);
+      if (base && base->GetType().Get().HasFields(complete))
+        ++non_empty_bases;
+    }
+    num_bases = non_empty_bases;
+  }
+  return num_bases + t->GetNumFields();
 }
 
 BasicType
@@ -1164,7 +1179,9 @@ uint32_t TypeSystemClike::GetNumFields(opaque_compiler_type_t type) {
   if (!t)
     return 0;
   CompleteTypeAssumingWriteLocked(t.get());
-  return Desugar(t.get())->GetNumFields();
+  // A pointer to an ObjC interface answers field queries as the interface
+  // itself would (an ObjC object is only ever accessed through a pointer).
+  return GetObjCBaseClassBearingType(t.get())->GetNumFields();
 }
 
 CompilerType TypeSystemClike::GetFieldAtIndex(opaque_compiler_type_t type,
@@ -1176,7 +1193,8 @@ CompilerType TypeSystemClike::GetFieldAtIndex(opaque_compiler_type_t type,
   if (!t)
     return CompilerType();
   CompleteTypeAssumingWriteLocked(t.get());
-  const Field *field = Desugar(t.get())->GetFieldAtIndex(idx);
+  const Field *field =
+      GetObjCBaseClassBearingType(t.get())->GetFieldAtIndex(idx);
   if (!field)
     return CompilerType();
   name = field->GetName().GetName().str();
@@ -1193,9 +1211,27 @@ CompilerType TypeSystemClike::GetFieldAtIndex(opaque_compiler_type_t type,
   return GetCompilerType(&field->GetType().Get());
 }
 
+clike::Type *TypeSystemClike::GetObjCBaseClassBearingType(clike::Type *type) {
+  clike::Type *t = Desugar(type);
+  // An Objective-C object is always handled through a pointer (`Foo *`), so a
+  // pointer to an ObjC interface answers base-class queries as the interface
+  // `Foo` itself would. This does not apply to ordinary C++ pointers.
+  if (t->IsPointer()) {
+    clike::Type *pointee = t->GetPointeeType();
+    if (pointee->Desugar()->IsObjCInterface()) {
+      CompleteTypeAssumingWriteLocked(pointee);
+      return pointee->Desugar();
+    }
+  }
+  return t;
+}
+
 uint32_t TypeSystemClike::GetNumDirectBaseClasses(opaque_compiler_type_t type) {
-  // C records have no base classes.
-  return 0;
+  LockedType t = GetTypeForWrite(type);
+  if (!t)
+    return 0;
+  CompleteTypeAssumingWriteLocked(t.get());
+  return GetObjCBaseClassBearingType(t.get())->GetNumBaseClasses();
 }
 
 uint32_t
@@ -1215,7 +1251,17 @@ bool TypeSystemClike::IsAnonymousType(opaque_compiler_type_t type) {
 
 CompilerType TypeSystemClike::GetDirectBaseClassAtIndex(
     opaque_compiler_type_t type, size_t idx, uint32_t *bit_offset_ptr) {
-  return CompilerType();
+  LockedType t = GetTypeForWrite(type);
+  if (!t)
+    return CompilerType();
+  CompleteTypeAssumingWriteLocked(t.get());
+  const clike::BaseClass *base =
+      GetObjCBaseClassBearingType(t.get())->GetBaseClassAtIndex(idx);
+  if (!base)
+    return CompilerType();
+  if (bit_offset_ptr)
+    *bit_offset_ptr = base->GetByteOffset() * 8;
+  return GetCompilerType(&base->GetType().Get());
 }
 
 CompilerType TypeSystemClike::GetVirtualBaseClassAtIndex(
@@ -1296,11 +1342,50 @@ llvm::Expected<ChildTypeInfo> TypeSystemClike::GetChildAtIndexImpl(
                            omit_empty_base_classes, ignore_array_bounds,
                            valobj);
 
-  // The children of a record are its fields.
-  const Field *field = t->GetFieldAtIndex(idx);
+  // Children are laid out as the direct base classes followed by the fields.
+  // When omit_empty_base_classes is set, empty base classes (no data members,
+  // recursively) are skipped and do not consume a child index, matching
+  // TypeSystemClang.
+  auto complete = [this](clike::Type *bt) {
+    CompleteTypeAssumingWriteLocked(bt);
+  };
+  uint32_t total_bases = t->GetNumBaseClasses();
+  uint32_t visible_base_idx = 0;
+  for (uint32_t i = 0; i < total_bases; ++i) {
+    const clike::BaseClass *base = t->GetBaseClassAtIndex(i);
+    if (!base)
+      continue;
+    if (omit_empty_base_classes && !base->GetType().Get().HasFields(complete))
+      continue;
+    if (visible_base_idx == idx)
+      return GetBaseClassChild(*base);
+    ++visible_base_idx;
+  }
+
+  const Field *field = t->GetFieldAtIndex(idx - visible_base_idx);
   if (!field)
     return ChildTypeInfo();
   return GetFieldChild(*field);
+}
+
+ChildTypeInfo TypeSystemClike::GetBaseClassChild(const clike::BaseClass &base) {
+  ChildTypeInfo child;
+  // Name the base-class child by its (possibly sugar-wrapped) type name rather
+  // than the raw record name: a base recovered for an expression result can be
+  // an elaborated/spelling-sugar wrapper whose own m_name is empty (the real
+  // name sits on the underlying type), so fall back to the display type name
+  // in that case.
+  child.name = base.GetType().Get().GetName().GetName().str();
+  if (child.name.empty())
+    child.name = GetTypeNameAssumingWriteLocked(&base.GetType().Get(),
+                                                /*BaseOnly=*/false)
+                     .GetString();
+  child.byte_offset = base.GetByteOffset();
+  if (std::optional<uint64_t> byte_size = base.GetType().Get().GetByteSize())
+    child.byte_size = *byte_size;
+  child.is_base_class = true;
+  child.type = GetCompilerType(&base.GetType().Get());
+  return child;
 }
 
 ChildTypeInfo TypeSystemClike::GetFieldChild(const Field &field) {
@@ -1401,10 +1486,34 @@ llvm::Expected<uint32_t> TypeSystemClike::GetIndexOfChildWithNameImpl(
     return llvm::createStringError(
         "TypeSystemClike::GetIndexOfChildWithName: no such child");
   }
-  // The children of a record are its fields.
+  // Base classes are the first children (empty ones omitted when requested,
+  // matching GetChildAtIndex); match them by their type name.
+  auto complete = [this](clike::Type *bt) {
+    CompleteTypeAssumingWriteLocked(bt);
+  };
+  uint32_t total_bases = t->GetNumBaseClasses();
+  uint32_t visible_base_idx = 0;
+  for (uint32_t i = 0; i < total_bases; ++i) {
+    const clike::BaseClass *base = t->GetBaseClassAtIndex(i);
+    if (!base)
+      continue;
+    if (omit_empty_base_classes && !base->GetType().Get().HasFields(complete))
+      continue;
+    if (base->GetType().Get().GetName().GetName() == name)
+      return visible_base_idx;
+    // A sugar-wrapped base (see GetChildAtIndex) has an empty raw
+    // name; match it by its display type name instead.
+    if (base->GetType().Get().GetName().GetName().empty() &&
+        GetTypeNameAssumingWriteLocked(&base->GetType().Get(),
+                                       /*BaseOnly=*/false)
+                .GetStringRef() == name)
+      return visible_base_idx;
+    ++visible_base_idx;
+  }
+  // Fields follow the base classes.
   for (uint32_t i = 0, e = t->GetNumFields(); i < e; ++i) {
     if (t->GetFieldAtIndex(i)->GetName().GetName() == name)
-      return i;
+      return visible_base_idx + i;
   }
   return llvm::createStringError(
       "TypeSystemClike::GetIndexOfChildWithName: no such child");
@@ -1413,15 +1522,19 @@ llvm::Expected<uint32_t> TypeSystemClike::GetIndexOfChildWithNameImpl(
 size_t TypeSystemClike::GetIndexOfChildMemberWithName(
     opaque_compiler_type_t type, llvm::StringRef name,
     bool omit_empty_base_classes, std::vector<uint32_t> &child_indexes) {
-  // Lazily completes the type, so this needs the write lock.
+  // Lazily completes the type, so this needs the write lock. The record the
+  // lookup starts from is allowed to transparently search its anonymous
+  // (unnamed union/struct) fields; recursion into base classes is not (see
+  // GetIndexOfChildMemberWithNameImpl).
   LockedType t = GetTypeForWrite(type);
   return GetIndexOfChildMemberWithNameImpl(
-      t.get(), name, omit_empty_base_classes, child_indexes);
+      t.get(), name, omit_empty_base_classes,
+      /*descend_anon_fields=*/true, child_indexes);
 }
 
 size_t TypeSystemClike::GetIndexOfChildMemberWithNameImpl(
     clike::Type *type, llvm::StringRef name, bool omit_empty_base_classes,
-    std::vector<uint32_t> &child_indexes) {
+    bool descend_anon_fields, std::vector<uint32_t> &child_indexes) {
   if (!type)
     return 0;
   CompleteTypeAssumingWriteLocked(type);
@@ -1437,28 +1550,69 @@ size_t TypeSystemClike::GetIndexOfChildMemberWithNameImpl(
     if (!pointee)
       return 0;
     return GetIndexOfChildMemberWithNameImpl(
-        pointee, name, omit_empty_base_classes, child_indexes);
+        pointee, name, omit_empty_base_classes, /*descend_anon_fields=*/true,
+        child_indexes);
   }
+  // Compute the number of visible base classes (empty ones omitted when
+  // requested), since fields are laid out after them and their child indices
+  // must match GetChildAtIndex.
+  auto complete = [this](clike::Type *bt) {
+    CompleteTypeAssumingWriteLocked(bt);
+  };
+  uint32_t total_bases = t->GetNumBaseClasses();
+  auto base_is_visible = [&](const clike::BaseClass *base) {
+    return base && (!omit_empty_base_classes ||
+                    base->GetType().Get().HasFields(complete));
+  };
+  uint32_t num_visible_bases = 0;
+  for (uint32_t i = 0; i < total_bases; ++i)
+    if (base_is_visible(t->GetBaseClassAtIndex(i)))
+      ++num_visible_bases;
 
-  // A matching field is a direct child. An unnamed field is an anonymous
-  // union/struct whose members are reached as if they belonged to this record,
-  // so recurse into it.
+  // A matching field is a direct child, laid out after the base classes. An
+  // unnamed field is an anonymous union/struct whose members are reached as if
+  // they belonged to this record, so recurse into it -- but only when
+  // `descend_anon_fields` is set (i.e. this is the record the lookup started
+  // from, not a base class we recursed into).
   for (uint32_t i = 0, e = t->GetNumFields(); i < e; ++i) {
     const Field *field = t->GetFieldAtIndex(i);
     llvm::StringRef field_name = field->GetName().GetName();
     if (field_name == name) {
-      child_indexes.push_back(i);
+      child_indexes.push_back(num_visible_bases + i);
       return child_indexes.size();
     }
-    if (field_name.empty()) {
+    if (descend_anon_fields && field_name.empty()) {
       std::vector<uint32_t> save_indices = child_indexes;
-      child_indexes.push_back(i);
-      if (GetIndexOfChildMemberWithNameImpl(&field->GetType().Get(), name,
-                                            omit_empty_base_classes,
-                                            child_indexes))
+      child_indexes.push_back(num_visible_bases + i);
+      // An anonymous field of the starting record still injects the members of
+      // *its* anonymous fields, so keep descending transparently through it.
+      if (GetIndexOfChildMemberWithNameImpl(
+              &field->GetType().Get(), name, omit_empty_base_classes,
+              /*descend_anon_fields=*/true, child_indexes))
         return child_indexes.size();
       child_indexes = std::move(save_indices);
     }
+  }
+
+  // Otherwise the member may be inherited from a base class. Base classes are
+  // the first children, so their child index is their visible position. When
+  // recursing into a base we must NOT descend into that base's anonymous
+  // fields: C++ name lookup does not find a member that is injected by an
+  // anonymous field of a base class (only direct members and further base
+  // classes are reachable), matching TypeSystemClang.
+  uint32_t visible_base_idx = 0;
+  for (uint32_t i = 0; i < total_bases; ++i) {
+    const clike::BaseClass *base = t->GetBaseClassAtIndex(i);
+    if (!base_is_visible(base))
+      continue;
+    std::vector<uint32_t> save_indices = child_indexes;
+    child_indexes.push_back(visible_base_idx);
+    if (GetIndexOfChildMemberWithNameImpl(
+            &base->GetType().Get(), name, omit_empty_base_classes,
+            /*descend_anon_fields=*/false, child_indexes))
+      return child_indexes.size();
+    child_indexes = std::move(save_indices);
+    ++visible_base_idx;
   }
   return 0;
 }
@@ -1705,12 +1859,16 @@ void TypeSystemClike::DumpTypeDescription(opaque_compiler_type_t type,
 
   if (t->IsObjCInterface()) {
     CompleteTypeAssumingWriteLocked(t);
-    // An ObjC interface is a RecordType (ivars modeled as fields), but its
-    // source-level spelling is `@interface`, not `struct`/`class` -- dump it
-    // separately from the generic RecordType branch below (which it would
-    // otherwise also match).
+    // An ObjC interface is a RecordType (ivars modeled as fields, superclass
+    // as its one base class), but its source-level spelling is `@interface`,
+    // not `struct`/`class` -- dump it separately from the generic RecordType
+    // branch below (which it would otherwise also match).
     s.Printf("@interface %s",
              GetTypeNameAssumingWriteLocked(t, /*BaseOnly=*/true).GetCString());
+    if (const clike::BaseClass *super = t->GetBaseClassAtIndex(0))
+      s.Printf(" : %s", GetTypeNameAssumingWriteLocked(&super->GetType().Get(),
+                                                       /*BaseOnly=*/true)
+                            .GetCString());
     s.PutCString(" {\n");
     for (uint32_t i = 0, e = t->GetNumFields(); i != e; ++i) {
       const clike::Field *field = t->GetFieldAtIndex(i);
@@ -1815,6 +1973,9 @@ void TypeSystemClike::CompleteForAlignmentAssumingWriteLocked(
   if (!t || !t->IsRecord())
     return;
   CompleteTypeAssumingWriteLocked(t);
+  for (uint32_t i = 0, e = t->GetNumBaseClasses(); i != e; ++i)
+    CompleteForAlignmentAssumingWriteLocked(
+        &t->GetBaseClassAtIndex(i)->GetType().Get());
   for (uint32_t i = 0, e = t->GetNumFields(); i != e; ++i)
     CompleteForAlignmentAssumingWriteLocked(
         &t->GetFieldAtIndex(i)->GetType().Get());

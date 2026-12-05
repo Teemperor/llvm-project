@@ -174,11 +174,21 @@ private:
   struct RecordMemberInfo;
   struct FieldLayoutState;
   static std::vector<RecordMemberInfo>
-  ParseRecordChildren(const lldb_private::plugin::dwarf::DWARFDIE &die);
+  ParseRecordChildren(const lldb_private::plugin::dwarf::DWARFDIE &die,
+                      const lldb_private::clike::RecordType &record);
+  static void ParseBaseClass(const lldb_private::plugin::dwarf::DWARFDIE &die,
+                             std::vector<RecordMemberInfo> &members);
   static void ParseDataMember(const lldb_private::plugin::dwarf::DWARFDIE &die,
                               std::vector<RecordMemberInfo> &members);
   std::vector<lldb_private::clike::Type *>
   ResolveMemberTypes(llvm::ArrayRef<RecordMemberInfo> members);
+  std::optional<uint64_t> GetBasesExtentInBits(
+      llvm::ArrayRef<RecordMemberInfo> members,
+      llvm::ArrayRef<lldb_private::clike::Type *> member_types);
+  bool CanPadBeforeFirstField(
+      llvm::ArrayRef<RecordMemberInfo> members,
+      llvm::ArrayRef<lldb_private::clike::Type *> member_types,
+      uint64_t &leading_extent_bits);
   static void AddRecordMember(lldb_private::clike::Builder &ts,
                               lldb_private::clike::RecordType &record,
                               const RecordMemberInfo &member,
