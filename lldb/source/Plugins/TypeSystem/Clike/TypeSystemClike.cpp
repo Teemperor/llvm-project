@@ -967,6 +967,24 @@ CompilerType TypeSystemClike::GetPointerType(opaque_compiler_type_t type) {
 }
 
 CompilerType
+TypeSystemClike::GetLValueReferenceType(opaque_compiler_type_t type) {
+  LockedType t = GetTypeForWrite(type);
+  if (!t)
+    return CompilerType();
+  return clike::Builder(*this).CreateReferenceType(GetCompilerType(t.get()),
+                                                   /*is_rvalue=*/false);
+}
+
+CompilerType
+TypeSystemClike::GetRValueReferenceType(opaque_compiler_type_t type) {
+  LockedType t = GetTypeForWrite(type);
+  if (!t)
+    return CompilerType();
+  return clike::Builder(*this).CreateReferenceType(GetCompilerType(t.get()),
+                                                   /*is_rvalue=*/true);
+}
+
+CompilerType
 TypeSystemClike::GetTypeForFormatters(opaque_compiler_type_t type) {
   // May allocate a fresh Pointer/ArrayType below, so this needs the write
   // lock.
@@ -1606,6 +1624,11 @@ llvm::Expected<ChildTypeInfo> TypeSystemClike::GetChildAtIndexImpl(
                            omit_empty_base_classes, ignore_array_bounds,
                            valobj);
 
+  if (t->IsReference())
+    return GetReferenceChild(t, exe_ctx, idx, transparent_pointers,
+                             omit_empty_base_classes, ignore_array_bounds,
+                             valobj);
+
   // An ObjC interface with no debug-info ivars is completed from the runtime
   // (into the scratch context); resolve children against that completed type.
   if (CompilerType rt = GetRuntimeCompletedObjCType(t, exe_ctx))
@@ -1637,6 +1660,42 @@ llvm::Expected<ChildTypeInfo> TypeSystemClike::GetChildAtIndexImpl(
   if (!field)
     return ChildTypeInfo();
   return GetFieldChild(t, *field, exe_ctx);
+}
+
+/// A reference is transparent, just like a pointer: expanding it either shows
+/// the referenced aggregate's members or the single referenced value.
+llvm::Expected<ChildTypeInfo> TypeSystemClike::GetReferenceChild(
+    clike::Type *t, ExecutionContext *exe_ctx, size_t idx,
+    bool transparent_pointers, bool omit_empty_base_classes,
+    bool ignore_array_bounds, ValueObject *valobj) {
+  clike::Type *pointee = t->GetPointeeType();
+
+  // As with pointers, only expand an already-complete referent transparently
+  // so that merely inspecting the reference doesn't force its completion.
+  if (transparent_pointers && pointee->IsAggregate() && pointee->IsComplete()) {
+    llvm::Expected<ChildTypeInfo> pointee_child = GetChildAtIndexImpl(
+        pointee, exe_ctx, idx, transparent_pointers, omit_empty_base_classes,
+        ignore_array_bounds, valobj);
+    if (pointee_child)
+      pointee_child->is_deref_of_parent = false;
+    return pointee_child;
+  }
+
+  if (idx != 0)
+    return ChildTypeInfo();
+  ChildTypeInfo child;
+  child.is_deref_of_parent = true;
+  if (const char *parent_name =
+          valobj ? valobj->GetName().GetCString() : nullptr) {
+    child.name.assign(1, '&');
+    child.name += parent_name;
+  }
+  // As for pointers, materializing the referent forces its completion.
+  CompleteTypeAssumingWriteLocked(pointee);
+  if (std::optional<uint64_t> byte_size = pointee->GetByteSize())
+    child.byte_size = *byte_size;
+  child.type = GetCompilerType(pointee);
+  return child;
 }
 
 ChildTypeInfo TypeSystemClike::GetBaseClassChild(const clike::BaseClass &base) {
@@ -1687,12 +1746,9 @@ ChildTypeInfo TypeSystemClike::GetFieldChild(clike::Type *t, const Field &field,
   return child;
 }
 
-/// A pointer is transparent, mirroring TypeSystemClang: when asked
-/// transparently, expanding it splices in the pointee aggregate's members
-/// instead of yielding a single deref child. Only an already-complete
-/// aggregate is expanded transparently so that merely inspecting a pointer
-/// doesn't force completion of an otherwise-lazy pointee; otherwise child 0 is
-/// the dereferenced value (which the DIL `ptr->member` path relies on).
+/// Like in TypeSystemClang, a transparent access to a pointer to a complete
+/// aggregate yields the pointee's members. Otherwise child 0 is the
+/// dereferenced value, which `ptr->member` in DIL relies on.
 llvm::Expected<ChildTypeInfo> TypeSystemClike::GetPointerChild(
     clike::Type *t, ExecutionContext *exe_ctx, size_t idx,
     bool transparent_pointers, bool omit_empty_base_classes,
@@ -1836,12 +1892,8 @@ size_t TypeSystemClike::GetIndexOfChildMemberWithNameImpl(
   if (CompilerType rt = GetRuntimeCompletedObjCType(t, /*exe_ctx=*/nullptr))
     return rt.GetTypeSystem()->GetIndexOfChildMemberWithName(
         rt.GetOpaqueQualType(), name, omit_empty_base_classes, child_indexes);
-  // A pointer forwards the lookup to its pointee (when that has named
-  // members), so that e.g. `ptr->member` resolves against the pointed-to
-  // record. A pointer is transparent (see GetNumChildren): its children are the
-  // pointee aggregate's members directly, with no intervening deref child, so
-  // recurse without pushing an index-0 deref step -- keeping the returned
-  // indices consistent with the child layout.
+  // Pointers and references forward the lookup to their pointee. A pointer is
+  // transparent (see GetNumChildren), so no index-0 deref step is pushed.
   if (t->GetPointeeType()) {
     clike::Type *pointee = t->GetNamedMemberPointee();
     if (!pointee)
@@ -2441,18 +2493,16 @@ bool TypeSystemClike::IsVectorType(opaque_compiler_type_t type,
 
 CompilerType
 TypeSystemClike::GetFullyUnqualifiedType(opaque_compiler_type_t type) {
-  // GetFullyUnqualifiedTypeImpl may allocate fresh Pointer/Array wrapper
-  // nodes, so this needs the write lock.
+  // GetFullyUnqualifiedTypeImpl may allocate fresh Pointer/Reference/Array
+  // wrapper nodes, so this needs the write lock.
   LockedType t = GetTypeForWrite(type);
   return GetCompilerType(GetFullyUnqualifiedTypeImpl(t.get()));
 }
 
 clike::Type *TypeSystemClike::GetFullyUnqualifiedTypeImpl(clike::Type *t) {
-  // Mirror TypeSystemClang::GetFullyUnqualifiedType: strip top-level
-  // cv-qualifiers, and recurse through pointers/arrays so their pointee/element
-  // is likewise fully unqualified (so `struct Foo * const` -> `struct Foo *`,
-  // and `const char *` -> `char *`). Other sugar (typedefs, elaborated
-  // spellings) is preserved.
+  // Like TypeSystemClang, strip top-level cv-qualifiers and recurse through
+  // pointers, references and arrays (`const char *` -> `char *`). Other sugar
+  // such as typedefs is preserved.
   if (!t)
     return t;
   // Strip any stacked top-level cv-qualifiers.
@@ -2465,6 +2515,17 @@ clike::Type *TypeSystemClike::GetFullyUnqualifiedTypeImpl(clike::Type *t) {
     if (stripped != pointee)
       return static_cast<clike::Type *>(
           builder.CreatePointerType(GetCompilerType(stripped))
+              .GetOpaqueQualType());
+    return t;
+  }
+  if (t->IsReference()) {
+    clike::Type *pointee = t->GetPointeeType();
+    clike::Type *stripped = GetFullyUnqualifiedTypeImpl(pointee);
+    if (stripped != pointee)
+      return static_cast<clike::Type *>(
+          builder
+              .CreateReferenceType(GetCompilerType(stripped),
+                                   t->IsRValueReference())
               .GetOpaqueQualType());
     return t;
   }
