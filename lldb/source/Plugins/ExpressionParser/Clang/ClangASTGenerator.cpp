@@ -449,6 +449,29 @@ void ClangASTGenerator::PopulateRecord(clang::RecordDecl *record_decl) {
 
   decl->startDefinition();
 
+  // Fields. DWARF does not emit unnamed/zero-width padding bitfields, so two
+  // named bitfields that share a storage unit can end up non-contiguous (a gap
+  // where the padding used to be). Clang's record-layout codegen requires the
+  // bitfields in a run to be bit-contiguous, so we synthesize an unnamed
+  // bitfield to fill such a gap. This is only needed when a bitfield starts
+  // mid-byte right after another bitfield: a byte-aligned bitfield begins a
+  // fresh access unit (no contiguity requirement), and a bitfield never starts
+  // mid-byte after a non-bitfield. Restricting to exactly this case avoids
+  // inserting spurious padding that would otherwise overlap in the lowering.
+  bool prev_is_bitfield = false;
+  uint64_t prev_bitfield_end = 0; // Bit offset just past the previous bitfield.
+
+  auto abs_bit_offset = [](const ct::Field *f) -> uint64_t {
+    uint64_t offset = f->GetByteOffset() * 8;
+    if (f->IsBitfield())
+      offset += f->GetBitfieldBitOffset();
+    return offset;
+  };
+
+  // Unnamed struct/union members, collected so their members can be promoted
+  // (C11 anonymous struct/union) after the field loop.
+  llvm::SmallVector<clang::FieldDecl *, 4> anon_fields;
+
   for (uint32_t i = 0; i < rec->GetNumFields(); ++i) {
     const ct::Field *field = rec->GetFieldAtIndex(i);
     clang::QualType field_qt = GenerateType(*ts, &field->GetType().Get());
@@ -458,10 +481,29 @@ void ClangASTGenerator::PopulateRecord(clang::RecordDecl *record_decl) {
     // this record, so it must be complete before we finalize the definition.
     EnsureComplete(field_qt);
 
-    uint64_t bit_offset = field->GetByteOffset() * 8;
+    const uint64_t this_offset = abs_bit_offset(field);
+
+    // Fill the gap left by an omitted padding bitfield between two bitfields in
+    // the same storage unit (see the comment above).
+    if (field->IsBitfield() && prev_is_bitfield && (this_offset % 8) != 0 &&
+        this_offset > prev_bitfield_end) {
+      uint64_t unnamed_bit_size = this_offset - prev_bitfield_end;
+      auto *pad =
+          clang::FieldDecl::CreateDeserialized(ast, clang::GlobalDeclID());
+      pad->setDeclContext(decl);
+      pad->setType(ast.IntTy);
+      llvm::APInt pad_width(ast.getIntWidth(ast.IntTy), unnamed_bit_size);
+      auto *pad_literal = clang::IntegerLiteral::Create(
+          ast, pad_width, ast.IntTy, clang::SourceLocation());
+      pad->setBitWidth(clang::ConstantExpr::Create(
+          ast, pad_literal, clang::APValue(llvm::APSInt(pad_width))));
+      pad->setAccess(clang::AS_public);
+      decl->addDecl(pad);
+      info.field_bit_offsets[pad] = prev_bitfield_end;
+    }
+
     clang::Expr *bit_width = nullptr;
     if (field->IsBitfield()) {
-      bit_offset += field->GetBitfieldBitOffset();
       llvm::APInt width(ast.getIntWidth(ast.IntTy),
                         field->GetBitfieldBitSize());
       clang::Expr *literal = clang::IntegerLiteral::Create(
@@ -479,7 +521,64 @@ void ClangASTGenerator::PopulateRecord(clang::RecordDecl *record_decl) {
       fd->setBitWidth(bit_width);
     fd->setAccess(clang::AS_public);
     decl->addDecl(fd);
-    info.field_bit_offsets[fd] = bit_offset;
+    info.field_bit_offsets[fd] = this_offset;
+
+    // A field with no name whose type is a struct/union is a C11 anonymous
+    // struct/union member; remember it so we can promote its members below.
+    if (field->GetName().GetName().empty() && field_qt->isRecordType())
+      anon_fields.push_back(fd);
+
+    prev_is_bitfield = field->IsBitfield();
+    if (field->IsBitfield())
+      prev_bitfield_end = this_offset + field->GetBitfieldBitSize();
+  }
+
+  // C11 anonymous struct/union member promotion: make the members of each
+  // unnamed struct/union member reachable directly on this record via
+  // IndirectFieldDecls, so clang name lookup resolves e.g. `n->foo` / `n->b`.
+  // (The frame-variable path handles this separately via
+  // TypeSystemClike::GetIndexOfChildMemberWithName.) Nested anonymous members
+  // already have their own IndirectFieldDecls -- built when EnsureComplete
+  // populated them above -- so extending those chains handles multiple levels.
+  for (clang::FieldDecl *anon : anon_fields) {
+    const auto *rt = anon->getType()->getAs<clang::RecordType>();
+    if (!rt)
+      continue;
+    clang::RecordDecl *nested = rt->getDecl()->getDefinition();
+    if (!nested)
+      continue;
+    for (clang::Decl *d : nested->decls()) {
+      llvm::SmallVector<clang::NamedDecl *, 4> chain;
+      chain.push_back(anon);
+      clang::DeclarationName member_name;
+      clang::QualType member_ty;
+      if (auto *nf = llvm::dyn_cast<clang::FieldDecl>(d)) {
+        // Skip unnamed nested fields (e.g. a nested anonymous member or
+        // padding); a nested anonymous member's own members are promoted via
+        // its IndirectFieldDecls, handled below.
+        if (!nf->getDeclName())
+          continue;
+        chain.push_back(nf);
+        member_name = nf->getDeclName();
+        member_ty = nf->getType();
+      } else if (auto *nifd = llvm::dyn_cast<clang::IndirectFieldDecl>(d)) {
+        for (clang::NamedDecl *link : nifd->chain())
+          chain.push_back(link);
+        member_name = nifd->getDeclName();
+        member_ty = nifd->getType();
+      } else {
+        continue;
+      }
+      auto **chain_arr = new (ast) clang::NamedDecl *[chain.size()];
+      for (size_t i = 0; i < chain.size(); ++i)
+        chain_arr[i] = chain[i];
+      auto *ifd = clang::IndirectFieldDecl::Create(
+          ast, decl, clang::SourceLocation(), member_name.getAsIdentifierInfo(),
+          member_ty, {chain_arr, chain.size()});
+      ifd->setAccess(clang::AS_public);
+      ifd->setImplicit();
+      decl->addDecl(ifd);
+    }
   }
 
   decl->completeDefinition();
@@ -577,8 +676,10 @@ bool ClangASTGenerator::LayoutRecord(
   // has no derivable alignment, so it is byte-aligned.
   alignment = rec->GetAlignmentInBits().value_or(8);
 
-  // Field offsets (in bits), as PopulateRecord recorded them for every field
-  // decl it added.
+  // Field offsets (in bits). PopulateRecord recorded the offset of every field
+  // decl it added -- including the synthetic unnamed bitfields -- so report
+  // those directly (a parallel walk of the cpp fields would miss the synthetic
+  // ones and misalign the rest).
   for (const clang::FieldDecl *fd : record_decl->fields()) {
     auto offset_it = info.field_bit_offsets.find(fd);
     if (offset_it != info.field_bit_offsets.end())
