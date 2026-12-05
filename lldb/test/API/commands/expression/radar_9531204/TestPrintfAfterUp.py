@@ -12,6 +12,7 @@ from lldbsuite.test import lldbutil
 @requireExpressionEvaluation
 class Radar9531204TestCase(TestBase):
     # rdar://problem/9531204
+    @add_test_categories(["typesystem-clike"])
     def test_expr_commands(self):
         """The evaluating printf(...) after break stop and then up a stack frame."""
         self.build()
