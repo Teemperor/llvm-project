@@ -25,9 +25,10 @@
 namespace lldb_private {
 namespace clike {
 
-/// An Objective-C class type (`@interface Foo`). Its instance variables
-/// (ivars) are modeled as record fields and its (single) superclass as its one
-/// base class, so it reuses the RecordType field/base-class machinery.
+/// An Objective-C class (`@interface Foo`), with ivars modeled as fields and
+/// the superclass as the one base class. DWARF ivar offsets are always 0, so
+/// stored offsets are only a fallback for the runtime's
+/// `OBJC_IVAR_$_Class.ivar` symbols (see TypeSystemClike::GetChildAtIndex).
 class ObjCInterfaceType
     : public llvm::RTTIExtends<ObjCInterfaceType, RecordType> {
 public:
