@@ -9,16 +9,19 @@ from lldbsuite.test import lldbutil
 
 class TestCase(TestBase):
     @no_debug_info_test
+    @add_test_categories(["typesystem-clike"])
     def test_fwd_decl(self):
         # Declare a forward decl and import it to the scratch AST.
         self.expect_expr("struct S; S *s = nullptr; s", result_type="S *")
 
     @no_debug_info_test
+    @add_test_categories(["typesystem-clike"])
     def test_struct(self):
         # Declare a struct and import it to the scratch AST.
         self.expect("expr struct S {}; S s; s", substrs=["= {}"])
 
     @no_debug_info_test
+    @add_test_categories(["typesystem-clike"])
     def test_struct_with_fwd_decl(self):
         # Import the forward decl to the scratch AST.
         self.expect_expr("struct S; S *s = nullptr; s", result_type="S *")
@@ -26,6 +29,7 @@ class TestCase(TestBase):
         self.expect("expr struct S {}; S s; s", substrs=["= {}"])
 
     @no_debug_info_test
+    @add_test_categories(["typesystem-clike"])
     def test_struct_with_fwd_decl_same_expr(self):
         # Test both a forward decl and a definition in one expression and
         # import them into the scratch AST.
