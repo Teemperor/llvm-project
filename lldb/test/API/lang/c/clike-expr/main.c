@@ -1,3 +1,6 @@
+typedef int myint;
+
 int main(void) {
-  return 0; // break here
+  myint local_myint = 7;
+  return local_myint; // break here
 }
