@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "DeclarationContext.h"
+#include "FunctionScope.h"
 #include "Identifier.h"
 #include "NamedType.h"
 #include "Type.h"
@@ -39,7 +40,10 @@ public:
   }
 
   std::string GetName() const override {
-    return QualifyName(&m_decl_context, this->GetUnqualifiedName().GetName());
+    llvm::StringRef name = this->GetUnqualifiedName().GetName();
+    if (llvm::isa<FunctionScope>(m_decl_context))
+      return name.str();
+    return QualifyName(&m_decl_context, name);
   }
 
   const DeclarationContext &GetDeclContext() const override {

@@ -30,11 +30,19 @@ namespace lldb_private::plugin::dwarf::clike_dwarf {
 /// from \p die's CU with DW_FORM_ref_addr.
 Declaration GetDIEDeclaration(const DWARFDIE &die);
 
-/// The fully-qualified name of a named type DIE, including enclosing namespace
-/// and class scopes (e.g. "std::__1::vector<int, std::__1::allocator<int> >")
-/// and reconstructed template arguments. Producing the scoped spelling is what
-/// lets type-name-based data formatters (such as libc++'s container summaries)
-/// match our types.
+/// Follow DW_AT_abstract_origin/DW_AT_specification from a DW_TAG_subprogram
+/// to the declaration that is nested in the function's semantic scope (e.g.
+/// the in-class declaration of an out-of-line member function definition).
+DWARFDIE GetFunctionDeclarationDIE(DWARFDIE function);
+
+/// Append the scope name of \p function for a type nested in a function-local
+/// class: its name without template arguments, followed by its parameter types
+/// (e.g. "tmpl_func(int)" for `tmpl_func<int>(int)`).
+void AppendFunctionScopeName(llvm::DWARFTypePrinter<DWARFDIE> &printer,
+                             llvm::raw_ostream &os, const DWARFDIE &function);
+
+/// The fully-qualified name of a named type DIE, including enclosing scopes
+/// and reconstructed template arguments.
 std::string GetDIEQualifiedName(const DWARFDIE &die);
 
 /// The unqualified spelling of a named type DIE, including template arguments
