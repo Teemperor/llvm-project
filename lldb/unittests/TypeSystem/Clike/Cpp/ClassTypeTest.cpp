@@ -36,6 +36,8 @@ TEST_F(ClassTypeTest, ClassDefaults) {
   EXPECT_EQ(record.GetBaseClassAtIndex(0), nullptr);
   EXPECT_EQ(record.GetNumTemplateArguments(), 0u);
   EXPECT_EQ(record.GetTemplateArgumentAtIndex(0), nullptr);
+  EXPECT_EQ(record.GetNumStaticDataMembers(), 0u);
+  EXPECT_EQ(record.GetStaticDataMemberAtIndex(0), nullptr);
   // A class is still a record, so RTTI sees it as both.
   Type *as_type = &record;
   EXPECT_TRUE(llvm::isa<RecordType>(as_type));
@@ -49,6 +51,23 @@ TEST_F(ClassTypeTest, PlainRecordIsNotAClass) {
   Type *as_type = &plain;
   EXPECT_FALSE(llvm::isa<ClassType>(as_type));
   EXPECT_EQ(plain.GetTypeClass(), lldb::eTypeClassOther);
+}
+
+// A static data member occupies no storage in the object: it either has a
+// mangled name to resolve an address through, or a compile-time constant.
+TEST_F(ClassTypeTest, StaticDataMember) {
+  RecordType int_type(Identifier(), global, Identifier());
+  StaticDataMember with_storage{ids.get("s"), TypeRef(int_type),
+                                ids.get("_ZN3Foo1sE"), std::nullopt};
+  EXPECT_FALSE(with_storage.HasConstValue());
+  EXPECT_EQ(with_storage.mangled_name.GetName(), "_ZN3Foo1sE");
+
+  StaticDataMember constant{ids.get("k"), TypeRef(int_type), Identifier(),
+                            /*const_value=*/42};
+  EXPECT_TRUE(constant.HasConstValue());
+  EXPECT_EQ(constant.const_value, std::optional<uint64_t>(42));
+  // A constant-only member has no storage, hence no mangled name.
+  EXPECT_TRUE(constant.mangled_name.GetName().empty());
 }
 
 // A template argument is a type argument, an integral value, or a

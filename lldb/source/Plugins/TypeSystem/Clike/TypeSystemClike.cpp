@@ -323,12 +323,55 @@ void TypeSystemClike::Terminate() {
 }
 
 ConstString TypeSystemClike::DeclGetName(void *opaque_decl) {
-  // TypeSystemClike doesn't hand out any CompilerDecls yet.
-  return ConstString();
+  // TypeSystemClike's CompilerDecls wrap a clike::Decl reference.
+  SharedLockedDecl decl = GetDeclForRead(opaque_decl);
+  if (!decl)
+    return ConstString();
+  return std::visit(
+      [](const auto *member) { return ConstString(member->name.GetName()); },
+      decl->payload);
+}
+
+ConstString TypeSystemClike::DeclGetMangledName(void *opaque_decl) {
+  SharedLockedDecl decl = GetDeclForRead(opaque_decl);
+  if (!decl)
+    return ConstString();
+  return std::visit(
+      [](const auto *member) {
+        return ConstString(member->mangled_name.GetName());
+      },
+      decl->payload);
 }
 
 CompilerType TypeSystemClike::GetTypeForDecl(void *opaque_decl) {
-  return CompilerType();
+  SharedLockedDecl decl = GetDeclForRead(opaque_decl);
+  if (!decl)
+    return CompilerType();
+  return std::visit(
+      [this](const auto *member) {
+        return GetCompilerType(&member->type.Get());
+      },
+      decl->payload);
+}
+
+Scalar TypeSystemClike::DeclGetConstantValue(void *opaque_decl) {
+  SharedLockedDecl decl = GetDeclForRead(opaque_decl);
+  if (!decl)
+    return Scalar();
+  const auto *const *member =
+      std::get_if<const clike::StaticDataMember *>(&decl->payload);
+  if (!member || !(*member)->HasConstValue())
+    return Scalar();
+  clike::Type *desugared = (*member)->type.Get().Desugar();
+  std::optional<uint64_t> byte_size = desugared->GetByteSize();
+  if (!byte_size)
+    return Scalar();
+  // Interpret the raw constant bits using the member type's signedness so a
+  // signed integral member (e.g. `static constexpr long = 47`) reads back
+  // correctly.
+  bool is_signed = desugared->GetEncoding() == lldb::eEncodingSint;
+  llvm::APInt value(*byte_size * 8, *(*member)->const_value, is_signed);
+  return Scalar(llvm::APSInt(value, !is_signed));
 }
 
 /// The name of the declaration context \p ctx as it appears in a qualified
@@ -1575,6 +1618,27 @@ CompilerType TypeSystemClike::GetFieldAtIndex(opaque_compiler_type_t type,
   if (is_bitfield_ptr)
     *is_bitfield_ptr = field->IsBitfield();
   return GetCompilerType(&field->GetType().Get());
+}
+
+CompilerDecl
+TypeSystemClike::GetStaticFieldWithName(opaque_compiler_type_t type,
+                                        llvm::StringRef name) {
+  LockedType tt = GetTypeForWrite(type);
+  if (!tt)
+    return CompilerDecl();
+  CompleteTypeAssumingWriteLocked(tt.get());
+  const clike::Type *record = Desugar(tt.get());
+  for (uint32_t i = 0, n = record->GetNumStaticDataMembers(); i < n; ++i) {
+    const clike::StaticDataMember *member =
+        record->GetStaticDataMemberAtIndex(i);
+    if (member->name.GetName() == name)
+      // The opaque decl wraps a clike::Decl; the Decl* query
+      // methods (DeclGetName / GetTypeForDecl / DeclGetConstantValue) interpret
+      // it.
+      return CompilerDecl(
+          this, const_cast<clike::Decl *>(m_context.GetOrCreateDecl(member)));
+  }
+  return CompilerDecl();
 }
 
 clike::Type *TypeSystemClike::GetObjCBaseClassBearingType(clike::Type *type) {
