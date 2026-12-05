@@ -23,12 +23,15 @@ add_lldb_library(lldbPluginExpressionParserClang
   CppModuleConfiguration.cpp
   CxxModuleHandler.cpp
   ExpressionDeclMap.cpp
+  Generator/ClangASTGenerator.cpp
+  Generator/ClangASTGeneratorTypes.cpp
   IRDynamicChecks.cpp
   IRForTarget.cpp
   InjectPointerSigningFixups.cpp
   Lookup/ClikeExpressionDeclMap.cpp
   Lookup/Materialization.cpp
   Lookup/SymbolLookup.cpp
+  Lookup/VariableLookup.cpp
   NameSearchContext.cpp
 
   DEPENDS
