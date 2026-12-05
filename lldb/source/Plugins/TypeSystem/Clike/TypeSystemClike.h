@@ -32,6 +32,8 @@ class DWARFASTParserClike;
 
 namespace lldb_private {
 
+class ObjCLanguageRuntime;
+
 /// A TypeSystem for C-like languages such as C, C++ and Objective-C.
 class TypeSystemClike : public TypeSystem {
   // LLVM RTTI support

@@ -28,6 +28,15 @@ namespace clike {
 /// An Objective-C class type (`@interface Foo`). Its instance variables
 /// (ivars) are modeled as record fields and its (single) superclass as its one
 /// base class, so it reuses the RecordType field/base-class machinery.
+///
+/// Unlike a C/C++ record, an ObjC ivar's byte offset is NOT reliably present in
+/// DWARF: the compiler emits 0 for every ivar (see the identical
+/// DW_AT_data_member_location values in the debug info). The authoritative
+/// offset lives in the Objective-C runtime -- specifically in the
+/// `OBJC_IVAR_$_Class.ivar` offset symbols -- and is resolved against a live
+/// process at value-inspection time (see
+/// TypeSystemClike::GetChildAtIndex). The field byte_offset stored
+/// here is therefore only a fallback.
 class ObjCInterfaceType
     : public llvm::RTTIExtends<ObjCInterfaceType, RecordType> {
 public:
