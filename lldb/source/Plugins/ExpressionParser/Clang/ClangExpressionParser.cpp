@@ -67,6 +67,7 @@
 #include "ClangHost.h"
 #include "ClangModulesDeclVendor.h"
 #include "ClangPersistentVariables.h"
+#include "ExpressionDeclMap.h"
 #include "IRDynamicChecks.h"
 #include "IRForTarget.h"
 #include "ModuleDependencyCollector.h"
@@ -1327,7 +1328,7 @@ ClangExpressionParser::ParseInternal(DiagnosticManager &diagnostic_manager,
     m_ast_context->setSema(&m_compiler->getSema());
   }
 
-  ClangExpressionDeclMap *decl_map = type_system_helper->DeclMap();
+  ExpressionDeclMap *decl_map = type_system_helper->DeclMap();
   if (decl_map) {
     decl_map->InstallCodeGenerator(&m_compiler->getASTConsumer());
     decl_map->InstallDiagnosticManager(diagnostic_manager);
@@ -1350,7 +1351,8 @@ ClangExpressionParser::ParseInternal(DiagnosticManager &diagnostic_manager,
       ast_context.setExternalSource(ast_source);
     }
     m_compiler->getSema().addExternalSource(ast_source_wrapper);
-    decl_map->InstallASTContext(*m_ast_context);
+    static_cast<ClangExpressionDeclMap *>(decl_map)->InstallASTContext(
+        *m_ast_context);
   }
 
   // Check that the ASTReader is properly attached to ASTContext and Sema.
@@ -1567,7 +1569,7 @@ lldb_private::Status ClangExpressionParser::DoPrepareForExecution(
 
   ClangExpressionHelper *type_system_helper =
       dyn_cast<ClangExpressionHelper>(m_expr.GetTypeSystemHelper());
-  ClangExpressionDeclMap *decl_map =
+  ExpressionDeclMap *decl_map =
       type_system_helper->DeclMap(); // result can be NULL
 
   if (decl_map) {
