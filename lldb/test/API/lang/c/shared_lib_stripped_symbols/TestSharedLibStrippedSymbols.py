@@ -17,6 +17,7 @@ class SharedLibStrippedTestCase(TestBase):
     # error: Couldn't allocate space for materialized struct: Couldn't malloc: address space is full
     # On 32 bit Arm Linux.
     @skipIf(archs=["arm$"])
+    @add_test_categories(["typesystem-clike"])
     def test_expr(self):
         """Test that types work when defined in a shared library and forward-declared in the main executable"""
         if "clang" in self.getCompiler() and "3.4" in self.getCompilerVersion():
@@ -36,6 +37,7 @@ class SharedLibStrippedTestCase(TestBase):
 
     @expectedFailureAll(oslist=["windows"])
     @unittest.expectedFailure  # llvm.org/PR36712
+    @add_test_categories(["typesystem-clike"])
     def test_frame_variable(self):
         """Test that types work when defined in a shared library and forward-declared in the main executable"""
         self.build()
