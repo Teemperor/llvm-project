@@ -1,0 +1,80 @@
+//===----------------------------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "ClangASTGenerator.h"
+
+#include "Plugins/TypeSystem/Clike/C/FunctionType.h"
+#include "Plugins/TypeSystem/Clike/Type.h"
+#include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
+
+#include "clang/AST/ASTContext.h"
+#include "clang/AST/Attr.h"
+#include "clang/AST/Decl.h"
+
+using namespace lldb_private;
+namespace ct = clike;
+using ct::Desugar;
+
+void ClangASTGenerator::BuildParams(clang::FunctionDecl *func,
+                                    clang::QualType function_qt,
+                                    const clike::FunctionType *clike_fn) {
+  const auto *proto = function_qt->getAs<clang::FunctionProtoType>();
+  if (!proto)
+    return;
+  llvm::SmallVector<clang::ParmVarDecl *, 4> params;
+  for (unsigned i = 0; i < proto->getNumParams(); ++i) {
+    auto *param =
+        clang::ParmVarDecl::CreateDeserialized(m_ast, clang::GlobalDeclID());
+    param->setDeclContext(func);
+    param->setType(proto->getParamType(i));
+    param->setStorageClass(clang::SC_None);
+    // Carry the parameter's declared name (if any) so clang diagnostics can
+    // refer to it by name.
+    if (clike_fn) {
+      llvm::StringRef pname = clike_fn->GetParameterNameAtIndex(i);
+      if (!pname.empty())
+        param->setDeclName(&m_ast.Idents.get(pname));
+    }
+    params.push_back(param);
+  }
+  func->setParams(params);
+}
+
+clang::FunctionDecl *
+ClangASTGenerator::GenerateFunction(llvm::StringRef name,
+                                    const CompilerType &function_clike_type,
+                                    llvm::StringRef asm_label) {
+  GenerationGuard guard(*this);
+  clang::QualType function_qt = Generate(function_clike_type);
+  if (function_qt.isNull() || !function_qt->getAs<clang::FunctionProtoType>())
+    return nullptr;
+  clang::ASTContext &ast = m_ast;
+  auto *clike_fn = llvm::dyn_cast_or_null<ct::FunctionType>(Desugar(
+      TypeSystemClike::GetClikeType(function_clike_type.GetOpaqueQualType())));
+  return BuildFunction(clang::DeclarationName(&ast.Idents.get(name)),
+                       function_qt, asm_label, clike_fn);
+}
+
+clang::FunctionDecl *ClangASTGenerator::BuildFunction(
+    clang::DeclarationName name, clang::QualType function_qt,
+    llvm::StringRef asm_label, const clike::FunctionType *clike_fn) {
+  clang::ASTContext &ast = m_ast;
+  clang::DeclContext *dc = ast.getTranslationUnitDecl();
+  auto *fd =
+      clang::FunctionDecl::CreateDeserialized(ast, clang::GlobalDeclID());
+  fd->setDeclContext(dc);
+  fd->setDeclName(name);
+  fd->setType(function_qt);
+  fd->setStorageClass(clang::SC_Extern);
+  fd->setConstexprKind(clang::ConstexprSpecKind::Unspecified);
+  if (!asm_label.empty())
+    fd->addAttr(clang::AsmLabelAttr::CreateImplicit(ast, asm_label));
+  BuildParams(fd, function_qt, clike_fn);
+  dc->addDecl(fd);
+  return fd;
+}

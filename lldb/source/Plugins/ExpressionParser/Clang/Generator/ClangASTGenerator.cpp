@@ -70,6 +70,8 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
     result = GenerateType(ts, elab->GetUnderlyingType());
   } else if (auto *en = llvm::dyn_cast<ct::EnumType>(&clike_type)) {
     result = GenerateEnumType(ts, *en, decl_ctx);
+  } else if (auto *fn = llvm::dyn_cast<ct::FunctionType>(&clike_type)) {
+    result = GenerateFunctionType(ts, *fn);
   } else {
     result = GenerateBuiltin(clike_type);
   }
