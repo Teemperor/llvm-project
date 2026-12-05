@@ -8,6 +8,7 @@ from lldbsuite.test import lldbutil
 
 
 class TestRealDefinition(TestBase):
+    @add_test_categories(["typesystem-clike"])
     def test_frame_var_after_stop_at_interface(self):
         """Test that we can find the implementation for an objective C type"""
         if self.getArchitecture() == "i386":
@@ -34,6 +35,7 @@ class TestRealDefinition(TestBase):
             substrs=["foo->_bar->_hidden_ivar = 0x"],
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test_frame_var_after_stop_at_implementation(self):
         """Test that we can find the implementation for an objective C type"""
         if self.getArchitecture() == "i386":
