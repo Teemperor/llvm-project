@@ -460,6 +460,19 @@ bool ClikeExpressionDeclMap::LookupType(
     decls.push_back(tdt->getDecl());
     return true;
   }
+  if (clang::TagDecl *tag = qt->getAsTagDecl()) {
+    // Same reasoning in the other direction: a debug-info type whose name is a
+    // template-id (`S<float>`) generates a ClassTemplateSpecializationDecl
+    // named by the bare template (`S`), so returning it for a lookup of the
+    // full spelling would again hand clang a decl it cannot file under the
+    // name it asked for. An identifier lookup for such a name is already
+    // rejected above (see FindExternalVisibleDecls); this keeps every other
+    // caller of LookupType honest too.
+    if (tag->getIdentifier() && tag->getName() != name.GetStringRef())
+      return false;
+    decls.push_back(tag);
+    return true;
+  }
   return false;
 }
 
