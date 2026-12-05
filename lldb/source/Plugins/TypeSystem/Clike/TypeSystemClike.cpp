@@ -58,6 +58,61 @@ using clike::Field;
 
 using clike::Desugar;
 
+static std::optional<int64_t>
+ReadVirtualBaseOffset(TypeSystemClike &ts, clike::Type *derived,
+                      const clike::BaseClass &base, ValueObject *valobj) {
+  if (!valobj)
+    return std::nullopt;
+  ExecutionContext exe_ctx(valobj->GetExecutionContextRef());
+  Process *process = exe_ctx.GetProcessPtr();
+  if (!process)
+    return std::nullopt;
+
+  // The vbase-offset-offset is recovered from the DWARF location expression on
+  // the inheritance DIE. Darwin's dsymutil strips that expression from the
+  // .dSYM; recomputing it from a synthesized Clang vtable layout arrives with
+  // ClangASTGenerator.
+  std::optional<uint64_t> vbase_offset_offset = base.GetVBaseOffsetOffset();
+  if (!vbase_offset_offset)
+    return std::nullopt;
+
+  // The vtable pointer sits at the start of the derived object. If the vbase
+  // is reached transparently through a pointer, `valobj` is that pointer and
+  // the object is its pointee.
+  lldb::addr_t obj_addr = LLDB_INVALID_ADDRESS;
+  if (valobj->IsPointerType()) {
+    ValueObject::AddrAndType ptr = valobj->GetPointerValue();
+    if (ptr.type != eAddressTypeLoad)
+      return std::nullopt;
+    obj_addr = ptr.address;
+  } else {
+    ValueObject::AddrAndType addr = valobj->GetAddressOf();
+    if (addr.type != eAddressTypeLoad)
+      return std::nullopt;
+    obj_addr = addr.address;
+  }
+  if (obj_addr == LLDB_INVALID_ADDRESS || obj_addr == 0)
+    return std::nullopt;
+
+  llvm::Expected<lldb::addr_t> vtable_ptr_or_err =
+      process->ReadPointerFromMemory(obj_addr);
+  if (!vtable_ptr_or_err) {
+    llvm::consumeError(vtable_ptr_or_err.takeError());
+    return std::nullopt;
+  }
+  const lldb::addr_t vtable_ptr = *vtable_ptr_or_err;
+  if (vtable_ptr == LLDB_INVALID_ADDRESS)
+    return std::nullopt;
+
+  Status err;
+  const uint32_t addr_size = process->GetAddressByteSize();
+  int64_t offset = process->ReadSignedIntegerFromMemory(
+      vtable_ptr - *vbase_offset_offset, addr_size, INT64_MAX, err);
+  if (err.Fail() || offset == INT64_MAX)
+    return std::nullopt;
+  return offset;
+}
+
 LLDB_PLUGIN_DEFINE(TypeSystemClike)
 
 char TypeSystemClike::ID;
@@ -1654,7 +1709,7 @@ llvm::Expected<ChildTypeInfo> TypeSystemClike::GetChildAtIndexImpl(
     if (omit_empty_base_classes && !base->GetType().Get().HasFields(complete))
       continue;
     if (visible_base_idx == idx)
-      return GetBaseClassChild(*base);
+      return GetBaseClassChild(t, *base, valobj);
     ++visible_base_idx;
   }
 
@@ -1700,7 +1755,9 @@ llvm::Expected<ChildTypeInfo> TypeSystemClike::GetReferenceChild(
   return child;
 }
 
-ChildTypeInfo TypeSystemClike::GetBaseClassChild(const clike::BaseClass &base) {
+ChildTypeInfo TypeSystemClike::GetBaseClassChild(clike::Type *t,
+                                                 const clike::BaseClass &base,
+                                                 ValueObject *valobj) {
   ChildTypeInfo child;
   // A base type recovered for an expression result can be a sugar wrapper
   // without a name of its own, so fall back to the display type name.
@@ -1710,6 +1767,19 @@ ChildTypeInfo TypeSystemClike::GetBaseClassChild(const clike::BaseClass &base) {
                                                 /*BaseOnly=*/false)
                      .GetString();
   child.byte_offset = base.GetByteOffset();
+  // A virtual base has no constant offset, so read it from the live object's
+  // vtable when possible. Otherwise fall back to byte_offset.
+  if (base.IsVirtual()) {
+    // ReadVirtualBaseOffset may build a Clang AST that calls back into our
+    // locking GetCompleteType, so release the lock around it. `t` and `base`
+    // stay valid as a completed record's bases never change.
+    m_mutex.unlock();
+    std::optional<int64_t> vbase_off =
+        ReadVirtualBaseOffset(*this, t, base, valobj);
+    m_mutex.lock();
+    if (vbase_off)
+      child.byte_offset = *vbase_off;
+  }
   if (std::optional<uint64_t> byte_size = base.GetType().Get().GetByteSize())
     child.byte_size = *byte_size;
   child.is_base_class = true;
