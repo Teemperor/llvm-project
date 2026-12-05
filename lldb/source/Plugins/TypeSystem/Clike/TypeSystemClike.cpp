@@ -294,6 +294,8 @@ static llvm::StringRef GetDeclContextName(const clike::DeclarationContext &ctx) 
     return ns->GetName().GetName();
   if (const auto *record = llvm::dyn_cast<clike::RecordType>(&ctx))
     return record->GetUnqualifiedName().GetName();
+  if (const auto *function = llvm::dyn_cast<clike::FunctionScope>(&ctx))
+    return function->GetName().GetName();
   return {};
 }
 
@@ -352,6 +354,8 @@ TypeSystemClike::DeclContextGetCompilerContext(void *opaque_decl_ctx) {
     if (const auto *record = llvm::dyn_cast<clike::RecordType>(cur))
       kind = record->IsUnion() ? CompilerContextKind::Union
                                : CompilerContextKind::ClassOrStruct;
+    else if (llvm::isa<clike::FunctionScope>(cur))
+      kind = CompilerContextKind::Function;
     context.push_back({kind, ConstString(GetDeclContextName(*cur))});
   }
   std::reverse(context.begin(), context.end());
@@ -360,8 +364,8 @@ TypeSystemClike::DeclContextGetCompilerContext(void *opaque_decl_ctx) {
 
 bool TypeSystemClike::DeclContextIsContainedInLookup(
     void *opaque_decl_ctx, void *other_opaque_decl_ctx) {
-  // Declaration contexts are unique per Context (namespaces are interned,
-  // records are types), so identity is pointer equality.
+  // Declaration contexts are unique per Context (namespaces and function
+  // scopes are interned, records are types), so identity is pointer equality.
   // The lookup of a namespace also transparently contains any inline namespace
   // nested (transitively through inline namespaces) inside it, so walk `other`
   // up through its inline-namespace parents looking for a match.

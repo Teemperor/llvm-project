@@ -3,6 +3,7 @@ add_lldb_library(lldbPluginTypeSystemClike PLUGIN
   BuiltinTypes.cpp
   Context.cpp
   DeclarationContext.cpp
+  FunctionScope.cpp
   Identifier.cpp
   LanguageOpts.cpp
   Locking.cpp

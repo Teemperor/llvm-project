@@ -30,6 +30,7 @@
 #include "Cpp/Namespace.h"
 #include "Cpp/ReferenceType.h"
 #include "DeclarationContext.h"
+#include "FunctionScope.h"
 #include "LanguageOpts.h"
 #include "ObjC/Interface.h"
 #include "Type.h"
@@ -203,10 +204,6 @@ public:
   void SetAnonymousStructOrUnion(RecordType &record) {
     record.SetIsAnonymousStructOrUnion(true);
   }
-  void SetAnonymousStructOrUnion(RecordType &record, const RecordType &parent) {
-    record.SetIsAnonymousStructOrUnion(true);
-    record.SetAnonymousParent(&parent);
-  }
   void SetArgPassingKind(RecordType &record, RecordType::ArgPassingKind kind) {
     record.SetArgPassingKind(kind);
   }
@@ -237,6 +234,13 @@ public:
   /// this Context. \p parent is null for a top-level namespace.
   const Namespace *GetNamespace(Identifier name, const Namespace *parent,
                                 bool is_inline);
+
+  /// Intern the scope of the function spelled \p name (see
+  /// FunctionScope::GetName) declared in \p parent. Deduplicated by
+  /// (parent, name), so all types declared in a function share one
+  /// FunctionScope instance owned by this Context.
+  const FunctionScope *GetFunctionScope(Identifier name,
+                                        const DeclarationContext *parent);
 
   /// Intern a name into this Context's IdentifierMap. All Identifiers used by
   /// types owned by this Context must be created here so that their backing
@@ -287,6 +291,12 @@ private:
   std::map<std::tuple<const Namespace *, llvm::StringRef, bool>,
            const Namespace *>
       m_namespace_map;
+  /// Interned function scopes, owned for the Context's lifetime, plus a dedup
+  /// map keyed by (parent, name).
+  std::vector<std::unique_ptr<FunctionScope>> m_function_scopes;
+  std::map<std::pair<const DeclarationContext *, llvm::StringRef>,
+           const FunctionScope *>
+      m_function_scope_map;
   /// Uniquing map for pointer types, keyed by (pointee type, is-block), so that
   /// two independently-formed `T *` are the same instance (needed for type
   /// equality) and a plain `T *` stays distinct from a block `T (^)`. See
