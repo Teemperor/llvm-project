@@ -5,6 +5,7 @@ from lldbsuite.test import lldbutil
 
 
 class ValueAPIVoidStarTestCase(TestBase):
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         self.build()
 
