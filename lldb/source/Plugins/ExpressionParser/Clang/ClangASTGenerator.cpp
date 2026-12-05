@@ -695,6 +695,26 @@ ClangASTGenerator::GenerateFunction(llvm::StringRef name,
                        function_qt, asm_label, clike_fn);
 }
 
+clang::FunctionDecl *
+ClangASTGenerator::GenerateGenericFunction(llvm::StringRef name) {
+  // Held while we synthesize (and add) the decl: adding a named decl to the
+  // external-visible TU makes clang look that same name up again, which without
+  // this guard would re-enter LookupSymbolFunction -> GenerateGenericFunction
+  // and recurse forever (IsGeneratingDecls() gates that re-entrant lookup off).
+  GenerationGuard guard(*this);
+  clang::ASTContext &ast = m_ast;
+  // A variadic function returning `__unknown_anytype`, mirroring
+  // NameSearchContext::AddGenericFunDecl for symbol-only callees. The
+  // expression must cast the result to a concrete type; the JIT binds the
+  // callee to the symbol's materialized address (no asm label).
+  clang::FunctionProtoType::ExtProtoInfo epi;
+  epi.Variadic = true;
+  clang::QualType func_qt = ast.getFunctionType(
+      ast.UnknownAnyTy, llvm::ArrayRef<clang::QualType>(), epi);
+  return BuildFunction(clang::DeclarationName(&ast.Idents.get(name)), func_qt,
+                       /*asm_label=*/{});
+}
+
 clang::FunctionDecl *ClangASTGenerator::BuildFunction(
     clang::DeclarationName name, clang::QualType function_qt,
     llvm::StringRef asm_label, const clike::FunctionType *clike_fn) {
