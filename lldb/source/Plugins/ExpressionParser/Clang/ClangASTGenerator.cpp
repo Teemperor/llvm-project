@@ -10,6 +10,7 @@
 
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
 #include "Plugins/TypeSystem/Clike/C/PointerType.h"
+#include "Plugins/TypeSystem/Clike/C/TypedefType.h"
 #include "Plugins/TypeSystem/Clike/Cpp/ReferenceType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
@@ -18,6 +19,7 @@
 #include "lldb/Utility/Log.h"
 
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/Decl.h"
 #include "llvm/ADT/StringSwitch.h"
 
 using namespace lldb_private;
@@ -37,7 +39,14 @@ static void noteReverse(llvm::DenseMap<void *, ct::Type *> &reverse,
   owner[clike_type] = &ts;
 }
 
+/// The name a named type is declared under in its clang DeclContext.
+static llvm::StringRef unqualifiedName(ct::Type *t) {
+  llvm::StringRef n = t->GetUnqualifiedName().GetName();
+  return n.empty() ? t->GetName().GetName() : n;
+}
+
 clang::QualType ClangASTGenerator::Generate(const CompilerType &clike_type) {
+  GenerationGuard guard(*this);
   if (!clike_type)
     return {};
   auto ts = clike_type.GetTypeSystem<TypeSystemClike>();
@@ -140,10 +149,16 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
   Log *log = GetLog(LLDBLog::Expressions);
   clang::QualType result;
 
+  // A named type (typedef) is declared in the translation unit under its
+  // unqualified spelling.
+  clang::DeclContext *decl_ctx = m_ast.getTranslationUnitDecl();
+
   if (auto *ptr = llvm::dyn_cast<ct::PointerType>(clike_type)) {
     result = GeneratePointerType(ts, ptr);
   } else if (auto *ref = llvm::dyn_cast<ct::ReferenceType>(clike_type)) {
     result = GenerateReferenceType(ts, ref);
+  } else if (auto *td = llvm::dyn_cast<ct::TypedefType>(clike_type)) {
+    result = GenerateTypedefType(ts, td, decl_ctx);
   } else if (auto *cv = llvm::dyn_cast<ct::CVQualifiedType>(clike_type)) {
     result = GenerateCVQualifiedType(ts, cv);
   } else {
@@ -181,6 +196,23 @@ ClangASTGenerator::GenerateReferenceType(TypeSystemClike &ts,
     return {};
   return ref->IsRValue() ? ast.getRValueReferenceType(pointee)
                          : ast.getLValueReferenceType(pointee);
+}
+
+clang::QualType
+ClangASTGenerator::GenerateTypedefType(TypeSystemClike &ts, ct::TypedefType *td,
+                                       clang::DeclContext *decl_ctx) {
+  clang::ASTContext &ast = m_ast;
+  clang::QualType underlying = GenerateType(ts, td->GetUnderlyingType());
+  if (underlying.isNull())
+    return {};
+  llvm::StringRef name = unqualifiedName(td);
+  auto *decl = clang::TypedefDecl::Create(
+      ast, decl_ctx, clang::SourceLocation(), clang::SourceLocation(),
+      &ast.Idents.get(name), ast.getTrivialTypeSourceInfo(underlying));
+  decl->setAccess(clang::AS_public);
+  decl_ctx->addDecl(decl);
+  return ast.getTypedefType(clang::ElaboratedTypeKeyword::None,
+                            /*Qualifier=*/std::nullopt, decl);
 }
 
 clang::QualType
