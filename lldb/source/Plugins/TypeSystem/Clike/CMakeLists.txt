@@ -9,6 +9,7 @@ add_lldb_library(lldbPluginTypeSystemClike PLUGIN
   RecordType.cpp
   ScratchTypeSystemClike.cpp
   SugarType.cpp
+  SymbolFileParser.cpp
   Type.cpp
   TypeName.cpp
   TypeSystemClike.cpp

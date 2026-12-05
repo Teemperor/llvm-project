@@ -11,8 +11,11 @@
 
 #include "Plugins/SymbolFile/DWARF/DWARFASTParser.h"
 #include "Plugins/SymbolFile/DWARF/DWARFDIE.h"
+#include "Plugins/TypeSystem/Clike/SymbolFileParser.h"
 
 #include "lldb/Utility/ConstString.h"
+
+#include "llvm/ADT/DenseMap.h"
 
 #include <memory>
 #include <mutex>
@@ -29,7 +32,8 @@ class ClikeRecordParser;
 /// Parses DWARF debug info into TypeSystemClike types.
 class DWARFASTParserClike
     : public llvm::RTTIExtends<DWARFASTParserClike,
-                               lldb_private::plugin::dwarf::DWARFASTParser> {
+                               lldb_private::plugin::dwarf::DWARFASTParser>,
+      public lldb_private::clike::SymbolFileParser {
 public:
   DWARFASTParserClike(lldb_private::TypeSystemClike &ts);
 
@@ -60,6 +64,9 @@ public:
       const lldb_private::plugin::dwarf::DWARFDIE &die,
       lldb_private::Type *type,
       const lldb_private::CompilerType &compiler_type) override;
+
+  // clike::SymbolFileParser interface.
+  void CompleteMemberFunctions(lldb_private::clike::Type &type) override;
 
   lldb_private::CompilerDecl GetDeclForUIDFromDWARF(
       const lldb_private::plugin::dwarf::DWARFDIE &die) override {
