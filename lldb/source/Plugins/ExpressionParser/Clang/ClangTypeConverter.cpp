@@ -313,6 +313,11 @@ CompilerType ClangTypeConverter::ConvertDerived(clang::QualType qt) {
   } else if (qt->isPointerType()) {
     if (CompilerType pointee = Convert(qt->getPointeeType()))
       return clike::Builder(m_target).CreatePointerType(pointee);
+  } else if (const auto *cx = qt->getAs<clang::ComplexType>()) {
+    // A complex value produced by the expression (e.g. `a + (1.0f + 2.0fi)`)
+    // maps back to a TypeSystemClike ComplexType over its mapped element.
+    if (CompilerType element = Convert(cx->getElementType()))
+      return clike::Builder(m_target).CreateComplexType(element);
   } else if (const auto *fpt = qt->getAs<clang::FunctionProtoType>()) {
     // A function type the parser formed (e.g. the pointee of a function-pointer
     // cast result). Rebuild it so a pointer to it can be sized/stored.

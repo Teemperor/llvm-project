@@ -10,6 +10,7 @@
 
 #include "Plugins/TypeSystem/Clike/C/ArrayType.h"
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
+#include "Plugins/TypeSystem/Clike/C/ComplexType.h"
 #include "Plugins/TypeSystem/Clike/C/ElaboratedType.h"
 #include "Plugins/TypeSystem/Clike/C/EnumType.h"
 #include "Plugins/TypeSystem/Clike/C/FunctionType.h"
@@ -468,6 +469,10 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
       epi.Variadic = fn->IsVariadic();
       result = ast.getFunctionType(ret, params, epi);
     }
+  } else if (auto *cx = llvm::dyn_cast<ct::ComplexType>(clike_type)) {
+    clang::QualType elem = GenerateType(ts, cx->GetElementType());
+    if (!elem.isNull())
+      result = ast.getComplexType(elem);
   } else {
     result = GenerateBuiltin(clike_type);
   }
