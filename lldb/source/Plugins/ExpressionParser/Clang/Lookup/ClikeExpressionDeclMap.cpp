@@ -233,8 +233,18 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
   if (sname.starts_with("$") && !sname.starts_with("$__lldb")) {
     if (LookupPersistentVariable(dc, ConstString(sname), decls))
       return true;
-    // Not a persistent variable: fall back to treating it as a register
-    // name (e.g. `$arg1`, `$pc`, `$sp`), mirroring ClangExpressionDeclMap.
+    // Don't service internal lookups during generation (see
+    // FindVisibleDeclsInNamespace).
+    if (IsGeneratingDecls())
+      return false;
+    // Not a persistent variable: maybe it's a persistent TYPE (`struct
+    // $foo`, a persistent typedef `$bar`) declared by an earlier
+    // expression.
+    if (LookupPersistentType(dc, ConstString(sname), decls))
+      return true;
+    // Not a persistent variable or type: fall back to treating it as a
+    // register name (e.g. `$arg1`, `$pc`, `$sp`), mirroring
+    // ClangExpressionDeclMap.
     return LookupRegister(dc, ConstString(sname), decls);
   }
   // A variable or type referenced by the expression (e.g. `x`, `g_global`
