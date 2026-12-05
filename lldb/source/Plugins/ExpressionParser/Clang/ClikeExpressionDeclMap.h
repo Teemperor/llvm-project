@@ -1,0 +1,114 @@
+//===----------------------------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef LLDB_SOURCE_PLUGINS_EXPRESSIONPARSER_CLANG_CLIKEEXPRESSIONDECLMAP_H
+#define LLDB_SOURCE_PLUGINS_EXPRESSIONPARSER_CLANG_CLIKEEXPRESSIONDECLMAP_H
+
+#include "ClangExpressionVariable.h"
+#include "ExpressionDeclMap.h"
+
+#include "lldb/Core/Value.h"
+#include "lldb/Expression/Materializer.h"
+#include "lldb/Target/ExecutionContext.h"
+#include "lldb/lldb-public.h"
+
+#include "llvm/ADT/SmallVector.h"
+
+namespace clang {
+class ASTContext;
+class DeclContext;
+class DeclarationName;
+class NamedDecl;
+} // namespace clang
+
+namespace lldb_private {
+
+/// Resolves external entities for a Clang-parsed expression out of the
+/// module-level TypeSystemClike (which has no Clang AST), and lays out the
+/// materialization struct / reports results.
+///
+/// This is the TypeSystemClike counterpart of ClangExpressionDeclMap. It does
+/// not inherit from it and never references TypeSystemClang: it acts as a
+/// clang::ExternalASTSource (through a proxy) and maps the expression's result
+/// type back onto a TypeSystemClike type stored in the scratch TypeSystemClike.
+class ClikeExpressionDeclMap : public ExpressionDeclMap {
+public:
+  ClikeExpressionDeclMap(
+      bool keep_result_in_memory,
+      Materializer::PersistentVariableDelegate *result_delegate,
+      const lldb::TargetSP &target);
+  ~ClikeExpressionDeclMap() override;
+
+  // ExpressionDeclMap
+  bool WillParse(ExecutionContext &exe_ctx,
+                 Materializer *materializer) override;
+  void DidParse() override;
+  void InstallCodeGenerator(clang::ASTConsumer *code_gen) override;
+  void InstallDiagnosticManager(DiagnosticManager &diag_manager) override;
+  void SetLookupsEnabled(bool enabled) override { m_lookups_enabled = enabled; }
+  llvm::IntrusiveRefCntPtr<clang::ExternalASTSource> CreateProxy() override;
+  CompilerType WrapType(clang::QualType qt) override;
+  bool AddPersistentVariable(const clang::NamedDecl *decl, ConstString name,
+                             TypeFromParser type, bool is_result,
+                             bool is_lvalue) override;
+  bool AddValueToStruct(const clang::NamedDecl *decl, ConstString name,
+                        llvm::Value *value, size_t size,
+                        lldb::offset_t alignment) override;
+  bool DoStructLayout() override;
+  bool GetStructInfo(uint32_t &num_elements, size_t &size,
+                     lldb::offset_t &alignment) override;
+  bool GetStructElement(const clang::NamedDecl *&decl, llvm::Value *&value,
+                        lldb::offset_t &offset, ConstString &name,
+                        uint32_t index) override;
+  lldb::addr_t GetSymbolAddress(ConstString name,
+                                lldb::SymbolType symbol_type) override;
+  bool IsClikeDeclMap() const override { return true; }
+
+  /// Give the map the parser's clang::ASTContext (called from
+  /// ClangExpressionParser::ParseInternal).
+  void InstallASTContext(clang::ASTContext &ast);
+
+  // Called by the ExternalASTSource proxy (see CreateProxy).
+  bool
+  FindExternalVisibleDecls(const clang::DeclContext *dc,
+                           clang::DeclarationName name,
+                           llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+  void StartTranslationUnit();
+
+private:
+  uint64_t GetParserID() const { return (uint64_t)this; }
+
+  const lldb::TargetSP m_target;
+  Materializer::PersistentVariableDelegate *m_result_delegate;
+  bool m_keep_result_in_memory;
+
+  clang::ASTContext *m_ast_context = nullptr;
+
+  /// Whether names the expression refers to are looked up at all. Turned off
+  /// for the self-contained decl maps of utility functions.
+  bool m_lookups_enabled = true;
+  ExecutionContext m_exe_ctx;
+  Materializer *m_materializer = nullptr;
+  clang::ASTConsumer *m_code_gen = nullptr;
+  DiagnosticManager *m_diagnostics = nullptr;
+  lldb::ByteOrder m_byte_order = lldb::eByteOrderInvalid;
+  uint32_t m_addr_byte_size = 0;
+
+  /// All entities that were looked up for the parser.
+  ExpressionVariableList m_found_entities;
+  /// All entities that need to be placed in the materialization struct.
+  ExpressionVariableList m_struct_members;
+
+  lldb::offset_t m_struct_alignment = 0;
+  size_t m_struct_size = 0;
+  bool m_struct_laid_out = false;
+};
+
+} // namespace lldb_private
+
+#endif // LLDB_SOURCE_PLUGINS_EXPRESSIONPARSER_CLANG_CLIKEEXPRESSIONDECLMAP_H

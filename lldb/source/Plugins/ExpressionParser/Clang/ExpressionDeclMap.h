@@ -37,8 +37,10 @@ class Materializer;
 /// resolve external entities, lay out the materialization struct and report
 /// results.
 ///
-/// This decouples those components from ClangExpressionDeclMap, which
-/// implements it on top of a TypeSystemClang and the ClangASTImporter.
+/// This decouples those components from any concrete implementation. The
+/// TypeSystemClang-backed ClangExpressionDeclMap implements it for the legacy
+/// path; ClikeExpressionDeclMap implements it for TypeSystemClike (which has no
+/// Clang AST) without depending on ClangExpressionDeclMap or TypeSystemClang.
 class ExpressionDeclMap {
 public:
   virtual ~ExpressionDeclMap();
@@ -58,7 +60,8 @@ public:
   virtual llvm::IntrusiveRefCntPtr<clang::ExternalASTSource> CreateProxy() = 0;
 
   /// [Used by IRForTarget] Wrap a QualType from the parser's ASTContext into a
-  /// CompilerType.
+  /// CompilerType. The legacy path wraps it in the parser's TypeSystemClang;
+  /// the TypeSystemClike path maps it back onto a TypeSystemClike type.
   virtual CompilerType WrapType(clang::QualType qt) = 0;
 
   /// [Used by IRForTarget] Add a persistent variable (including the result).
@@ -86,6 +89,11 @@ public:
   /// [Used by IRForTarget] Resolve a symbol address by name.
   virtual lldb::addr_t GetSymbolAddress(ConstString name,
                                         lldb::SymbolType symbol_type) = 0;
+
+  /// True for the TypeSystemClike-backed implementation
+  /// (ClikeExpressionDeclMap). Used by ClangExpressionParser to install the
+  /// parser's ASTContext with the right concrete type.
+  virtual bool IsClikeDeclMap() const { return false; }
 };
 
 } // namespace lldb_private
