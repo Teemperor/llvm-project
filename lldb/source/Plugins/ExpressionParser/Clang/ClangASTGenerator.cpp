@@ -8,7 +8,9 @@
 
 #include "ClangASTGenerator.h"
 
-#include "Plugins/TypeSystem/Clike/BuiltinTypes.h"
+#include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
+#include "Plugins/TypeSystem/Clike/C/PointerType.h"
+#include "Plugins/TypeSystem/Clike/Cpp/ReferenceType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
@@ -151,9 +153,32 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
     return clang::QualType::getFromOpaquePtr(cached->second);
 
   Log *log = GetLog(LLDBLog::Expressions);
+  clang::ASTContext &ast = m_ast;
   clang::QualType result;
-  if (llvm::isa<ct::BuiltinType>(clike_type))
+
+  if (auto *ptr = llvm::dyn_cast<ct::PointerType>(clike_type)) {
+    // A `void *` pointee is the `void` builtin, which maps to ast.VoidTy like
+    // any other.
+    clang::QualType pointee = GenerateType(ts, ptr->GetPointeeType());
+    if (!pointee.isNull())
+      result = ast.getPointerType(pointee);
+  } else if (auto *ref = llvm::dyn_cast<ct::ReferenceType>(clike_type)) {
+    clang::QualType pointee = GenerateType(ts, ref->GetPointeeType());
+    if (!pointee.isNull())
+      result = ref->IsRValue() ? ast.getRValueReferenceType(pointee)
+                               : ast.getLValueReferenceType(pointee);
+  } else if (auto *cv = llvm::dyn_cast<ct::CVQualifiedType>(clike_type)) {
+    clang::QualType underlying = GenerateType(ts, cv->GetUnderlyingType());
+    if (!underlying.isNull()) {
+      if (cv->IsConst())
+        underlying.addConst();
+      if (cv->IsVolatile())
+        underlying.addVolatile();
+      result = underlying;
+    }
+  } else {
     result = GenerateBuiltin(clike_type);
+  }
 
   if (result.isNull()) {
     LLDB_LOG(log, "ClangASTGenerator: failed to translate cpp type '{0}'",
