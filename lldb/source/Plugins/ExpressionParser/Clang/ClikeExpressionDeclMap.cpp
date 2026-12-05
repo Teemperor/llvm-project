@@ -14,6 +14,7 @@
 
 #include "lldb/Core/Module.h"
 #include "lldb/Core/ModuleList.h"
+#include "lldb/Expression/DiagnosticManager.h"
 #include "lldb/Expression/ExpressionVariable.h"
 #include "lldb/Symbol/Symbol.h"
 #include "lldb/Symbol/SymbolContext.h"
@@ -31,6 +32,7 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclarationName.h"
 #include "clang/Sema/ExternalSemaSource.h"
+#include "llvm/Support/FormatVariadic.h"
 
 using namespace lldb_private;
 using namespace lldb;
@@ -72,7 +74,12 @@ ClikeExpressionDeclMap::ClikeExpressionDeclMap(
     : m_target(target), m_result_delegate(result_delegate),
       m_keep_result_in_memory(keep_result_in_memory) {}
 
-ClikeExpressionDeclMap::~ClikeExpressionDeclMap() = default;
+ClikeExpressionDeclMap::~ClikeExpressionDeclMap() {
+  // The parser ID is this object's address, so parser vars left behind on the
+  // (target-owned) persistent variables would be picked up by a later decl
+  // map that happens to be allocated at the same address.
+  DidParse();
+}
 
 ClangASTGenerator &ClikeExpressionDeclMap::GetGenerator() {
   assert(m_ast_context && "parser AST context not installed yet");
@@ -105,6 +112,8 @@ bool ClikeExpressionDeclMap::WillParse(ExecutionContext &exe_ctx,
 
   Target *target = exe_ctx.GetTargetPtr();
   if (target) {
+    m_persistent_vars =
+        target->GetPersistentExpressionStateForLanguage(eLanguageTypeC);
     Process *process = exe_ctx.GetProcessPtr();
     if (process) {
       m_byte_order = process->GetByteOrder();
@@ -122,6 +131,13 @@ void ClikeExpressionDeclMap::DidParse() {
     if (ExpressionVariableSP var_sp = m_found_entities.GetVariableAtIndex(i))
       llvm::cast<ClangExpressionVariable>(var_sp.get())
           ->DisableParserVars(GetParserID());
+  }
+  if (!m_persistent_vars)
+    return;
+  for (size_t i = 0, e = m_persistent_vars->GetSize(); i != e; ++i) {
+    if (auto *pvar = llvm::dyn_cast_or_null<ClangExpressionVariable>(
+            m_persistent_vars->GetVariableAtIndex(i).get()))
+      pvar->DisableParserVars(GetParserID());
   }
 }
 
@@ -200,6 +216,10 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     CreateLocalVarsNamespace(dc, decls);
     return !decls.empty();
   }
+  // A persistent expression variable ($0, $1, $foo, ...) referenced by the
+  // expression, but not one of the internal $__lldb_* names.
+  if (sname.starts_with("$") && !sname.starts_with("$__lldb"))
+    return LookupPersistentVariable(dc, ConstString(sname), decls);
   // A local or global variable referenced by the expression (e.g. `x` or
   // `g_global`).
   if (!sname.starts_with("$")) {
@@ -356,6 +376,53 @@ bool ClikeExpressionDeclMap::LookupGlobalVariable(
   return false;
 }
 
+bool ClikeExpressionDeclMap::LookupPersistentVariable(
+    const clang::DeclContext *dc, ConstString name,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  Log *log = GetLog(LLDBLog::Expressions);
+  if (!m_persistent_vars)
+    return false;
+
+  lldb::ExpressionVariableSP pvar_sp = m_persistent_vars->GetVariable(name);
+  if (!pvar_sp)
+    return false;
+  auto *pvar = llvm::dyn_cast<ClangExpressionVariable>(pvar_sp.get());
+  if (!pvar)
+    return false;
+
+  CompilerType pvar_type = pvar->GetCompilerType();
+  if (!pvar_type || !pvar_type.GetTypeSystem<TypeSystemClike>())
+    return false;
+
+  clang::QualType qt = GetGenerator().Generate(pvar_type);
+  if (qt.isNull()) {
+    LLDB_LOG(log, "ClikeEDM: couldn't generate a parser type for pvar {0}",
+             name);
+    return false;
+  }
+
+  // Persistent variables are referenced through their storage, so hand out a
+  // reference-typed VarDecl (unless the variable is itself a reference).
+  clang::QualType var_qt =
+      qt->isReferenceType() ? qt : m_ast_context->getLValueReferenceType(qt);
+  auto *vd = clang::VarDecl::Create(
+      *m_ast_context, const_cast<clang::DeclContext *>(dc),
+      clang::SourceLocation(), clang::SourceLocation(),
+      &m_ast_context->Idents.get(name.GetStringRef()), var_qt, nullptr,
+      clang::SC_Static);
+  decls.push_back(vd);
+
+  // Bind the persistent variable (which lives in the persistent state, not in
+  // m_found_entities) to this decl so AddValueToStruct can materialize it.
+  pvar->EnableParserVars(GetParserID());
+  ClangExpressionVariable::ParserVars *parser_vars =
+      pvar->GetParserVars(GetParserID());
+  parser_vars->m_named_decl = vd;
+  parser_vars->m_llvm_value = nullptr;
+  parser_vars->m_lldb_value.Clear();
+  return true;
+}
+
 bool ClikeExpressionDeclMap::AddPersistentVariable(const clang::NamedDecl *decl,
                                                    ConstString name,
                                                    TypeFromParser type,
@@ -371,29 +438,80 @@ bool ClikeExpressionDeclMap::AddPersistentVariable(const clang::NamedDecl *decl,
     return false;
   }
 
-  if (!is_result || !m_materializer)
-    return false;
+  TypeFromUser user_type(type);
 
   // The expression result ($0, $1, ...) is materialized as a result variable in
   // the current expression's struct; the materializer wires up its storage.
-  TypeFromUser user_type(type);
-  Status err;
-  uint32_t offset = m_materializer->AddResultVariable(
-      user_type, is_lvalue, m_keep_result_in_memory, m_result_delegate, err);
-  if (!err.Success()) {
-    LLDB_LOG(log, "ClikeEDM: couldn't add result variable: {0}",
-             err.AsCString());
+  if (is_result && m_materializer) {
+    Status err;
+    uint32_t offset = m_materializer->AddResultVariable(
+        user_type, is_lvalue, m_keep_result_in_memory, m_result_delegate, err);
+    if (!err.Success()) {
+      LLDB_LOG(log, "ClikeEDM: couldn't add result variable: {0}",
+               err.AsCString());
+      return false;
+    }
+
+    auto *var = new ClangExpressionVariable(
+        m_exe_ctx.GetBestExecutionContextScope(), name, user_type, m_byte_order,
+        m_addr_byte_size);
+    m_found_entities.AddNewlyConstructedVariable(var);
+    var->EnableParserVars(GetParserID());
+    var->GetParserVars(GetParserID())->m_named_decl = decl;
+    var->EnableJITVars(GetParserID());
+    var->GetJITVars(GetParserID())->m_offset = offset;
+    return true;
+  }
+
+  // An explicitly-declared persistent variable ($foo = ...) lives in the
+  // persistent expression state so it survives across expression evaluations.
+  if (!m_persistent_vars)
+    return false;
+
+  // Reject a redefinition rather than silently shadowing the existing one.
+  if (m_persistent_vars->GetVariable(name)) {
+    if (m_diagnostics) {
+      std::string msg =
+          llvm::formatv("redefinition of persistent variable '{0}'", name)
+              .str();
+      m_diagnostics->AddDiagnostic(msg, lldb::eSeverityError,
+                                   DiagnosticOrigin::eDiagnosticOriginLLDB);
+    }
     return false;
   }
 
-  auto *var = new ClangExpressionVariable(
-      m_exe_ctx.GetBestExecutionContextScope(), name, user_type, m_byte_order,
-      m_addr_byte_size);
-  m_found_entities.AddNewlyConstructedVariable(var);
+  auto *var = llvm::cast<ClangExpressionVariable>(
+      m_persistent_vars
+          ->CreatePersistentVariable(m_exe_ctx.GetBestExecutionContextScope(),
+                                     name, user_type, m_byte_order,
+                                     m_addr_byte_size)
+          .get());
+  if (!var)
+    return false;
+
+  var->m_frozen_sp->SetHasCompleteType();
+
+  if (is_result)
+    var->m_flags |= ClangExpressionVariable::EVNeedsFreezeDry;
+  else
+    // Explicitly-declared persistent variables should persist.
+    var->m_flags |= ClangExpressionVariable::EVKeepInTarget;
+
+  if (is_lvalue) {
+    var->m_flags |= ClangExpressionVariable::EVIsProgramReference;
+  } else {
+    var->m_flags |= ClangExpressionVariable::EVIsLLDBAllocated;
+    var->m_flags |= ClangExpressionVariable::EVNeedsAllocation;
+  }
+
+  if (m_keep_result_in_memory)
+    var->m_flags |= ClangExpressionVariable::EVKeepInTarget;
+
+  LLDB_LOG(log, "ClikeEDM: created persistent variable {0} with flags {1:x}",
+           name, var->m_flags);
+
   var->EnableParserVars(GetParserID());
   var->GetParserVars(GetParserID())->m_named_decl = decl;
-  var->EnableJITVars(GetParserID());
-  var->GetJITVars(GetParserID())->m_offset = offset;
   return true;
 }
 
@@ -409,6 +527,14 @@ bool ClikeExpressionDeclMap::AddValueToStruct(const clang::NamedDecl *decl,
 
   ClangExpressionVariable *var = ClangExpressionVariable::FindVariableInList(
       m_found_entities, decl, GetParserID());
+  // A persistent variable ($0, $foo, ...) lives in the persistent state rather
+  // than in m_found_entities; look for it there.
+  bool is_persistent_variable = false;
+  if (!var && m_persistent_vars) {
+    var = ClangExpressionVariable::FindVariableInList(*m_persistent_vars, decl,
+                                                      GetParserID());
+    is_persistent_variable = true;
+  }
   if (!var)
     return false;
 
@@ -426,7 +552,11 @@ bool ClikeExpressionDeclMap::AddValueToStruct(const clang::NamedDecl *decl,
   if (m_materializer) {
     Status err;
     uint32_t member_offset = 0;
-    if (parser_vars->m_lldb_sym)
+    if (is_persistent_variable) {
+      lldb::ExpressionVariableSP var_sp(var->shared_from_this());
+      member_offset =
+          m_materializer->AddPersistentVariable(var_sp, nullptr, err);
+    } else if (parser_vars->m_lldb_sym)
       member_offset = m_materializer->AddSymbol(*parser_vars->m_lldb_sym, err);
     else if (const RegisterInfo *reg_info = var->GetRegisterInfo())
       member_offset = m_materializer->AddRegister(*reg_info, err);
