@@ -11,6 +11,7 @@ class TestRedefinitionsInInlines(TestBase):
     @skipIf(compiler="clang", compiler_version=["<", "3.5"])
     @skipIfWasm  # no expression evaluation
     @expectedFailureAll(debug_info=["pdb"], bugnumber="llvm.org/pr149498")
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         self.source = "main.c"
         self.build()
