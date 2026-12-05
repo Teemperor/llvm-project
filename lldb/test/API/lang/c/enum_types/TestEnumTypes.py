@@ -14,6 +14,7 @@ class EnumTypesTestCase(TestBase):
         self.line = line_number("main.c", "// Set break point at this line.")
 
     @requireExpressionEvaluation
+    @add_test_categories(["typesystem-clike"])
     def test_command_line(self):
         """Test 'image lookup -t enum_test_days' and check for correct display and enum value printing."""
         self.build()

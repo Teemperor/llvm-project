@@ -49,6 +49,10 @@ private:
   /// Returns an invalid CompilerType for a builtin kind we don't model.
   CompilerType ConvertBuiltin(const clang::BuiltinType *bt);
 
+  /// Rebuild a record the parser defined itself in the target from the clang
+  /// record's layout. A forward declaration becomes an incomplete record.
+  CompilerType ConvertRecord(const clang::RecordType *rt);
+
   /// Rebuild a typedef the parser defined itself (e.g. a persistent typedef,
   /// `typedef int $bar`, which has no clike counterpart) as a TypeSystemClike
   /// TypedefType aliasing the recursively-converted underlying type.
