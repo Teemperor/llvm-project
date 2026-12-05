@@ -11,6 +11,7 @@
 
 #include "lldb/Target/Target.h"
 #include "clang/Sema/SemaConsumer.h"
+#include "llvm/ADT/ArrayRef.h"
 
 namespace clang {
 class CompoundStmt;
@@ -100,6 +101,18 @@ public:
 
   /// The parse has succeeded, so record its persistent decls
   void CommitPersistentDecls();
+
+  /// The persistent decls collected while transforming this parse's AST.
+  /// Exposed so ClangUserExpressionHelper::CommitPersistentDecls can do the
+  /// TypeSystemClike-specific part, which needs the ClikeExpressionDeclMap's
+  /// ClangASTGenerator.
+  llvm::ArrayRef<clang::NamedDecl *> GetPersistentDecls() const {
+    return m_decls;
+  }
+
+  /// The clang::ASTContext this parse used (valid for the object's whole
+  /// lifetime once Initialize has run).
+  clang::ASTContext &GetASTContext() const { return *m_ast_context; }
 
 private:
   /// Hunt the given Decl for FunctionDecls named $__lldb_expr, recursing as
