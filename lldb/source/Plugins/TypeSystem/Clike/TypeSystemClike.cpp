@@ -746,6 +746,16 @@ void TypeSystemClike::CompleteMemberFunctionsAssumingWriteLocked(
   clike::Type *record = Desugar(type);
   if (record->AreMemberFunctionsParsed())
     return;
+  // Like completion, parsing the member functions of a type another instance
+  // owns needs that instance's DWARF parser (see
+  // CompleteTypeAssumingWriteLocked).
+  if (TypeSystemClike *owner = GetOwningTypeSystem(*record);
+      owner && owner != this) {
+    assert(clike::HeldModeByThisThread(owner).value_or(false) &&
+           "reached a type owned by an instance this query did not write-lock "
+           "-- see TypeSystemClike::GetLockOrder");
+    return owner->CompleteMemberFunctionsAssumingWriteLocked(record);
+  }
   // Member functions live on the completed record, and the DWARF parser learns
   // the record's defining DIE while completing it, so complete it first.
   CompleteTypeAssumingWriteLocked(record);
@@ -1008,11 +1018,12 @@ TypeSystemClike::GetNumMemberFunctions(lldb::opaque_compiler_type_t type) {
   LockedType tt = GetTypeForWrite(type);
   if (!tt)
     return 0;
-  // ObjC methods of an interface (reached through a pointer, as always for
-  // ObjC). They are parsed lazily.
+  // Member functions of a record; ObjC methods of an interface (reached through
+  // a pointer, as always for ObjC). They are parsed lazily. A record has one or
+  // the other, never both, so at most one of the counts is nonzero.
   clike::Type *bearer = GetObjCBaseClassBearingType(tt.get());
   CompleteMemberFunctionsAssumingWriteLocked(bearer);
-  return bearer->GetNumObjCMethods();
+  return bearer->GetNumObjCMethods() + bearer->GetNumMemberFunctions();
 }
 
 TypeMemberFunctionImpl
@@ -1021,7 +1032,8 @@ TypeSystemClike::GetMemberFunctionAtIndex(lldb::opaque_compiler_type_t type,
   LockedType tt = GetTypeForWrite(type);
   if (!tt)
     return TypeMemberFunctionImpl();
-  // Objective-C methods of an interface (possibly reached via a pointer).
+  // Objective-C methods of an interface (possibly reached via a pointer), or
+  // member functions of a record (see GetNumMemberFunctions).
   clike::Type *bearer = GetObjCBaseClassBearingType(tt.get());
   CompleteMemberFunctionsAssumingWriteLocked(bearer);
   if (const clike::ObjCMethod *method = bearer->GetObjCMethodAtIndex(idx)) {
@@ -1038,7 +1050,30 @@ TypeSystemClike::GetMemberFunctionAtIndex(lldb::opaque_compiler_type_t type,
     return TypeMemberFunctionImpl(GetCompilerType(&method->type.Get()),
                                   CompilerDecl(), name, kind);
   }
-  return TypeMemberFunctionImpl();
+
+  const clike::MemberFunction *method = bearer->GetMemberFunctionAtIndex(idx);
+  if (!method)
+    return TypeMemberFunctionImpl();
+
+  lldb::MemberFunctionKind kind;
+  switch (method->kind) {
+  case clike::MemberFunctionKind::Constructor:
+    kind = lldb::eMemberFunctionKindConstructor;
+    break;
+  case clike::MemberFunctionKind::Destructor:
+    kind = lldb::eMemberFunctionKindDestructor;
+    break;
+  case clike::MemberFunctionKind::Method:
+    kind = method->is_static ? lldb::eMemberFunctionKindStaticMethod
+                             : lldb::eMemberFunctionKindInstanceMethod;
+    break;
+  }
+  // Hand out a tagged Decl so GetMangledName/GetDemangledName can recover the
+  // linkage name; the (return/argument) types come from the function type.
+  CompilerDecl decl(
+      this, const_cast<clike::Decl *>(m_context.GetOrCreateDecl(method)));
+  return TypeMemberFunctionImpl(GetCompilerType(&method->type.Get()), decl,
+                                method->name.GetName().str(), kind);
 }
 
 CompilerType
@@ -2301,6 +2336,39 @@ void TypeSystemClike::AppendMemberDeclAssumingWriteLocked(
   s << dims;
 }
 
+// Append a clang-like member-function declaration ("<ret> <name>(<params>)
+// <cv-qualifiers> <ref-qualifier>;") for a record's method, mirroring how
+// clang::RecordDecl::print renders a CXXMethodDecl. Reuses BuildFunctionName's
+// return-type/parameter rendering.
+static void AppendMemberFunctionDecl(Stream &s,
+                                     const clike::MemberFunction &m) {
+  using namespace clike;
+  if (m.is_static)
+    s << "static ";
+  clike::Type &fn = m.type.Get();
+  std::string name = m.name.GetName().str();
+  if (fn.IsFunction()) {
+    s << clike::BuildFunctionName(&fn, name);
+  } else {
+    s << name << "()";
+  }
+  if (m.is_const)
+    s << " const";
+  if (m.is_volatile)
+    s << " volatile";
+  switch (m.ref_qualifier) {
+  case RefQualifier::None:
+    break;
+  case RefQualifier::LValue:
+    s << " &";
+    break;
+  case RefQualifier::RValue:
+    s << " &&";
+    break;
+  }
+  s.PutCString(";\n");
+}
+
 void TypeSystemClike::DumpTypeDescription(lldb::opaque_compiler_type_t type,
                                           Stream &s,
                                           lldb::DescriptionLevel level) {
@@ -2383,6 +2451,11 @@ void TypeSystemClike::DumpTypeDescription(lldb::opaque_compiler_type_t type,
       if (field->IsBitfield())
         s.Printf(" : %u", field->GetBitfieldBitSize());
       s.PutCString(";\n");
+    }
+    CompleteMemberFunctionsAssumingWriteLocked(t);
+    for (uint32_t i = 0, e = t->GetNumMemberFunctions(); i != e; ++i) {
+      s.PutCString("    ");
+      AppendMemberFunctionDecl(s, *t->GetMemberFunctionAtIndex(i));
     }
     s.PutCString("}");
     return;
