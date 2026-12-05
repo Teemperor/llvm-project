@@ -114,6 +114,12 @@ private:
   bool LookupLocalVariable(const clang::DeclContext *dc, ConstString name,
                            llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
+  /// Resolve free functions named \p name and generate FunctionDecls (with asm
+  /// labels) for them so an expression can call them. Generated decls are
+  /// placed in \p dc.
+  bool LookupFunctions(const clang::DeclContext *dc, ConstString name,
+                       llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
   /// Look up a global (or file-static) variable named \p name and create a
   /// VarDecl referencing its storage, mirroring LookupLocalVariable.
   bool LookupGlobalVariable(const clang::DeclContext *dc, ConstString name,
