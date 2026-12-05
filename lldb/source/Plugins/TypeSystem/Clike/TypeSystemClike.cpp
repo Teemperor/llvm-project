@@ -9,6 +9,8 @@
 #include "TypeSystemClike.h"
 #include "TypeName.h"
 
+#include "Plugins/LanguageRuntime/ObjC/ObjCLanguageRuntime.h"
+
 #include "lldb/Core/DumpDataExtractor.h"
 #include "lldb/Core/Module.h"
 #include "lldb/Core/PluginManager.h"
@@ -906,6 +908,27 @@ TypeSystemClike::GetFloatTypeSemantics(size_t byte_size, lldb::Format format) {
   return m_context.GetLanguageOpts().GetFloatTypeSemantics(byte_size, format);
 }
 
+// The DWARF byte size of an ObjC class can be missing or too small, e.g. when
+// another image adds hidden ivars to a superclass, so prefer the runtime's
+// instance size.
+static std::optional<uint64_t>
+GetObjCRuntimeInstanceByteSize(const clike::Type &t, Process *process) {
+  if (!process)
+    return std::nullopt;
+  ObjCLanguageRuntime *objc_runtime = ObjCLanguageRuntime::Get(*process);
+  if (!objc_runtime)
+    return std::nullopt;
+  ConstString class_name(t.GetName());
+  ObjCLanguageRuntime::ClassDescriptorSP descriptor =
+      objc_runtime->GetClassDescriptorFromClassName(class_name);
+  if (!descriptor)
+    return std::nullopt;
+  uint64_t instance_size = descriptor->GetInstanceSize();
+  if (instance_size == 0)
+    return std::nullopt;
+  return instance_size;
+}
+
 llvm::Expected<uint64_t>
 TypeSystemClike::GetBitSize(lldb::opaque_compiler_type_t type,
                             ExecutionContextScope *exe_scope) {
@@ -913,6 +936,13 @@ TypeSystemClike::GetBitSize(lldb::opaque_compiler_type_t type,
   if (!tt)
     return llvm::createStringError("invalid type");
   const clike::Type *t = Desugar(tt.get());
+  if (t->IsObjCInterface() && exe_scope) {
+    if (lldb::ProcessSP process_sp = exe_scope->CalculateProcess()) {
+      if (std::optional<uint64_t> instance_size =
+              GetObjCRuntimeInstanceByteSize(*t, process_sp.get()))
+        return *instance_size * 8;
+    }
+  }
   if (std::optional<uint64_t> byte_size = t->GetByteSize())
     return *byte_size * 8;
   // Like TypeSystemClang, function types have size 0 instead of an error, so
@@ -1260,7 +1290,7 @@ llvm::Expected<ChildTypeInfo> TypeSystemClike::GetChildAtIndexImpl(
   const Field *field = t->GetFieldAtIndex(idx - visible_base_idx);
   if (!field)
     return ChildTypeInfo();
-  return GetFieldChild(*field);
+  return GetFieldChild(*t, *field, exe_ctx);
 }
 
 ChildTypeInfo TypeSystemClike::GetBaseClassChild(const clike::BaseClass &base) {
@@ -1275,10 +1305,63 @@ ChildTypeInfo TypeSystemClike::GetBaseClassChild(const clike::BaseClass &base) {
   return child;
 }
 
-ChildTypeInfo TypeSystemClike::GetFieldChild(const Field &field) {
+// Lays out the ivars like clang's non-fragile Objective-C ABI does: after the
+// superclass's instance, each at its natural alignment.
+std::optional<uint64_t>
+TypeSystemClike::GetObjCIvarByteOffsetFromLayout(clike::Type &t,
+                                                 const Field &field) {
+  uint64_t offset = 0;
+  if (const clike::BaseClass *super = t.GetBaseClassAtIndex(0)) {
+    clike::Type &super_type = super->GetType().Get();
+    CompleteTypeAssumingWriteLocked(super_type);
+    std::optional<uint64_t> super_size = super_type.Desugar()->GetByteSize();
+    if (!super_size)
+      return std::nullopt;
+    offset = *super_size;
+  }
+  for (uint32_t i = 0, e = t.GetNumFields(); i != e; ++i) {
+    const Field *ivar = t.GetFieldAtIndex(i);
+    if (ivar->IsBitfield())
+      return std::nullopt;
+    clike::Type &ivar_type = ivar->GetType().Get();
+    CompleteForAlignmentAssumingWriteLocked(ivar_type);
+    std::optional<uint64_t> size = ivar_type.Desugar()->GetByteSize();
+    std::optional<uint64_t> align = ivar_type.Desugar()->GetAlignmentInBits();
+    if (!size || !align)
+      return std::nullopt;
+    offset = llvm::alignTo(offset, std::max<uint64_t>(*align / 8, 1));
+    if (ivar == &field)
+      return offset;
+    offset += *size;
+  }
+  return std::nullopt;
+}
+
+ChildTypeInfo TypeSystemClike::GetFieldChild(clike::Type &t, const Field &field,
+                                             ExecutionContext *exe_ctx) {
   ChildTypeInfo child;
   child.name = field.GetName().GetName().str();
   child.byte_offset = field.GetByteOffset();
+  // An Objective-C ivar's byte offset is not reliably encoded in DWARF (the
+  // compiler emits 0 for every ivar); the authoritative offset lives in the
+  // ObjC runtime's `OBJC_IVAR_$_Class.ivar` symbols. Resolve it against the
+  // live process when possible. Otherwise recompute the compiler's layout.
+  if (t.IsObjCInterface()) {
+    std::optional<uint64_t> ivar_offset;
+    Process *process = exe_ctx ? exe_ctx->GetProcessPtr() : nullptr;
+    if (ObjCLanguageRuntime *objc_runtime =
+            process ? ObjCLanguageRuntime::Get(*process) : nullptr) {
+      CompilerType parent_type = GetCompilerType(&t);
+      size_t runtime_offset = objc_runtime->GetByteOffsetForIvar(
+          parent_type, field.GetName().GetName().str().c_str());
+      if (runtime_offset != static_cast<size_t>(LLDB_INVALID_IVAR_OFFSET))
+        ivar_offset = runtime_offset;
+    }
+    if (!ivar_offset && child.byte_offset == 0)
+      ivar_offset = GetObjCIvarByteOffsetFromLayout(t, field);
+    if (ivar_offset)
+      child.byte_offset = *ivar_offset;
+  }
   if (std::optional<uint64_t> byte_size = field.GetType().Get().GetByteSize())
     child.byte_size = *byte_size;
   if (field.IsBitfield()) {
@@ -1327,7 +1410,15 @@ llvm::Expected<ChildTypeInfo> TypeSystemClike::GetPointerChild(
   // (this is the explicit access that is allowed to force completion of an
   // otherwise-lazy pointee).
   CompleteTypeAssumingWriteLocked(pointee);
-  std::optional<uint64_t> byte_size = pointee.GetByteSize();
+  clike::Type &desugared_pointee = *pointee.Desugar();
+  // As in GetBitSize, prefer the runtime's size for an ObjC class, as its
+  // DWARF size may be missing and the pointee would look incomplete.
+  std::optional<uint64_t> byte_size;
+  if (desugared_pointee.IsObjCInterface() && exe_ctx)
+    byte_size = GetObjCRuntimeInstanceByteSize(desugared_pointee,
+                                               exe_ctx->GetProcessPtr());
+  if (!byte_size)
+    byte_size = pointee.GetByteSize();
   if (!byte_size)
     return llvm::createStringError(
         "incomplete type \"" + GetDisplayTypeNameAssumingWriteLocked(pointee) +
@@ -1760,7 +1851,10 @@ void TypeSystemClike::Dump(llvm::raw_ostream &output, llvm::StringRef filter,
 
 bool TypeSystemClike::IsRuntimeGeneratedType(
     lldb::opaque_compiler_type_t type) {
-  return false;
+  // An Objective-C class's layout (ivar offsets) is provided by the ObjC
+  // runtime rather than being fixed by the debug info.
+  SharedLockedType t = GetTypeForRead(type);
+  return t && Desugar(t.get())->IsObjCInterface();
 }
 
 bool TypeSystemClike::IsPointerOrReferenceType(
