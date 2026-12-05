@@ -454,6 +454,10 @@ void ASTResultSynthesizer::CommitPersistentDecls() {
 
   lldb::TypeSystemClangSP scratch_ts_sp = ScratchTypeSystemClang::GetForTarget(
       m_target, m_ast_context->getLangOpts());
+  // Without a scratch TypeSystemClang (TypeSystemClike owns the target's
+  // persistent state) there is nowhere to deport top-level decls to.
+  if (!scratch_ts_sp)
+    return;
 
   for (clang::NamedDecl *decl : m_decls) {
     StringRef name = decl->getName();
