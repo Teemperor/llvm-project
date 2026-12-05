@@ -88,6 +88,11 @@ public:
                                         const CompilerType &function_clike_type,
                                         llvm::StringRef asm_label);
 
+  /// Build a variadic `__unknown_anytype ()` FunctionDecl for a code symbol
+  /// without debug info. The expression must cast the call; the JIT resolves
+  /// the callee by the symbol's load address. Returns null on failure.
+  clang::FunctionDecl *GenerateGenericFunction(llvm::StringRef name);
+
   /// True while this generator is synthesizing decls. Adding decls to the
   /// translation unit triggers reentrant external lookups, which callers can
   /// skip while this is set (see
