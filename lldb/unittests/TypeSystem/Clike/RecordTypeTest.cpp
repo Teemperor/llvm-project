@@ -84,16 +84,17 @@ TEST(RecordTypeTest, Unnamed) {
   Context context{llvm::cantFail(
       LanguageOpts::Create(llvm::Triple("x86_64-pc-linux-gnu")))};
   const DeclarationContext &global = context.GetGlobalScope();
-  RecordType &s = context.CreateRecordType(global, "", /*byte_size=*/4);
+  RecordType &s = context.CreateRecordType(global, "", /*byte_size=*/4,
+                                           /*is_cpp_class=*/false);
   EXPECT_TRUE(s.IsUnnamed());
   EXPECT_EQ(s.GetName(), "(unnamed struct)");
-  EXPECT_EQ(
-      context.CreateRecordType(global, "", 4, /*is_union=*/true).GetName(),
-      "(unnamed union)");
+  EXPECT_EQ(context.CreateRecordType(global, "", 4, false, /*is_union=*/true)
+                .GetName(),
+            "(unnamed union)");
   EXPECT_EQ(context
-                .CreateRecordType(global, "", 4, /*is_union=*/false,
+                .CreateRecordType(global, "", 4, false, /*is_union=*/false,
                                   /*is_class_keyword=*/true)
                 .GetName(),
             "(unnamed class)");
-  EXPECT_FALSE(context.CreateRecordType(global, "Foo", 4).IsUnnamed());
+  EXPECT_FALSE(context.CreateRecordType(global, "Foo", 4, false).IsUnnamed());
 }
