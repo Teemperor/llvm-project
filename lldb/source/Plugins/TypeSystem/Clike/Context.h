@@ -26,6 +26,7 @@
 #include "C/PtrAuthType.h"
 #include "C/StructType.h"
 #include "C/TypedefType.h"
+#include "Cpp/ClassType.h"
 #include "Cpp/Namespace.h"
 #include "Cpp/ReferenceType.h"
 #include "DeclarationContext.h"
@@ -100,17 +101,21 @@ public:
     return builtin_types.MatchByName(name);
   }
 
-  /// Create a record type. \p is_class_keyword records whether the source
+  /// Create a record type. When \p is_cpp_class is true the record can carry
+  /// C++-only information and a ClassType is created; otherwise a plain
+  /// StructType is used. \p is_class_keyword records whether the source
   /// used the `class` keyword (only used to name an unnamed record).
   /// \p decl_context is the scope the record is declared in and
   /// \p name its name without the enclosing scopes. An unnamed record (empty
   /// \p name) is named like clang does, e.g. "(unnamed struct)", or
   /// "(anonymous struct)" if \p is_anonymous (see
   /// RecordType::IsAnonymousStructOrUnion).
-  RecordType &
-  CreateRecordType(const DeclarationContext &decl_context, llvm::StringRef name,
-                   std::optional<uint64_t> byte_size, bool is_union = false,
-                   bool is_class_keyword = false, bool is_anonymous = false);
+  RecordType &CreateRecordType(const DeclarationContext &decl_context,
+                               llvm::StringRef name,
+                               std::optional<uint64_t> byte_size,
+                               bool is_cpp_class, bool is_union = false,
+                               bool is_class_keyword = false,
+                               bool is_anonymous = false);
 
   /// Create an Objective-C class type (`@interface`). Its ivars are added as
   /// fields and its superclass via SetObjCSuperClass during completion.
@@ -211,6 +216,7 @@ public:
     record.AddField(name, type, byte_offset, bitfield_bit_size,
                     bitfield_bit_offset);
   }
+  void SetPolymorphic(ClassType &record) { record.SetPolymorphic(); }
   void SetObjCSuperClass(ObjCInterfaceType &record, TypeRef superclass) {
     AssertOwnsType(record);
     record.SetSuperClass(superclass);
