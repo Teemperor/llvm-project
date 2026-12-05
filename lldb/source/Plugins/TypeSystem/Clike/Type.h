@@ -239,21 +239,19 @@ public:
   /// The user-facing spelling of this type.
   virtual std::string GetDisplayName(const DisplayNameOptions &opts) const;
 
-  /// The display name of a pointer to this type, where \p sigil is the
-  /// pointer declarator (e.g. `*`).
+  /// The display name of a pointer or reference to this type, where \p sigil
+  /// is the pointer/reference declarator (e.g. `*` or `&&`).
   virtual std::string
   GetPointeeDisplayName(llvm::StringRef sigil,
                         const DisplayNameOptions &opts) const;
 
-  /// The name of a pointer to this type (see GetPointeeDisplayName).
+  /// The name of a pointer or reference to this type (see
+  /// GetPointeeDisplayName).
   virtual std::string GetPointeeName(llvm::StringRef sigil) const;
 
   /// Whether the name of a cv-qualified version of this type spells the
-  /// cv-qualifiers. Matching TypeSystemClang's GetTypeName, they are only
-  /// spelled for types whose name is printed from the QualType (builtins,
-  /// pointers, ...). For a tag type (record/enum) or a typedef the name is
-  /// taken from the underlying decl, which carries no qualifiers, so
-  /// `const Enum` prints as `Enum` (while `const int` stays `const int`).
+  /// qualifiers. Like in TypeSystemClang, tag types and typedefs take their
+  /// name from the decl, so `const Enum` prints as `Enum`.
   virtual bool SpellsCVQualifiersInName() const { return true; }
 
   /// The size of this type in bytes, or std::nullopt if unknown (e.g., for an
