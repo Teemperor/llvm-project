@@ -59,6 +59,14 @@ RecordType *Context::CreateRecordType(const DeclarationContext &decl_context,
                                             is_class_keyword));
 }
 
+ObjCInterfaceType *
+Context::CreateObjCInterfaceType(const DeclarationContext &decl_context,
+                                 llvm::StringRef name,
+                                 std::optional<uint64_t> byte_size) {
+  return Track(std::make_unique<ObjCInterfaceType>(GetIdentifier(name),
+                                                   decl_context, byte_size));
+}
+
 ArrayType *Context::CreateArrayType(TypeRef element_type,
                                     std::optional<uint64_t> num_elements,
                                     bool is_vector, uint64_t die_uid) {
