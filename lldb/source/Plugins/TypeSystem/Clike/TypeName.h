@@ -6,22 +6,10 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Rendering a clike type back to its source spelling. Two names are
-// produced, mirroring the CompilerType API:
-//
-//   BuildCanonicalName -- the raw DWARF spelling, keeping inline namespaces.
-//     Data formatters match against exactly this, so it must reproduce what
-//     the compiler emitted.
-//
-//   BuildDisplayName -- the user-facing spelling: inline namespaces are
-//     dropped.
-//
-// Each type kind renders itself by overriding Type::GetDisplayName and
-// Type::GetCanonicalName. This file holds the entry points and the
-// kind-independent helpers the overrides share.
-//
-// This is a pure function of the type model -- nothing here needs the
-// TypeSystem.
+// Renders a clike type back to its source spelling. The canonical name is the
+// DWARF spelling that data formatters match against. The display name drops
+// defaulted template arguments and inline namespaces (`std::vector<int>`).
+// Each type kind implements Type::GetDisplayName and Type::GetCanonicalName.
 //
 //===----------------------------------------------------------------------===//
 
@@ -37,16 +25,18 @@ namespace clike {
 
 class Type;
 
-/// The type's canonical name: the spelling as the debug info recorded it, with
-/// inline namespaces kept. \p base_only asks for the unqualified spelling (no
-/// enclosing namespace/class scopes), matching clang's
-/// GetTypeNameForDecl(qualified=false).
+/// The canonical name as recorded in the debug info, keeping defaulted template
+/// arguments and inline namespaces. \p base_only drops the enclosing scopes.
+/// Instantiations reachable from \p t must be completed first (see
+/// TypeSystemClike::CompleteTemplateInstantiationForName).
 std::string BuildCanonicalName(Type *t, bool base_only);
 
-/// The type's display name: like BuildCanonicalName but dropping inline
-/// namespaces. Also the form used for the C-declarator spellings
-/// (`int (*)(const char *)`), which have no "raw DWARF name" to preserve.
-std::string BuildDisplayName(Type *t, bool keep_inline_namespaces = false);
+/// The type's display name: like BuildCanonicalName but dropping defaulted
+/// template arguments and inline namespaces. Also the form used for the
+/// C-declarator spellings (`int (*)(const char *)`), which have no "raw DWARF
+/// name" to preserve.
+std::string BuildDisplayName(Type *t, bool hide_default_args = true,
+                             bool keep_inline_namespaces = false);
 
 /// Render a function signature in C declarator form, placing \p decl (e.g. ""
 /// for a plain function, "(*)" for a function pointer, "(&)" for a reference)
