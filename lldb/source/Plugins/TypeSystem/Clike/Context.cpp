@@ -48,6 +48,15 @@ Context::GetFunctionScope(Identifier name, const DeclarationContext *parent) {
   return scope;
 }
 
+const Decl *Context::GetOrCreateDecl(Decl::Payload payload) {
+  if (auto it = m_decl_map.find(payload); it != m_decl_map.end())
+    return it->second;
+  m_decls.push_back(std::make_unique<Decl>(Decl{payload}));
+  const Decl *result = m_decls.back().get();
+  m_decl_map[payload] = result;
+  return result;
+}
+
 BuiltinType *Context::GetBuiltinType(llvm::StringRef name,
                                      std::optional<uint64_t> byte_size,
                                      lldb::Encoding encoding,
