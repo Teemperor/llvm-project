@@ -2248,8 +2248,10 @@ void TypeSystemClike::DumpTypeDescription(lldb::opaque_compiler_type_t type,
 
   if (t->IsRecord()) {
     CompleteTypeAssumingWriteLocked(t);
-    // The source-spelling keyword (which doesn't affect layout) is tracked via
-    // IsClassKeyword().
+    // `struct` and `class` both map onto the same ClassType C++ class (the
+    // keyword doesn't affect layout); the actual source-spelling keyword is
+    // tracked separately via IsClassKeyword(). Consult that instead of the
+    // C++ type hierarchy so `struct Foo` prints "struct Foo", not "class Foo".
     const char *tag =
         t->IsUnion() ? "union" : (t->IsClassKeyword() ? "class" : "struct");
     // This dump context matches clang's printer, which uses the bare
@@ -2485,7 +2487,15 @@ TypeSystemClike::IsHomogeneousAggregate(lldb::opaque_compiler_type_t type,
 }
 
 bool TypeSystemClike::IsPolymorphicClass(lldb::opaque_compiler_type_t type) {
-  return false;
+  // A forward-declared/incomplete polymorphic record doesn't get
+  // SetRecordPolymorphic applied until DWARF completion runs, so complete
+  // the type first, otherwise IsPolymorphic() reads the not-yet-populated
+  // default of false. This needs the write lock.
+  LockedType tt = GetTypeForWrite(type);
+  if (!tt)
+    return false;
+  clike::Type *t = CompleteTypeAssumingWriteLocked(tt.get());
+  return t && t->IsPolymorphic();
 }
 
 bool TypeSystemClike::IsTypedefType(lldb::opaque_compiler_type_t type) {
