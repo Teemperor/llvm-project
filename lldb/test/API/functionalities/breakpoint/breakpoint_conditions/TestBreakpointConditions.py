@@ -10,38 +10,45 @@ from lldbsuite.test import lldbutil
 # Flaky on buildbot, https://github.com/llvm/llvm-project/issues/206141.
 @skipIf(oslist=["windows"], archs=["aarch64"])
 class BreakpointConditionsTestCase(TestBase):
+    @add_test_categories(["typesystem-clike"])
     def test_breakpoint_condition_and_run_command(self):
         """Exercise breakpoint condition with 'breakpoint modify -c <expr> id'."""
         self.build()
         self.breakpoint_conditions()
 
+    @add_test_categories(["typesystem-clike"])
     def test_breakpoint_condition_inline_and_run_command(self):
         """Exercise breakpoint condition inline with 'breakpoint set'."""
         self.build()
         self.breakpoint_conditions(inline=True)
 
+    @add_test_categories(["typesystem-clike"])
     def test_breakpoint_condition_and_run_command_language(self):
         """Exercise breakpoint condition with 'breakpoint modify -c <expr> id'."""
         self.build()
         self.breakpoint_conditions(cpp=True)
 
+    @add_test_categories(["typesystem-clike"])
     def test_breakpoint_condition_inline_and_run_command_language(self):
         """Exercise breakpoint condition inline with 'breakpoint set'."""
         self.build()
         self.breakpoint_conditions(inline=True, cpp=True)
 
     @add_test_categories(["pyapi"])
+    @add_test_categories(["typesystem-clike"])
     def test_breakpoint_condition_and_python_api(self):
         """Use Python APIs to set breakpoint conditions."""
         self.build()
         self.breakpoint_conditions_python()
 
     @add_test_categories(["pyapi"])
+    @add_test_categories(["typesystem-clike"])
     def test_breakpoint_invalid_condition_and_python_api(self):
         """Use Python APIs to set breakpoint conditions."""
         self.build()
         self.breakpoint_invalid_conditions_python()
 
+    @add_test_categories(["typesystem-clike"])
     def test_breakpoint_condition_with_DIL(self):
         """Test evaluating breakpoint conditions with Data Inspection Language."""
         self.build()
