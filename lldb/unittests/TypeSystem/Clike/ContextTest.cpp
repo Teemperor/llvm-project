@@ -80,6 +80,42 @@ TEST_F(ContextTest, CreateRecordWithDeclContext) {
   EXPECT_TRUE(r->IsClassKeyword());
 }
 
+// A type nested in a record is declared in the record, and the enclosing
+// namespace of the type is found by looking through the record.
+TEST_F(ContextTest, CreateRecordNestedInRecord) {
+  const Namespace *ns =
+      context.GetNamespace(context.GetIdentifier("ns"), nullptr, false);
+  RecordType *outer = context.CreateRecordType(
+      *ns, "ns::Outer", /*byte_size=*/4, /*is_cpp_class=*/true,
+      /*is_union=*/false, /*is_class_keyword=*/false,
+      context.GetIdentifier("Outer"));
+  RecordType *inner = context.CreateRecordType(
+      *outer, "ns::Outer::Inner", /*byte_size=*/4, /*is_cpp_class=*/true,
+      /*is_union=*/false, /*is_class_keyword=*/false,
+      context.GetIdentifier("Inner"));
+  EXPECT_EQ(&inner->GetDeclContext(), outer);
+  EXPECT_EQ(outer->GetParent(), ns);
+  EXPECT_EQ(GetEnclosingNamespace(&inner->GetDeclContext()), ns);
+}
+
+// Function scopes are interned by (parent, name) and report both.
+TEST_F(ContextTest, FunctionScope) {
+  const Namespace *ns =
+      context.GetNamespace(context.GetIdentifier("ns"), nullptr, false);
+  const FunctionScope *f =
+      context.GetFunctionScope(context.GetIdentifier("f(int)"), ns);
+  ASSERT_NE(f, nullptr);
+  EXPECT_EQ(f->GetKind(), DeclarationContext::Kind::Function);
+  EXPECT_EQ(f->GetName().GetName(), "f(int)");
+  EXPECT_EQ(f->GetParent(), ns);
+  EXPECT_EQ(GetEnclosingNamespace(f), ns);
+
+  EXPECT_EQ(context.GetFunctionScope(context.GetIdentifier("f(int)"), ns), f);
+  EXPECT_NE(context.GetFunctionScope(context.GetIdentifier("f(int)"), nullptr),
+            f);
+  EXPECT_NE(context.GetFunctionScope(context.GetIdentifier("g()"), ns), f);
+}
+
 // A record created from a forward declaration learns its size (and any
 // explicitly recorded alignment) when it is completed. Sugar over it forwards
 // the size dynamically, so it picks up the size learned later.
