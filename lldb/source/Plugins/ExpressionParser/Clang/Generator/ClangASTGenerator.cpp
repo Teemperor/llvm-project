@@ -8,6 +8,9 @@
 
 #include "ClangASTGenerator.h"
 
+#include "ClangASTGeneratorInternal.h"
+#include "Plugins/TypeSystem/Clike/C/ElaboratedType.h"
+#include "Plugins/TypeSystem/Clike/RecordType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
@@ -16,22 +19,10 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
+#include "clang/AST/DeclCXX.h"
 
 using namespace lldb_private;
 namespace ct = clike;
-
-/// Record the clang type -> clike type mapping, keyed by the opaque QualType so
-/// cv-qualified variants stay distinct and sugared types (e.g. `int32_t`) don't
-/// claim their canonical type. Also record \p clike_type's owning \p ts.
-static void noteReverse(llvm::DenseMap<void *, ct::Type *> &reverse,
-                        llvm::DenseMap<ct::Type *, TypeSystemClike *> &owner,
-                        TypeSystemClike &ts, clang::QualType qt,
-                        ct::Type &clike_type) {
-  if (qt.isNull())
-    return;
-  reverse[qt.getAsOpaquePtr()] = &clike_type;
-  owner[&clike_type] = &ts;
-}
 
 clang::QualType ClangASTGenerator::Generate(const CompilerType &clike_type) {
   GenerationGuard guard(*this);
@@ -56,9 +47,13 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
   Log *log = GetLog(LLDBLog::Expressions);
   clang::QualType result;
 
-  // A named type (typedef/enum) is declared in the translation unit under its
-  // unqualified spelling.
+  // A named type (record/enum/typedef) is declared in the translation unit
+  // under its unqualified spelling.
   clang::DeclContext *decl_ctx = m_ast.getTranslationUnitDecl();
+
+  // A record registers the type it generates itself.
+  if (auto *rec = llvm::dyn_cast<ct::RecordType>(&clike_type))
+    return GenerateRecordType(ts, *rec, decl_ctx);
 
   if (auto *ptr = llvm::dyn_cast<ct::PointerType>(&clike_type)) {
     result = GeneratePointerType(ts, *ptr);
@@ -70,6 +65,9 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
     result = GenerateTypedefType(ts, *td, decl_ctx);
   } else if (auto *cv = llvm::dyn_cast<ct::CVQualifiedType>(&clike_type)) {
     result = GenerateCVQualifiedType(ts, *cv);
+  } else if (auto *elab = llvm::dyn_cast<ct::ElaboratedType>(&clike_type)) {
+    // ElaboratedType is display sugar that is transparent to codegen.
+    result = GenerateType(ts, elab->GetUnderlyingType());
   } else if (auto *en = llvm::dyn_cast<ct::EnumType>(&clike_type)) {
     result = GenerateEnumType(ts, *en, decl_ctx);
   } else {
@@ -85,4 +83,30 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
   m_generated[&clike_type] = result.getAsOpaquePtr();
   noteReverse(m_reverse, m_type_owner, ts, result, clike_type);
   return result;
+}
+
+void ClangASTGenerator::EnsureComplete(clang::QualType qt) {
+  if (qt.isNull())
+    return;
+  // Peel array element types (embedded by value); pointers/references stop the
+  // recursion because they only need a forward declaration.
+  const clang::Type *type = qt.getCanonicalType().getTypePtr();
+  while (const clang::ArrayType *at =
+             m_ast.getAsArrayType(clang::QualType(type, 0)))
+    type = at->getElementType().getCanonicalType().getTypePtr();
+  if (auto *rd = type->getAsCXXRecordDecl()) {
+    CompleteRecord(rd);
+    // Records embedded by value must be complete for clang's layout, so give
+    // one with no definition anywhere (e.g. due to -flimit-debug-info) an empty
+    // one, like SetDeclIsForcefullyCompleted. A complete clike record means we
+    // re-entered while populating it, so leave it alone.
+    auto info_it = m_records.find(rd);
+    if (info_it != m_records.end() && !rd->isCompleteDefinition() &&
+        !info_it->second->clike_record->IsComplete()) {
+      auto *mrd = const_cast<clang::CXXRecordDecl *>(rd);
+      mrd->startDefinition();
+      mrd->completeDefinition();
+      mrd->setHasExternalLexicalStorage(false);
+    }
+  }
 }

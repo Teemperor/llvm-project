@@ -73,6 +73,10 @@ bool ClikeExpressionDeclMap::LookupType(
     // which can't be returned for the lookup of `S<float>`.
     if (tag->getIdentifier() && tag->getName() != name.GetStringRef())
       return false;
+    // Make sure the members are available (e.g. for sizeof or offsetof, which
+    // need a complete type).
+    if (auto *record = llvm::dyn_cast<clang::RecordDecl>(tag))
+      GetGenerator().CompleteRecord(record);
     decls.push_back(tag);
     return true;
   }

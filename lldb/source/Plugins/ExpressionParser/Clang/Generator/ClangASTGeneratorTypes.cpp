@@ -107,8 +107,9 @@ clang::QualType ClangASTGenerator::GenerateBuiltin(const ct::Type &clike_type) {
 clang::QualType ClangASTGenerator::GeneratePointerType(TypeSystemClike &ts,
                                                        ct::PointerType &ptr) {
   clang::ASTContext &ast = m_ast;
-  // A `void *` pointee is the `void` builtin, which maps to ast.VoidTy like
-  // any other.
+  // A pointee stays a lazy forward declaration: don't force-complete it just
+  // to form the pointer type. A `void *` pointee is the `void` builtin, which
+  // maps to ast.VoidTy like any other.
   clang::QualType pointee = GenerateType(ts, *ptr.GetPointeeType());
   if (pointee.isNull())
     return {};
