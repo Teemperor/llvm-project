@@ -211,11 +211,6 @@ void Builder::SetRecordExplicitAlignmentInBits(clike::RecordType &record,
   m_ts.m_context.SetExplicitAlignmentInBits(record, align);
 }
 
-void Builder::SetRecordAnonymousParent(clike::RecordType &record,
-                                       const clike::RecordType &parent) {
-  m_ts.m_context.SetAnonymousParent(record, parent);
-}
-
 void Builder::SetRecordArgPassingKind(clike::RecordType &record,
                                       clike::RecordType::ArgPassingKind kind) {
   m_ts.m_context.SetArgPassingKind(record, kind);
@@ -264,6 +259,12 @@ const clike::Namespace &Builder::GetNamespace(llvm::StringRef name,
                                               const clike::Namespace *parent,
                                               bool is_inline) {
   return m_ts.m_context.GetNamespace(GetIdentifier(name), parent, is_inline);
+}
+
+const clike::FunctionScope &
+Builder::GetFunctionScope(llvm::StringRef name,
+                          const clike::DeclarationContext *parent) {
+  return m_ts.m_context.GetFunctionScope(GetIdentifier(name), parent);
 }
 
 void Builder::AddNestedType(clike::RecordType &record, clike::Identifier name,
