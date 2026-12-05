@@ -8,6 +8,9 @@
 
 #include "ClangASTGenerator.h"
 
+#include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
+#include "Plugins/TypeSystem/Clike/C/PointerType.h"
+#include "Plugins/TypeSystem/Clike/Cpp/ReferenceType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
@@ -94,4 +97,39 @@ clang::QualType ClangASTGenerator::GenerateBuiltin(const ct::Type &clike_type) {
     break;
   }
   return {};
+}
+
+clang::QualType ClangASTGenerator::GeneratePointerType(TypeSystemClike &ts,
+                                                       ct::PointerType &ptr) {
+  clang::ASTContext &ast = m_ast;
+  // A `void *` pointee is the `void` builtin, which maps to ast.VoidTy like
+  // any other.
+  clang::QualType pointee = GenerateType(ts, *ptr.GetPointeeType());
+  if (pointee.isNull())
+    return {};
+  return ast.getPointerType(pointee);
+}
+
+clang::QualType
+ClangASTGenerator::GenerateReferenceType(TypeSystemClike &ts,
+                                         ct::ReferenceType &ref) {
+  clang::ASTContext &ast = m_ast;
+  clang::QualType pointee = GenerateType(ts, *ref.GetPointeeType());
+  if (pointee.isNull())
+    return {};
+  return ref.IsRValueReference() ? ast.getRValueReferenceType(pointee)
+                                 : ast.getLValueReferenceType(pointee);
+}
+
+clang::QualType
+ClangASTGenerator::GenerateCVQualifiedType(TypeSystemClike &ts,
+                                           ct::CVQualifiedType &cv) {
+  clang::QualType underlying = GenerateType(ts, cv.GetUnderlyingType());
+  if (underlying.isNull())
+    return {};
+  if (cv.IsConst())
+    underlying.addConst();
+  if (cv.IsVolatile())
+    underlying.addVolatile();
+  return underlying;
 }
