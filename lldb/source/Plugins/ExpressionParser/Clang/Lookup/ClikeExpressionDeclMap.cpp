@@ -8,6 +8,7 @@
 
 #include "ClikeExpressionDeclMap.h"
 
+#include "LookupInternal.h"
 #include "Plugins/ExpressionParser/Clang/ClangTypeConverter.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
@@ -80,8 +81,7 @@ void ClikeExpressionDeclMap::InstallASTContext(clang::ASTContext &ast) {
   m_ast_context = &ast;
 }
 
-/// The scratch TypeSystemClike that owns result/persistent types.
-static TypeSystemClike *GetScratchClike(Target *target) {
+TypeSystemClike *lldb_private::GetScratchClike(Target *target) {
   if (!target)
     return nullptr;
   auto ts_or_err =
@@ -186,8 +186,13 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
   }
   // A persistent expression variable ($0, $1, $foo, ...) referenced by the
   // expression, but not one of the internal $__lldb_* names.
-  if (sname.starts_with("$") && !sname.starts_with("$__lldb"))
-    return LookupPersistentVariable(dc, ConstString(sname), decls);
+  if (sname.starts_with("$") && !sname.starts_with("$__lldb")) {
+    if (LookupPersistentVariable(dc, ConstString(sname), decls))
+      return true;
+    // Not a persistent variable: fall back to treating it as a register
+    // name (e.g. `$arg1`, `$pc`, `$sp`), mirroring ClangExpressionDeclMap.
+    return LookupRegister(dc, ConstString(sname), decls);
+  }
   // A local or global variable referenced by the expression (e.g. `x` or
   // `g_global`).
   if (!sname.starts_with("$")) {
