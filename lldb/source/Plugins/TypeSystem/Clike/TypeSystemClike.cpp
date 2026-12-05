@@ -543,12 +543,18 @@ bool TypeSystemClike::IsFunctionPointerType(lldb::opaque_compiler_type_t type) {
 
 bool TypeSystemClike::IsMemberFunctionPointerType(
     lldb::opaque_compiler_type_t type) {
-  return false;
+  SharedLockedType t = GetTypeForRead(type);
+  if (!t)
+    return false;
+  return Desugar(t.get())->IsMemberFunctionPointer();
 }
 
 bool TypeSystemClike::IsMemberDataPointerType(
     lldb::opaque_compiler_type_t type) {
-  return false;
+  SharedLockedType t = GetTypeForRead(type);
+  if (!t)
+    return false;
+  return Desugar(t.get())->IsMemberDataPointer();
 }
 
 bool TypeSystemClike::IsBlockPointerType(
