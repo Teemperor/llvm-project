@@ -11,6 +11,7 @@
 #include "Plugins/ExpressionParser/Clang/ClangTypeConverter.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
+#include "lldb/Expression/DiagnosticManager.h"
 #include "lldb/Expression/ExpressionVariable.h"
 #include "lldb/Symbol/Variable.h"
 #include "lldb/Target/Process.h"
@@ -61,7 +62,12 @@ ClikeExpressionDeclMap::ClikeExpressionDeclMap(
     : m_target(target), m_result_delegate(result_delegate),
       m_keep_result_in_memory(keep_result_in_memory) {}
 
-ClikeExpressionDeclMap::~ClikeExpressionDeclMap() = default;
+ClikeExpressionDeclMap::~ClikeExpressionDeclMap() {
+  // The parser ID is this object's address, so parser vars left behind on the
+  // (target-owned) persistent variables would be picked up by a later decl
+  // map that happens to be allocated at the same address.
+  DidParse();
+}
 
 ClangASTGenerator &ClikeExpressionDeclMap::GetGenerator() {
   assert(m_ast_context && "parser AST context not installed yet");
@@ -94,6 +100,8 @@ bool ClikeExpressionDeclMap::WillParse(ExecutionContext &exe_ctx,
 
   Target *target = exe_ctx.GetTargetPtr();
   if (target) {
+    m_persistent_vars =
+        target->GetPersistentExpressionStateForLanguage(eLanguageTypeC);
     Process *process = exe_ctx.GetProcessPtr();
     if (process) {
       m_byte_order = process->GetByteOrder();
@@ -111,6 +119,13 @@ void ClikeExpressionDeclMap::DidParse() {
     if (ExpressionVariableSP var_sp = m_found_entities.GetVariableAtIndex(i))
       llvm::cast<ClangExpressionVariable>(var_sp.get())
           ->DisableParserVars(GetParserID());
+  }
+  if (!m_persistent_vars)
+    return;
+  for (size_t i = 0, e = m_persistent_vars->GetSize(); i != e; ++i) {
+    if (auto *pvar = llvm::dyn_cast_or_null<ClangExpressionVariable>(
+            m_persistent_vars->GetVariableAtIndex(i).get()))
+      pvar->DisableParserVars(GetParserID());
   }
 }
 
@@ -169,6 +184,10 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     CreateLocalVarsNamespace(decls);
     return true;
   }
+  // A persistent expression variable ($0, $1, $foo, ...) referenced by the
+  // expression, but not one of the internal $__lldb_* names.
+  if (sname.starts_with("$") && !sname.starts_with("$__lldb"))
+    return LookupPersistentVariable(dc, ConstString(sname), decls);
   // A local or global variable referenced by the expression (e.g. `x` or
   // `g_global`).
   if (!sname.starts_with("$")) {
