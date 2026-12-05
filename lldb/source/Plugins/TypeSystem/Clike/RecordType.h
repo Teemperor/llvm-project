@@ -54,8 +54,10 @@ public:
     return &decl_context;
   }
 
-  /// The record's name qualified with all enclosing scopes. An unnamed record
-  /// is spelled like clang does (e.g. `(unnamed struct)`).
+  /// The record's name qualified with all enclosing scopes, including an
+  /// enclosing function (e.g. `func()::Local` for a record nested in a
+  /// function, unlike its type name `Local`). An unnamed record is spelled
+  /// like clang does (e.g. `(unnamed struct)`).
   std::string GetQualifiedName() const override;
 
   bool IsAggregate() const override { return true; }
@@ -88,11 +90,6 @@ public:
   bool IsAnonymousStructOrUnion() const override {
     return m_is_anonymous_struct_union;
   }
-
-  /// The record that contains this anonymous struct or union, or null if this
-  /// is not an anonymous struct or union. Used to name the record (e.g.,
-  /// `MySock::(anonymous union)`).
-  const RecordType *GetAnonymousParent() const { return m_anonymous_parent; }
 
   /// How this record is passed to and returned from functions, as specified
   /// by DW_AT_calling_convention.
@@ -157,9 +154,6 @@ private:
     m_explicit_alignment_in_bits = align;
   }
   void SetIsAnonymousStructOrUnion(bool v) { m_is_anonymous_struct_union = v; }
-  void SetAnonymousParent(const RecordType *parent) {
-    m_anonymous_parent = parent;
-  }
   void SetArgPassingKind(ArgPassingKind kind) { m_arg_passing = kind; }
   void SetMemberFunctionsParsed() { m_member_functions_parsed = true; }
   void AddField(Identifier name, TypeRef type, uint64_t byte_offset,
@@ -173,7 +167,6 @@ private:
   }
 
   // Larger members first so that the bit-fields fill the tail padding.
-  const RecordType *m_anonymous_parent = nullptr;
   std::optional<uint64_t> m_explicit_alignment_in_bits;
   std::vector<Field> m_fields;
   std::vector<std::pair<Identifier, TypeRef>> m_nested_types;

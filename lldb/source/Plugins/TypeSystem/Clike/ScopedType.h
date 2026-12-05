@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "DeclarationContext.h"
+#include "FunctionScope.h"
 #include "Identifier.h"
 #include "NamedType.h"
 #include "Type.h"
@@ -39,7 +40,7 @@ public:
     // `base_only` asks for the unqualified spelling, like clang's
     // GetTypeNameForDecl(qualified=false).
     llvm::StringRef name = this->GetUnqualifiedName().GetName();
-    if (base_only)
+    if (base_only || llvm::isa<FunctionScope>(m_decl_context))
       return name.str();
     return QualifyName(&m_decl_context, name);
   }

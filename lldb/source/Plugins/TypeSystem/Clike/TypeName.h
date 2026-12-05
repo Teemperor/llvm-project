@@ -48,8 +48,8 @@ std::string BuildFunctionName(Type *fn, llvm::StringRef decl,
                               bool keep_inline_namespaces = false);
 
 /// The enclosing scopes of the named type \p t as a prefix of its name (e.g.
-/// `std::`). Inline namespaces are only kept if \p keep_inline_namespaces is
-/// set; anonymous namespaces are always elided.
+/// `std::` or `Foo<int>::`). Inline namespaces are only kept if
+/// \p keep_inline_namespaces is set; anonymous namespaces are always elided.
 std::string BuildScopePrefix(const Type &t, bool keep_inline_namespaces);
 
 /// Like BuildScopePrefix, but for an unnamed tag type (e.g. "(unnamed
