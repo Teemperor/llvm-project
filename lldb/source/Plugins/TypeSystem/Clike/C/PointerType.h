@@ -76,6 +76,12 @@ public:
 
   std::string GetDisplayName(const DisplayNameOptions &opts) const override;
   std::string GetName(bool base_only = false) const override;
+  /// A pointer-typed non-type template argument (e.g. `&temp1.member`) has no
+  /// integral value to print; clang falls back to printing the argument's
+  /// type name.
+  std::string
+  GetTemplateArgValueName(uint64_t value,
+                          const DisplayNameOptions &opts) const override;
 
 private:
   TypeRef m_pointee_type;
