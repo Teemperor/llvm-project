@@ -64,8 +64,8 @@ private:
   /// TypedefType aliasing the recursively-converted underlying type.
   CompilerType ConvertTypedef(const clang::TypedefType *tdt);
 
-  /// Rebuild a simple derived type the parser formed on its own (a reference
-  /// or pointer) from its recursively-mapped pointee.
+  /// Rebuild a simple derived type the parser formed on its own (a reference,
+  /// pointer, vector, or array) from its recursively-mapped pointee/element.
   CompilerType ConvertDerived(clang::QualType qt);
 
   ClangASTGenerator &m_generator;
