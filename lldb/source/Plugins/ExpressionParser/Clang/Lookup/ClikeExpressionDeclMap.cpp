@@ -40,7 +40,12 @@ public:
     llvm::SmallVector<clang::NamedDecl *, 4> decls;
     m_map.FindExternalVisibleDecls(dc, name, decls);
     if (decls.empty()) {
-      SetNoExternalVisibleDeclsForName(dc, name);
+      // Don't cache a negative result produced while we were mid-generation:
+      // the global-function search is skipped then (it would just be
+      // reconciling names of decls we are synthesizing), so caching "no decls"
+      // could hide a function that the expression genuinely references later.
+      if (!m_map.IsGeneratingDecls())
+        SetNoExternalVisibleDeclsForName(dc, name);
       return false;
     }
     SetExternalVisibleDeclsForName(dc, name, decls);
@@ -193,13 +198,18 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     // name (e.g. `$arg1`, `$pc`, `$sp`), mirroring ClangExpressionDeclMap.
     return LookupRegister(dc, ConstString(sname), decls);
   }
-  // A local or global variable referenced by the expression (e.g. `x` or
-  // `g_global`).
+  // A variable or type referenced by the expression (e.g. `x`, `g_global`
+  // or `myint`).
   if (!sname.starts_with("$")) {
     // Disabled only for self-contained utility functions. Otherwise Sema
     // probing e.g. `dlopen` while parsing the function's own declaration of it
     // would get a symbol-only decl, making later calls ambiguous.
     if (!m_lookups_enabled)
+      return false;
+    // Don't service internal lookups during generation. A module-wide
+    // FindFunctions per such name made completing large types (e.g.
+    // clang::Sema) effectively never finish.
+    if (IsGeneratingDecls())
       return false;
     // A bare name at TU scope can refer to a local variable in the current
     // frame even when local variables are not injected as members of the
@@ -210,7 +220,12 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     if (LookupLocalVariable(dc, ConstString(sname), decls))
       return true;
     // A name at file scope can refer to a global variable.
-    return LookupGlobalVariable(dc, ConstString(sname), decls);
+    bool found = LookupGlobalVariable(dc, ConstString(sname), decls);
+    // Also return a type or namespace of the same name: a variable hides it for
+    // a bare `D`, but `D::i` must still find the class. Clang picks the right
+    // one for the context.
+    found |= LookupType(dc, ConstString(sname), decls);
+    return found;
   }
   return false;
 }
