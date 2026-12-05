@@ -22,17 +22,29 @@
 
 #include "lldb/Core/Module.h"
 #include "lldb/Core/ModuleList.h"
+#include "lldb/Host/FileSystem.h"
 #include "lldb/Symbol/Type.h"
 #include "lldb/Symbol/TypeMap.h"
 #include "lldb/Target/Target.h"
 #include "lldb/Utility/LLDBLog.h"
 #include "lldb/Utility/Log.h"
 
+#include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/Expr.h"
+#include "clang/Basic/Builtins.h"
+#include "clang/Basic/Diagnostic.h"
+#include "clang/Basic/DiagnosticOptions.h"
+#include "clang/Basic/FileManager.h"
+#include "clang/Basic/IdentifierTable.h"
+#include "clang/Basic/LangOptions.h"
+#include "clang/Basic/SourceManager.h"
+#include "clang/Basic/TargetInfo.h"
+#include "clang/Basic/TargetOptions.h"
+#include "clang/Frontend/ASTConsumers.h"
 #include "llvm/ADT/StringSwitch.h"
 
 using namespace lldb_private;
@@ -91,6 +103,100 @@ clang::QualType ClangASTGenerator::Generate(const CompilerType &clike_type) {
   if (!type)
     return {};
   return GenerateType(*ts, type);
+}
+
+void ClangASTGenerator::DumpRecords(TypeSystemClike &ts,
+                                    const llvm::Triple &triple,
+                                    llvm::ArrayRef<CompilerType> records,
+                                    llvm::raw_ostream &output,
+                                    llvm::StringRef filter, bool show_color) {
+  // Build a throwaway clang::ASTContext for the module's target. Mirrors
+  // TypeSystemClang::CreateASTContext(); everything here is owned locally and
+  // torn down when this function returns.
+  clang::LangOptions lang_opts;
+  lang_opts.CPlusPlus = true;
+  lang_opts.CPlusPlus11 = true;
+
+  clang::IdentifierTable idents(lang_opts, nullptr);
+  clang::Builtin::Context builtins;
+  clang::SelectorTable selectors;
+
+  clang::FileSystemOptions file_system_options;
+  clang::FileManager file_manager(
+      file_system_options, FileSystem::Instance().GetVirtualFileSystem());
+
+  auto diag_options = std::make_shared<clang::DiagnosticOptions>();
+  clang::DiagnosticsEngine diagnostics(clang::DiagnosticIDs::create(),
+                                       *diag_options);
+  // Laying out a record (getASTRecordLayout -> FinishLayout) can emit a
+  // diagnostic, and a DiagnosticsEngine with no consumer asserts
+  // ("DiagnosticClient not set!") the moment one is reported. This throwaway
+  // context does no real diagnostics, so install an ignoring consumer.
+  diagnostics.setClient(new clang::IgnoringDiagConsumer(),
+                        /*ShouldOwnClient=*/true);
+  clang::SourceManager source_manager(diagnostics, file_manager);
+
+  clang::ASTContext ast(lang_opts, source_manager, idents, selectors, builtins,
+                        clang::TranslationUnitKind::TU_Complete);
+  ast.getDiagnostics().getDiagnosticOptions().setShowColors(
+      show_color ? clang::ShowColorsKind::On : clang::ShowColorsKind::Off);
+
+  auto target_options = std::make_shared<clang::TargetOptions>();
+  target_options->Triple = triple.str();
+  if (clang::TargetInfo *target_info = clang::TargetInfo::CreateTargetInfo(
+          ast.getDiagnostics(), *target_options))
+    ast.InitBuiltinTypes(*target_info);
+
+  // Synthesize a definition for each record into the throwaway context.
+  // Generate() only hands out a forward declaration (completion is normally
+  // driven lazily by clang's external source, which this standalone context
+  // has none of), so complete each record explicitly -- but ONLY the records
+  // that are already complete in the clike model. A record parsed
+  // from DWARF stays a forward declaration until something actually needs its
+  // definition (lazy completion); a record reachable only through a pointer or
+  // reference member is never completed. Force-completing every record here
+  // (EnsureComplete -> GetCompleteType) would defeat that laziness and load
+  // every referenced type into the dump, which is exactly what the
+  // lazy-loading test guards against. Checking ct::RecordType::IsComplete()
+  // reads the record's current completeness flag without forcing it.
+  ClangASTGenerator generator(ast);
+  for (const CompilerType &record : records) {
+    clang::QualType qt = generator.Generate(record);
+    ct::Type *clike_type =
+        TypeSystemClike::GetClikeType(record.GetOpaqueQualType());
+    auto *clike_rec = llvm::dyn_cast_or_null<ct::RecordType>(clike_type);
+    if (clike_rec && clike_rec->IsComplete())
+      generator.EnsureComplete(qt);
+  }
+
+  // Completing a record only forward-declares the records it points to (a
+  // pointer/reference member needs no definition). Those still-incomplete
+  // decls kept the external-storage flag set in GenerateType, but this
+  // standalone context has no external source to satisfy it -- the AST
+  // dumper would assert when it tried to load their lexical decls. Clear it on
+  // every completed record so the dumper treats each as fully self-contained.
+  //
+  // A record left as a forward declaration (info.completed == false: never
+  // populated because its cpp record is still incomplete -- e.g. it is only
+  // reachable through a pointer/reference and lazy completion never touched it)
+  // is a different case. It has no fields/bases and no lookups, so the dumper
+  // will not deserialize anything for it; keeping HasExternalLexicalStorage set
+  // makes the dumper print it with a "<undeserialized declarations>" marker
+  // instead of as a bare (and thus apparently "completed") empty struct. This
+  // mirrors how TypeSystemClang renders its lazily-loaded forward declarations
+  // and is what the lazy-loading test uses to distinguish a loaded-but-not-
+  // completed decl from a fully completed one.
+  for (auto &entry : generator.m_records) {
+    clang::CXXRecordDecl *decl = entry.second->clang_decl;
+    if (entry.second->completed)
+      decl->setHasExternalLexicalStorage(false);
+  }
+
+  std::unique_ptr<clang::ASTConsumer> consumer = clang::CreateASTDumper(
+      output, filter, /*FilterPath=*/"", /*DumpDecls=*/true,
+      /*Deserialize=*/false, /*DumpLookups=*/false, /*DumpDeclTypes=*/false,
+      clang::ADOF_Default);
+  consumer->HandleTranslationUnit(ast);
 }
 
 clang::QualType ClangASTGenerator::GenerateBuiltin(ct::Type *clike_type) {
