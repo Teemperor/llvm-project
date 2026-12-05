@@ -10,6 +10,7 @@
 
 #include "Plugins/TypeSystem/Clike/C/ArrayType.h"
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
+#include "Plugins/TypeSystem/Clike/C/ComplexType.h"
 #include "Plugins/TypeSystem/Clike/C/ElaboratedType.h"
 #include "Plugins/TypeSystem/Clike/C/EnumType.h"
 #include "Plugins/TypeSystem/Clike/C/FunctionType.h"
@@ -320,6 +321,8 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
     result = GenerateEnumType(ts, en, decl_ctx);
   } else if (auto *fn = llvm::dyn_cast<ct::FunctionType>(clike_type)) {
     result = GenerateFunctionType(ts, fn);
+  } else if (auto *cx = llvm::dyn_cast<ct::ComplexType>(clike_type)) {
+    result = GenerateComplexType(ts, cx);
   } else {
     result = GenerateBuiltin(clike_type);
   }
@@ -534,6 +537,14 @@ clang::QualType ClangASTGenerator::GenerateFunctionType(TypeSystemClike &ts,
   clang::FunctionProtoType::ExtProtoInfo epi;
   epi.Variadic = fn->IsVariadic();
   return ast.getFunctionType(ret, params, epi);
+}
+
+clang::QualType ClangASTGenerator::GenerateComplexType(TypeSystemClike &ts,
+                                                       ct::ComplexType *cx) {
+  clang::QualType elem = GenerateType(ts, cx->GetElementType());
+  if (elem.isNull())
+    return {};
+  return m_ast.getComplexType(elem);
 }
 
 bool ClangASTGenerator::RedirectToCrossModuleDefinition(TypeSystemClike *&ts,

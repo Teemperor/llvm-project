@@ -7,6 +7,7 @@ from lldbsuite.test import lldbutil
 class TestCase(TestBase):
     @no_debug_info_test
     @skipIfWindows
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         self.build()
         lldbutil.run_to_source_breakpoint(
@@ -35,6 +36,7 @@ class TestCase(TestBase):
     # FIXME: LLDB fails to read the imaginary part of the number.
     @expectedFailureAll()
     @skipIfWindows
+    @add_test_categories(["typesystem-clike"])
     def test_long_double(self):
         self.build()
         lldbutil.run_to_source_breakpoint(
