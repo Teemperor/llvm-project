@@ -9,6 +9,7 @@
 #include "ClangASTGenerator.h"
 
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
+#include "Plugins/TypeSystem/Clike/C/EnumType.h"
 #include "Plugins/TypeSystem/Clike/C/PointerType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
 #include "Plugins/TypeSystem/Clike/Cpp/ReferenceType.h"
@@ -159,7 +160,7 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
   clang::ASTContext &ast = m_ast;
   clang::QualType result;
 
-  // A named type (typedef) is declared in the translation unit under its
+  // A named type (typedef/enum) is declared in the translation unit under its
   // unqualified spelling.
   clang::DeclContext *decl_ctx = ast.getTranslationUnitDecl();
   auto unqualified_name = [&](ct::Type *t) -> llvm::StringRef {
@@ -199,6 +200,56 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
         underlying.addVolatile();
       result = underlying;
     }
+  } else if (auto *en = llvm::dyn_cast<ct::EnumType>(clike_type)) {
+    // An enum always has an integer type backing it (`int` when the debug
+    // info recorded none -- see Builder::CreateEnumType).
+    clang::QualType integer = GenerateType(ts, en->GetUnderlyingType());
+    if (integer.isNull())
+      integer = ast.IntTy;
+
+    auto *decl =
+        clang::EnumDecl::CreateDeserialized(ast, clang::GlobalDeclID());
+    decl->setDeclContext(decl_ctx);
+    llvm::StringRef name = unqualified_name(en);
+    if (!name.empty())
+      decl->setDeclName(&ast.Idents.get(name));
+    decl->setScoped(en->IsScoped());
+    decl->setScopedUsingClassTag(en->IsScoped());
+    decl->setFixed(false);
+    decl->setAccess(clang::AS_public);
+    decl_ctx->addDecl(decl);
+    decl->startDefinition();
+    decl->setIntegerType(integer);
+
+    // In C++, an enumerator's type is the enclosing enumeration type (not the
+    // underlying integer type). This is what makes `+E::e` apply the enum's
+    // integral promotion (via EnumDecl::getPromotionType) rather than leaving
+    // the value at the underlying type. Mirror TypeSystemClang here.
+    clang::QualType enum_qt = ast.getCanonicalTagType(decl);
+
+    const bool is_signed = en->IsSigned();
+    unsigned width = ast.getIntWidth(integer);
+    for (const ct::Enumerator &e : en->GetEnumerators()) {
+      llvm::APSInt value =
+          llvm::APSInt(e.GetValue(), !is_signed).extOrTrunc(width);
+      auto *ecd = clang::EnumConstantDecl::CreateDeserialized(
+          ast, clang::GlobalDeclID());
+      ecd->setDeclContext(decl);
+      ecd->setDeclName(&ast.Idents.get(e.GetName().GetName()));
+      ecd->setType(enum_qt);
+      ecd->setInitVal(ast, value);
+      ecd->setAccess(clang::AS_public);
+      decl->addDecl(ecd);
+    }
+
+    unsigned num_negative = 0, num_positive = 0;
+    ast.computeEnumBits(decl->enumerators(), num_negative, num_positive);
+    clang::QualType best_type, best_promotion;
+    ast.computeBestEnumTypes(/*IsPacked=*/false, num_negative, num_positive,
+                             best_type, best_promotion);
+    decl->completeDefinition(integer, best_promotion, num_positive,
+                             num_negative);
+    result = ast.getCanonicalTagType(decl);
   } else {
     result = GenerateBuiltin(clike_type);
   }
