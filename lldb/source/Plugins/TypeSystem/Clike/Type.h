@@ -56,6 +56,8 @@ LLVM_ENABLE_BITMASK_ENUMS_IN_NAMESPACE();
 
 /// \see Type::GetDisplayName
 struct DisplayNameOptions {
+  /// Drop defaulted template arguments.
+  bool hide_default_args = true;
   /// Keep inline namespaces (e.g. `std::__1::`) rather than hiding them.
   bool keep_inline_namespaces = false;
 };
@@ -263,6 +265,21 @@ public:
   /// the qualifiers. Like in TypeSystemClang, tag types and typedefs take their
   /// name from the decl, so `const Enum` prints as `Enum`.
   virtual bool SpellsCVQualifiersInCanonicalName() const { return true; }
+
+  /// The display name of a non-type template argument of this type with raw
+  /// value bits \p value, like clang's TemplateArgument::print.
+  virtual std::string
+  GetTemplateArgValueName(uint64_t value, const DisplayNameOptions &opts) const;
+
+  /// True if DWARF producers spell non-type template arguments of this type
+  /// differently than clang's TemplateArgument::print, so instantiation names
+  /// must be reconstructed (see NeedsTemplateNameReconstruction).
+  virtual bool HasDivergentTemplateArgSpelling() const { return false; }
+
+  /// True if this is a class-template instantiation whose name needs to be
+  /// reconstructed from the modeled template arguments rather than taken
+  /// verbatim from the DWARF producer's spelling of the instantiation name.
+  virtual bool NeedsTemplateNameReconstruction() const { return false; }
 
   /// The size of this type in bytes, or std::nullopt if unknown (e.g., for an
   /// incomplete record or a function type).
