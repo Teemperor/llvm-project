@@ -56,7 +56,7 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
   Log *log = GetLog(LLDBLog::Expressions);
   clang::QualType result;
 
-  // A named type (typedef) is declared in the translation unit under its
+  // A named type (typedef/enum) is declared in the translation unit under its
   // unqualified spelling.
   clang::DeclContext *decl_ctx = m_ast.getTranslationUnitDecl();
 
@@ -68,6 +68,8 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
     result = GenerateTypedefType(ts, *td, decl_ctx);
   } else if (auto *cv = llvm::dyn_cast<ct::CVQualifiedType>(&clike_type)) {
     result = GenerateCVQualifiedType(ts, *cv);
+  } else if (auto *en = llvm::dyn_cast<ct::EnumType>(&clike_type)) {
+    result = GenerateEnumType(ts, *en, decl_ctx);
   } else {
     result = GenerateBuiltin(clike_type);
   }
