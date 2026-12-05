@@ -10,18 +10,27 @@
 
 #include "Plugins/TypeSystem/Clike/C/ArrayType.h"
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
+#include "Plugins/TypeSystem/Clike/C/ElaboratedType.h"
 #include "Plugins/TypeSystem/Clike/C/EnumType.h"
 #include "Plugins/TypeSystem/Clike/C/PointerType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
 #include "Plugins/TypeSystem/Clike/Cpp/ReferenceType.h"
+#include "Plugins/TypeSystem/Clike/RecordType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
+#include "lldb/Core/Module.h"
+#include "lldb/Core/ModuleList.h"
+#include "lldb/Symbol/Type.h"
+#include "lldb/Symbol/TypeMap.h"
+#include "lldb/Target/Target.h"
 #include "lldb/Utility/LLDBLog.h"
 #include "lldb/Utility/Log.h"
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
+#include "clang/AST/DeclCXX.h"
+#include "clang/AST/Expr.h"
 #include "llvm/ADT/StringSwitch.h"
 
 using namespace lldb_private;
@@ -151,9 +160,13 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
   Log *log = GetLog(LLDBLog::Expressions);
   clang::QualType result;
 
-  // A named type (typedef/enum) is declared in the translation unit under its
-  // unqualified spelling.
+  // A named type (record/enum/typedef) is declared in the translation unit
+  // under its unqualified spelling.
   clang::DeclContext *decl_ctx = m_ast.getTranslationUnitDecl();
+
+  // A record registers the type it generates itself.
+  if (auto *rec = llvm::dyn_cast<ct::RecordType>(clike_type))
+    return GenerateRecordType(ts, rec, decl_ctx);
 
   if (auto *ptr = llvm::dyn_cast<ct::PointerType>(clike_type)) {
     result = GeneratePointerType(ts, ptr);
@@ -165,6 +178,9 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
     result = GenerateTypedefType(ts, td, decl_ctx);
   } else if (auto *cv = llvm::dyn_cast<ct::CVQualifiedType>(clike_type)) {
     result = GenerateCVQualifiedType(ts, cv);
+  } else if (auto *elab = llvm::dyn_cast<ct::ElaboratedType>(clike_type)) {
+    // ElaboratedType is display sugar that is transparent to codegen.
+    result = GenerateType(ts, elab->GetUnderlyingType());
   } else if (auto *en = llvm::dyn_cast<ct::EnumType>(clike_type)) {
     result = GenerateEnumType(ts, en, decl_ctx);
   } else {
@@ -182,11 +198,62 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
   return result;
 }
 
+clang::QualType
+ClangASTGenerator::GenerateRecordType(TypeSystemClike &ts, ct::RecordType *rec,
+                                      clang::DeclContext *decl_ctx) {
+  clang::ASTContext &ast = m_ast;
+  clang::QualType result;
+  // Records are created as forward declarations and completed on demand (see
+  // PopulateRecord). This mirrors lazy DWARF parsing and keeps cycles finite.
+  clang::TagTypeKind kind =
+      rec->IsUnion() ? clang::TagTypeKind::Union
+                     : (rec->IsClassKeyword() ? clang::TagTypeKind::Class
+                                              : clang::TagTypeKind::Struct);
+  llvm::StringRef name = unqualifiedName(rec);
+  llvm::StringRef full_name = rec->GetName().GetName();
+  // Unify named records by qualified name, see m_records_by_name.
+  if (!full_name.empty()) {
+    auto by_name = m_records_by_name.find(full_name);
+    if (by_name != m_records_by_name.end()) {
+      result = clang::QualType::getFromOpaquePtr(by_name->second);
+      m_generated[rec] = result.getAsOpaquePtr();
+      // Do not overwrite m_reverse: leave it pointing at the cpp type the
+      // decl was first generated for (its RecordInfo drives completion).
+      return result;
+    }
+  }
+
+  auto *decl =
+      clang::CXXRecordDecl::CreateDeserialized(ast, clang::GlobalDeclID());
+  decl->setTagKind(kind);
+  decl->setDeclContext(decl_ctx);
+  if (!name.empty())
+    decl->setDeclName(&ast.Idents.get(name));
+  decl->setAccess(clang::AS_public);
+  decl_ctx->addDecl(decl);
+  // Ask Clang to call back into us (CompleteType) before it needs the
+  // definition.
+  decl->setHasExternalLexicalStorage(true);
+
+  result = ast.getCanonicalTagType(decl);
+  auto info = std::make_unique<RecordInfo>();
+  info->ts = &ts;
+  info->clike_record = rec;
+  info->clang_decl = decl;
+  m_records[decl] = std::move(info);
+  if (!full_name.empty())
+    m_records_by_name[full_name] = result.getAsOpaquePtr();
+  m_generated[rec] = result.getAsOpaquePtr();
+  noteReverse(m_reverse, m_type_owner, ts, result, rec);
+  return result;
+}
+
 clang::QualType ClangASTGenerator::GeneratePointerType(TypeSystemClike &ts,
                                                        ct::PointerType *ptr) {
   clang::ASTContext &ast = m_ast;
-  // A `void *` pointee is the `void` builtin, which maps to ast.VoidTy like
-  // any other.
+  // A pointee stays a lazy forward declaration: don't force-complete it just
+  // to form the pointer type. A `void *` pointee is the `void` builtin, which
+  // maps to ast.VoidTy like any other.
   clang::QualType pointee = GenerateType(ts, ptr->GetPointeeType());
   if (pointee.isNull())
     return {};
@@ -305,4 +372,236 @@ ClangASTGenerator::GenerateEnumType(TypeSystemClike &ts, ct::EnumType *en,
                            best_type, best_promotion);
   decl->completeDefinition(integer, best_promotion, num_positive, num_negative);
   return ast.getCanonicalTagType(decl);
+}
+
+bool ClangASTGenerator::RedirectToCrossModuleDefinition(TypeSystemClike *&ts,
+                                                        ct::RecordType *&rec) {
+  if (!m_target || !rec)
+    return false;
+  // Only records with a name can be looked up in another module; an unnamed /
+  // expression-local record can't have a matching definition elsewhere.
+  llvm::StringRef name = rec->GetName().GetName();
+  if (name.empty())
+    return false;
+
+  Log *log = GetLog(LLDBLog::Expressions);
+
+  // Search every module of the target for a type with this fully-qualified
+  // name. The complete definition may live in a different module than the one
+  // this (forward-declared) record was parsed from (e.g. a type declared in a
+  // shared library but defined in the main executable).
+  TypeResults results;
+  TypeQuery query(name, TypeQueryOptions::e_exact_match);
+  m_target->GetImages().FindTypes(nullptr, query, results);
+
+  for (const lldb::TypeSP &type_sp : results.GetTypeMap().Types()) {
+    if (!type_sp)
+      continue;
+    CompilerType candidate = type_sp->GetFullCompilerType();
+    auto candidate_ts = candidate.GetTypeSystem<TypeSystemClike>();
+    if (!candidate_ts)
+      continue;
+    ct::Type *cand =
+        TypeSystemClike::GetClikeType(candidate.GetOpaqueQualType());
+    auto *cand_rec = llvm::dyn_cast_or_null<ct::RecordType>(cand);
+    if (!cand_rec || cand_rec == rec)
+      continue;
+    // Ask this candidate's own module to complete it; if it succeeds we have a
+    // usable, fully-defined record to read the layout from.
+    candidate.GetCompleteType();
+    if (!cand_rec->IsComplete())
+      continue;
+    LLDB_LOG(log,
+             "ClangASTGenerator: completing forward-declared record '{0}' "
+             "from a cross-module definition",
+             name);
+    // Remember the complete definition (carrying its own module's TypeSystem)
+    // so a result type that maps back to the incomplete record can be sized
+    // from it (see MapClangTypeToClike).
+    m_cross_module_complete[rec] = candidate;
+    ts = candidate_ts.get();
+    rec = cand_rec;
+    return true;
+  }
+  return false;
+}
+
+/// The bit-width expression of a bitfield that is \p bit_size bits wide.
+static clang::Expr *CreateBitWidthExpr(clang::ASTContext &ast,
+                                       uint64_t bit_size) {
+  llvm::APInt width(ast.getIntWidth(ast.IntTy), bit_size);
+  clang::Expr *literal = clang::IntegerLiteral::Create(ast, width, ast.IntTy,
+                                                       clang::SourceLocation());
+  return clang::ConstantExpr::Create(ast, literal,
+                                     clang::APValue(llvm::APSInt(width)));
+}
+
+clang::FieldDecl *ClangASTGenerator::AddField(TypeSystemClike &ts,
+                                              RecordInfo &info,
+                                              const ct::Field &field) {
+  clang::ASTContext &ast = m_ast;
+  clang::QualType field_qt = GenerateType(ts, &field.GetType().Get());
+  if (field_qt.isNull())
+    return nullptr;
+  // A field held by value (directly or as an array element) is embedded in
+  // this record, so it must be complete before we finalize the definition.
+  EnsureComplete(field_qt);
+
+  uint64_t bit_offset = field.GetByteOffset() * 8;
+  clang::Expr *bit_width = nullptr;
+  if (field.IsBitfield()) {
+    bit_offset += field.GetBitfieldBitOffset();
+    bit_width = CreateBitWidthExpr(ast, field.GetBitfieldBitSize());
+  }
+
+  clang::CXXRecordDecl *decl = info.clang_decl;
+  auto *fd = clang::FieldDecl::CreateDeserialized(ast, clang::GlobalDeclID());
+  fd->setDeclContext(decl);
+  if (!field.GetName().GetName().empty())
+    fd->setDeclName(&ast.Idents.get(field.GetName().GetName()));
+  fd->setType(field_qt);
+  if (bit_width)
+    fd->setBitWidth(bit_width);
+  fd->setAccess(clang::AS_public);
+  decl->addDecl(fd);
+  info.field_bit_offsets[fd] = bit_offset;
+  return fd;
+}
+
+void ClangASTGenerator::PopulateRecord(clang::RecordDecl *record_decl) {
+  auto it = m_records.find(record_decl);
+  if (it == m_records.end())
+    return;
+  RecordInfo &info = *it->second;
+  if (info.completed)
+    return;
+  info.completed = true;
+
+  TypeSystemClike &ts_ref = *info.ts;
+  TypeSystemClike *ts = &ts_ref;
+  ct::RecordType *rec = info.clike_record;
+  clang::CXXRecordDecl *decl = info.clang_decl;
+
+  // Make sure the record's members are parsed from debug info before we read
+  // them out.
+  CompilerType clike_ct = ts->GetCompilerType(rec);
+  clike_ct.GetCompleteType();
+
+  // The record may only be forward-declared in this module. Clang needs its
+  // definition here, so take it from another module if possible; the clang decl
+  // and reverse mapping stay as they are.
+  if (!rec->IsComplete())
+    RedirectToCrossModuleDefinition(ts, rec);
+
+  // The record was only ever forward-declared in the debug info (no definition
+  // exists in any module). Leave the clang decl as an incomplete forward
+  // declaration -- do NOT startDefinition()/completeDefinition() it, or Clang
+  // would treat it as a complete empty struct and, e.g., diagnose `fwd->i` as
+  // "no member named 'i'" instead of the correct "member access into incomplete
+  // type 'Forward'". Clear the external-storage flag so Clang does not keep
+  // asking us to complete a record we cannot complete.
+  if (!rec->IsComplete()) {
+    decl->setHasExternalLexicalStorage(false);
+    return;
+  }
+
+  // Record which cpp record the layout is actually derived from, so
+  // LayoutRecord reports a size/base offsets consistent with the fields added
+  // below (they may come from a cross-module definition).
+  info.layout_record = rec;
+
+  decl->startDefinition();
+
+  for (uint32_t i = 0; i < rec->GetNumFields(); ++i)
+    AddField(*ts, info, *rec->GetFieldAtIndex(i));
+
+  decl->completeDefinition();
+
+  // The members were added directly (addDecl), so no external source is
+  // needed to enumerate them.
+  decl->setHasLoadedFieldsFromExternalStorage(true);
+  decl->setHasExternalLexicalStorage(false);
+}
+
+void ClangASTGenerator::EnsureComplete(clang::QualType qt) {
+  if (qt.isNull())
+    return;
+  // Peel array element types (embedded by value); pointers/references stop the
+  // recursion because they only need a forward declaration.
+  const clang::Type *type = qt.getCanonicalType().getTypePtr();
+  while (const clang::ArrayType *at =
+             m_ast.getAsArrayType(clang::QualType(type, 0)))
+    type = at->getElementType().getCanonicalType().getTypePtr();
+  if (auto *rd = type->getAsCXXRecordDecl()) {
+    CompleteRecord(rd);
+    // Records embedded by value must be complete for clang's layout, so give
+    // one with no definition anywhere (e.g. due to -flimit-debug-info) an empty
+    // one, like SetDeclIsForcefullyCompleted. A complete clike record means we
+    // re-entered while populating it, so leave it alone.
+    auto info_it = m_records.find(rd);
+    if (info_it != m_records.end() && !rd->isCompleteDefinition() &&
+        info_it->second->clike_record &&
+        !info_it->second->clike_record->IsComplete()) {
+      auto *mrd = const_cast<clang::CXXRecordDecl *>(rd);
+      mrd->startDefinition();
+      mrd->completeDefinition();
+      mrd->setHasExternalLexicalStorage(false);
+    }
+  }
+}
+
+bool ClangASTGenerator::CompleteRecord(clang::TagDecl *tag_decl) {
+  GenerationGuard guard(*this);
+  auto *record_decl = llvm::dyn_cast<clang::RecordDecl>(tag_decl);
+  if (!record_decl)
+    return false;
+  if (m_records.find(record_decl) == m_records.end())
+    return false;
+  PopulateRecord(record_decl);
+  return true;
+}
+
+bool ClangASTGenerator::LayoutRecord(
+    const clang::RecordDecl *record_decl, uint64_t &size, uint64_t &alignment,
+    llvm::DenseMap<const clang::FieldDecl *, uint64_t> &field_offsets,
+    llvm::DenseMap<const clang::CXXRecordDecl *, clang::CharUnits>
+        &base_offsets,
+    llvm::DenseMap<const clang::CXXRecordDecl *, clang::CharUnits>
+        &vbase_offsets) {
+  GenerationGuard guard(*this);
+  auto it = m_records.find(record_decl);
+  if (it == m_records.end())
+    return false;
+  RecordInfo &info = *it->second;
+  ct::RecordType *rec = info.clike_record;
+
+  // Make sure the record is populated so we can iterate its clang fields.
+  PopulateRecord(const_cast<clang::RecordDecl *>(record_decl));
+
+  // PopulateRecord may have read the layout from a cross-module complete
+  // definition rather than info.clike_record (which can be a forward
+  // declaration in its own module); use that same record for the size/base
+  // offsets.
+  if (info.layout_record)
+    rec = info.layout_record;
+
+  uint64_t byte_size = rec->GetByteSize().value_or(0);
+  size = byte_size * 8;
+
+  // RecordType::GetAlignmentInBits prefers DW_AT_alignment, else derives one
+  // consistent with the size as Clang requires. Records without a size are
+  // byte-aligned.
+  alignment = rec->GetAlignmentInBits().value_or(8);
+
+  // Field offsets (in bits), as PopulateRecord recorded them for every field
+  // decl it added.
+  for (const clang::FieldDecl *fd : record_decl->fields()) {
+    auto offset_it = info.field_bit_offsets.find(fd);
+    if (offset_it != info.field_bit_offsets.end())
+      field_offsets[fd] = offset_it->second;
+  }
+
+  (void)base_offsets;
+  (void)vbase_offsets;
+  return true;
 }
