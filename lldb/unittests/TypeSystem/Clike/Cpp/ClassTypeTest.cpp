@@ -36,6 +36,8 @@ TEST_F(ClassTypeTest, ClassDefaults) {
   EXPECT_EQ(record.GetBaseClassAtIndex(0), nullptr);
   EXPECT_EQ(record.GetNumTemplateArguments(), 0u);
   EXPECT_EQ(record.GetTemplateArgumentAtIndex(0), nullptr);
+  EXPECT_EQ(record.GetNumMemberFunctions(), 0u);
+  EXPECT_EQ(record.GetMemberFunctionAtIndex(0), nullptr);
   EXPECT_EQ(record.GetNumStaticDataMembers(), 0u);
   EXPECT_EQ(record.GetStaticDataMemberAtIndex(0), nullptr);
   // A class is still a record, so RTTI sees it as both.
@@ -102,4 +104,27 @@ TEST_F(ClassTypeTest, TemplateArgument) {
   defaulted.is_default = true;
   EXPECT_TRUE(defaulted.is_default);
   EXPECT_EQ(TemplateArgument().kind, lldb::eTemplateArgumentKindNull);
+}
+
+// A member function defaults to a plain non-static, non-virtual, unqualified
+// method; only its type is required.
+TEST_F(ClassTypeTest, MemberFunctionDefaults) {
+  RecordType fn_type(Identifier(), global, Identifier());
+  MemberFunction method{TypeRef(fn_type)};
+  EXPECT_EQ(&method.type.Get(), &fn_type);
+  EXPECT_FALSE(method.is_static);
+  EXPECT_FALSE(method.is_const);
+  EXPECT_FALSE(method.is_volatile);
+  EXPECT_FALSE(method.is_virtual);
+  EXPECT_EQ(method.ref_qualifier, RefQualifier::None);
+  EXPECT_EQ(method.kind, MemberFunctionKind::Method);
+
+  // The overloadable ref-qualifier and the special-member kind round-trip
+  // through the packed bit-fields.
+  method.ref_qualifier = RefQualifier::RValue;
+  method.kind = MemberFunctionKind::Destructor;
+  method.is_virtual = true;
+  EXPECT_EQ(method.ref_qualifier, RefQualifier::RValue);
+  EXPECT_EQ(method.kind, MemberFunctionKind::Destructor);
+  EXPECT_TRUE(method.is_virtual);
 }
