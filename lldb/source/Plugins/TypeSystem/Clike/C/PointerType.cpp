@@ -95,3 +95,9 @@ std::string PointerType::GetDisplayName(const DisplayNameOptions &opts) const {
 std::string PointerType::GetName() const {
   return GetPointeeType()->GetPointeeName("*");
 }
+
+std::string
+PointerType::GetTemplateArgValueName(uint64_t value,
+                                     const DisplayNameOptions &opts) const {
+  return GetDisplayName(opts);
+}

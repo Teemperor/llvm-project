@@ -104,6 +104,12 @@ public:
 
   std::string GetDisplayName(const DisplayNameOptions &opts) const override;
   std::string GetName() const override;
+  /// Like PointerType::GetTemplateArgValueName.
+  std::string
+  GetTemplateArgValueName(uint64_t value,
+                          const DisplayNameOptions &opts) const override {
+    return GetDisplayName(opts);
+  }
 
 private:
   static uint8_t ToStoredSize(std::optional<uint64_t> byte_size) {
