@@ -10,6 +10,7 @@
 #include "Plugins/TypeSystem/Clike/C/PointerType.h"
 #include "Plugins/TypeSystem/Clike/C/StructType.h"
 #include "Plugins/TypeSystem/Clike/Context.h"
+#include "Plugins/TypeSystem/Clike/Cpp/ClassType.h"
 #include "Plugins/TypeSystem/Clike/LanguageOpts.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 
@@ -112,7 +113,8 @@ TEST(ClikeTypesTest, ContextCreatedTypes) {
   Type *builtin = context.GetBuiltinType(
       "int", /*byte_size=*/4, lldb::eEncodingSint, lldb::eFormatDecimal);
   Type *record = context.CreateRecordType(context.GetGlobalScope(), "MyStruct",
-                                          /*byte_size=*/8);
+                                          /*byte_size=*/8,
+                                          /*is_cpp_class=*/false);
 
   ASSERT_NE(builtin, nullptr);
   ASSERT_NE(record, nullptr);
@@ -124,5 +126,7 @@ TEST(ClikeTypesTest, ContextCreatedTypes) {
   ASSERT_NE(as_struct, nullptr);
   EXPECT_TRUE(as_struct->IsAggregate());
   EXPECT_EQ(as_struct->GetName().GetName(), "MyStruct");
+  // A plain C struct is a RecordType but never a ClassType.
   EXPECT_TRUE(llvm::isa<RecordType>(record));
+  EXPECT_FALSE(llvm::isa<ClassType>(record));
 }

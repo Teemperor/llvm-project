@@ -195,14 +195,15 @@ private:
 
   // Helpers of CompleteTypeFromDWARF.
   struct RecordMemberInfo;
+  struct RecordChildren;
   struct FieldLayoutState;
-  static std::vector<RecordMemberInfo>
+  static RecordChildren
   ParseRecordChildren(const lldb_private::plugin::dwarf::DWARFDIE &die,
                       const lldb_private::clike::RecordType &record);
   static void ParseBaseClass(const lldb_private::plugin::dwarf::DWARFDIE &die,
                              std::vector<RecordMemberInfo> &members);
   static void ParseDataMember(const lldb_private::plugin::dwarf::DWARFDIE &die,
-                              std::vector<RecordMemberInfo> &members);
+                              RecordChildren &children);
   std::vector<lldb_private::clike::Type *>
   ResolveMemberTypes(llvm::ArrayRef<RecordMemberInfo> members);
   std::optional<uint64_t> GetBasesExtentInBits(

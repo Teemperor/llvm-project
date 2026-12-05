@@ -21,6 +21,7 @@
 #include "Plugins/TypeSystem/Clike/C/ComplexType.h"
 #include "Plugins/TypeSystem/Clike/C/EnumType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
+#include "Plugins/TypeSystem/Clike/Cpp/ClassType.h"
 #include "Plugins/TypeSystem/Clike/Cpp/Namespace.h"
 #include "Plugins/TypeSystem/Clike/ObjC/Interface.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
@@ -751,6 +752,11 @@ TypeSP DWARFASTParserClike::ParseStructureType(const DWARFDIE &die) {
     return type_sp;
   }
 
+  // In a C++ translation unit even a `struct` may have base classes, so back
+  // records with a ClassType (which reserves storage for that C++-only
+  // information). Plain C records use the lighter StructType.
+  lldb::LanguageType language = SymbolFileDWARF::GetLanguage(*die.GetCU());
+  bool is_cpp_class = Language::LanguageIsCPlusPlus(language);
   bool is_union = die.Tag() == DW_TAG_union_type;
   // Both `struct` and `class` are modeled by the same record type, so remember
   // the source keyword to reproduce it in display names (e.g. for an unnamed
@@ -762,7 +768,8 @@ TypeSP DWARFASTParserClike::ParseStructureType(const DWARFDIE &die) {
     clike::Builder builder(m_ts);
     compiler_type = builder.CreateRecordType(
         BuildTypeDeclContext(die, builder), name.GetStringRef(), byte_size,
-        is_union, is_class_keyword, GetTypeUnqualifiedName(die, builder));
+        is_cpp_class, is_union, is_class_keyword,
+        GetTypeUnqualifiedName(die, builder));
   }
 
   Declaration decl = GetDIEDeclaration(die);
@@ -1407,6 +1414,22 @@ struct DWARFASTParserClike::RecordMemberInfo {
   uint64_t data_bit_offset = UINT64_MAX;
 };
 
+/// The children of a record DIE, as collected by ParseRecordChildren.
+struct DWARFASTParserClike::RecordChildren {
+  std::vector<RecordMemberInfo> members;
+  // If the record starts with an artificial vtable pointer (which we skip as a
+  // field, since Clang re-creates it), this holds the bit offset just past it.
+  // The unnamed-bitfield gap detection uses it to avoid synthesizing a
+  // spurious padding field between the vtable pointer and the first bitfield
+  // (mirroring DWARFASTParserClang, where the vptr advances last_field_end).
+  uint64_t vtable_ptr_end_bits = 0;
+  // True if this record is a polymorphic C++ class: it has an artificial
+  // `_vptr$` member (a direct vtable pointer). Recorded eagerly here (during
+  // completion) so C++ dynamic-type detection does not have to force lazy
+  // member-function parsing (see ClassType::IsPolymorphic).
+  bool has_vtable = false;
+};
+
 /// Compilers omit unnamed bitfields (padding) from DWARF, but LLDB
 /// reconstructs them so the gaps between named bitfields are visible when
 /// inspecting a value. We track where the previous field ended (in bits) and,
@@ -1462,19 +1485,38 @@ GetArgPassingKind(const DWARFDIE &die) {
   }
 }
 
-void DWARFASTParserClike::ParseDataMember(
-    const DWARFDIE &die, std::vector<RecordMemberInfo> &members) {
+void DWARFASTParserClike::ParseDataMember(const DWARFDIE &die,
+                                          RecordChildren &children) {
+  // Skip the artificial vtable pointer (`_vptr$Class`): Clang re-creates it
+  // itself for a polymorphic class, so adding it as a field here would
+  // duplicate it and overlap at offset 0 in the record layout.
+  if (die.GetAttributeValueAsUnsigned(DW_AT_artificial, 0)) {
+    const char *member_name = die.GetName();
+    llvm::StringRef member_name_ref(member_name ? member_name : "");
+    if (member_name_ref.starts_with("_vptr$") ||
+        member_name_ref.starts_with("_vptr.")) {
+      // Record where the vtable pointer ends so gap detection does not treat
+      // the space it occupies as an unnamed bitfield.
+      uint64_t vptr_offset =
+          die.GetAttributeValueAsUnsigned(DW_AT_data_member_location, 0);
+      children.vtable_ptr_end_bits =
+          vptr_offset * 8 + die.GetCU()->GetAddressByteSize() * 8;
+      children.has_vtable = true;
+      return;
+    }
+  }
   std::optional<uint64_t> data_member_location =
       die.GetAttributeValueAsOptionalUnsigned(DW_AT_data_member_location);
   std::optional<uint64_t> data_bit_offset =
       die.GetAttributeValueAsOptionalUnsigned(DW_AT_data_bit_offset);
-  members.push_back({RecordMemberInfo::Kind::Field, die.GetName(),
-                     data_member_location.value_or(0), die,
-                     die.GetAttributeValueAsReferenceDIE(DW_AT_type),
-                     /*bit_size=*/
-                     static_cast<uint32_t>(
-                         die.GetAttributeValueAsUnsigned(DW_AT_bit_size, 0)),
-                     data_bit_offset.value_or(UINT64_MAX)});
+  children.members.push_back(
+      {RecordMemberInfo::Kind::Field, die.GetName(),
+       data_member_location.value_or(0), die,
+       die.GetAttributeValueAsReferenceDIE(DW_AT_type),
+       /*bit_size=*/
+       static_cast<uint32_t>(
+           die.GetAttributeValueAsUnsigned(DW_AT_bit_size, 0)),
+       data_bit_offset.value_or(UINT64_MAX)});
 }
 
 void DWARFASTParserClike::ParseBaseClass(
@@ -1489,10 +1531,11 @@ void DWARFASTParserClike::ParseBaseClass(
 /// order, along with the DWARF reference to each one's type. Only the
 /// (heavier) type resolution in ResolveMemberTypes is structured to be spread
 /// out; this DWARF traversal is not.
-std::vector<DWARFASTParserClike::RecordMemberInfo>
+DWARFASTParserClike::RecordChildren
 DWARFASTParserClike::ParseRecordChildren(const DWARFDIE &die,
                                          const clike::RecordType &record) {
-  std::vector<RecordMemberInfo> members;
+  RecordChildren children;
+  std::vector<RecordMemberInfo> &members = children.members;
   for (DWARFDIE child : die.children()) {
     const dw_tag_t tag = child.Tag();
     if (tag == DW_TAG_inheritance) {
@@ -1501,7 +1544,7 @@ DWARFASTParserClike::ParseRecordChildren(const DWARFDIE &die,
       if (llvm::isa<clike::ObjCInterfaceType>(record))
         ParseBaseClass(child, members);
     } else if (tag == DW_TAG_member) {
-      ParseDataMember(child, members);
+      ParseDataMember(child, children);
     } else if (tag == DW_TAG_typedef || tag == DW_TAG_structure_type ||
                tag == DW_TAG_union_type || tag == DW_TAG_enumeration_type) {
       // A type declared inside this record. Resolving the child DIE itself
@@ -1513,7 +1556,7 @@ DWARFASTParserClike::ParseRecordChildren(const DWARFDIE &die,
                            /*byte_offset=*/0, die, child});
     }
   }
-  return members;
+  return children;
 }
 
 std::vector<clike::Type *> DWARFASTParserClike::ResolveMemberTypes(
@@ -1812,7 +1855,11 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
       ts.SetRecordArgPassingKind(*record, *kind);
   }
 
-  std::vector<RecordMemberInfo> members = ParseRecordChildren(die, *record);
+  // C++-only information is only stored on ClassType.
+  auto *clike_class = llvm::dyn_cast<clike::ClassType>(record);
+
+  RecordChildren children = ParseRecordChildren(die, *record);
+  std::vector<RecordMemberInfo> &members = children.members;
   std::vector<clike::Type *> member_types = ResolveMemberTypes(members);
 
   // Integrate the resolved superclass and members into the record, in
@@ -1820,6 +1867,10 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
   clike::Builder ts(m_ts);
 
   FieldLayoutState layout;
+  // If a vtable pointer was skipped, treat it as the previous (non-bitfield)
+  // field so the space it occupies is not mistaken for a gap that needs a
+  // synthetic unnamed bitfield.
+  layout.last_field_end = children.vtable_ptr_end_bits;
   layout.can_pad_before_first_field =
       CanPadBeforeFirstField(members, member_types, layout.last_field_end);
   layout.padding_type = static_cast<clike::Type *>(
@@ -1829,6 +1880,12 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
 
   for (size_t i = 0; i < members.size(); ++i)
     AddRecordMember(ts, *record, members[i], member_types[i], layout);
+
+  // Mark the class polymorphic if it has its own vtable pointer. Recorded
+  // eagerly so C++ dynamic-type detection (IsPossibleDynamicType) works without
+  // forcing lazy member-function parsing (see ClassType::IsPolymorphic).
+  if (clike_class && children.has_vtable)
+    ts.SetRecordPolymorphic(*clike_class);
 
   return true;
 }
