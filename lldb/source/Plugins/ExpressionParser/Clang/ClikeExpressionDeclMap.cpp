@@ -16,6 +16,7 @@
 #include "lldb/Core/ModuleList.h"
 #include "lldb/Expression/DiagnosticManager.h"
 #include "lldb/Expression/ExpressionVariable.h"
+#include "lldb/Symbol/ObjectFile.h"
 #include "lldb/Symbol/Symbol.h"
 #include "lldb/Symbol/SymbolContext.h"
 #include "lldb/Symbol/Type.h"
@@ -52,7 +53,12 @@ public:
     llvm::SmallVector<clang::NamedDecl *, 4> decls;
     m_map.FindExternalVisibleDecls(dc, name, decls);
     if (decls.empty()) {
-      SetNoExternalVisibleDeclsForName(dc, name);
+      // Don't cache a negative result produced while we were mid-generation:
+      // the global-function search is skipped then (it would just be
+      // reconciling names of decls we are synthesizing), so caching "no decls"
+      // could hide a function that the expression genuinely references later.
+      if (!m_map.IsGeneratingDecls())
+        SetNoExternalVisibleDeclsForName(dc, name);
       return false;
     }
     SetExternalVisibleDeclsForName(dc, name, decls);
@@ -226,13 +232,22 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     // name (e.g. `$arg1`, `$pc`, `$sp`), mirroring ClangExpressionDeclMap.
     return LookupRegister(dc, ConstString(sname), decls);
   }
-  // A local or global variable referenced by the expression (e.g. `x` or
-  // `g_global`).
+  // A variable or type referenced by the expression (e.g. `x`, `g_global`
+  // or `myint`).
   if (!sname.starts_with("$")) {
     // Disabled only for self-contained utility functions. Otherwise Sema
     // probing e.g. `dlopen` while parsing the function's own declaration of it
     // would get a symbol-only decl, making later calls ambiguous.
     if (!m_lookups_enabled)
+      return false;
+    // Skip the whole-module function search while we are synthesizing decls:
+    // adding a named decl to the (external-visible) TU makes clang look that
+    // name up here, but those are internal reconciliation lookups, not
+    // references from the expression. Running a module-wide FindFunctions per
+    // such name is what made completing large types (e.g. clang::Sema)
+    // effectively never finish. Genuine references are looked up while the
+    // parser runs (outside generation) and still resolve.
+    if (IsGeneratingDecls())
       return false;
     // A bare name at TU scope can refer to a local variable in the current
     // frame even when local variables are not injected as members of the
@@ -243,7 +258,12 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     if (LookupLocalVariable(dc, ConstString(sname), decls))
       return true;
     // A name at file scope can refer to a global variable.
-    return LookupGlobalVariable(dc, ConstString(sname), decls);
+    bool found = LookupGlobalVariable(dc, ConstString(sname), decls);
+    // Also return a type or namespace of the same name: a variable hides it for
+    // a bare `D`, but `D::i` must still find the class. Clang picks the right
+    // one for the context.
+    found |= LookupType(dc, ConstString(sname), decls);
+    return found;
   }
   return false;
 }
@@ -365,6 +385,54 @@ bool ClikeExpressionDeclMap::LookupGlobalVariable(
     pv->m_lldb_var = var;
     if (var_qt->isReferenceType())
       entity->m_flags |= ClangExpressionVariable::EVTypeIsReference;
+    return true;
+  }
+  return false;
+}
+
+bool ClikeExpressionDeclMap::LookupType(
+    const clang::DeclContext *dc, ConstString name,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  Log *log = GetLog(LLDBLog::Expressions);
+  Target *target = m_exe_ctx.GetTargetPtr();
+  if (!target)
+    return false;
+
+  // Search for a type with this (unqualified) name. The legacy
+  // ClangExpressionDeclMap gets type lookups from ClangASTSource; the
+  // TypeSystemClike path has no such helper, so do it here.
+  TypeResults results;
+  TypeQuery query(name.GetStringRef(), TypeQueryOptions::e_exact_match |
+                                           TypeQueryOptions::e_find_one);
+  target->GetImages().FindTypes(nullptr, query, results);
+  lldb::TypeSP type_sp = results.GetFirstType();
+  if (!type_sp)
+    return false;
+  // Skip types from JIT'd expression modules. These are LLDB-internal (e.g. the
+  // ObjC runtime's `struct ClassInfo`) and would cause spurious redefinition
+  // errors.
+  if (lldb::ModuleSP module = type_sp->GetModule())
+    if (ObjectFile *obj = module->GetObjectFile())
+      if (obj->GetType() == ObjectFile::eTypeJIT)
+        return false;
+
+  CompilerType type = type_sp->GetFullCompilerType();
+  // Only handle types owned by a TypeSystemClike; other language plugins own
+  // their own decl-map path.
+  if (!type || !type.GetTypeSystem<TypeSystemClike>())
+    return false;
+
+  clang::QualType qt = GetGenerator().Generate(type);
+  if (qt.isNull()) {
+    LLDB_LOG(log, "ClikeEDM: couldn't generate a parser type for type {0}",
+             name);
+    return false;
+  }
+
+  // Return a typedef's own TypedefDecl. getAsTagDecl() would see through it,
+  // and returning the tag under the alias name trips a name-mismatch assertion.
+  if (const auto *tdt = qt->getAs<clang::TypedefType>()) {
+    decls.push_back(tdt->getDecl());
     return true;
   }
   return false;

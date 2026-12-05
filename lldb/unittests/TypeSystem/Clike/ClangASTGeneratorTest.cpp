@@ -10,7 +10,10 @@
 
 #include "Plugins/TypeSystem/Clike/Type.h"
 
+#include "clang/AST/Decl.h"
 #include "clang/AST/Type.h"
+
+#include "llvm/Support/Casting.h"
 
 using namespace lldb_private;
 using namespace lldb_private::clike;
@@ -56,6 +59,19 @@ TEST_F(ClangASTGeneratorTest, GenerateCVQualified) {
   clang::QualType qt = generator.Generate(const_int);
   EXPECT_TRUE(qt.isConstQualified());
   EXPECT_FALSE(qt.isVolatileQualified());
+}
+
+// A typedef generates a clang TypedefType wrapping the (recursively
+// generated) underlying type, with its own name preserved.
+TEST_F(ClangASTGeneratorTest, GenerateTypedef) {
+  ClangASTGenerator generator(ast);
+  CompilerType alias =
+      builder.CreateTypedefType(builder.GetGlobalScope(), "MyInt", GetInt());
+  clang::QualType qt = generator.Generate(alias);
+  auto *tdt = llvm::dyn_cast<clang::TypedefType>(qt.getTypePtr());
+  ASSERT_NE(tdt, nullptr);
+  EXPECT_EQ(tdt->getDecl()->getNameAsString(), "MyInt");
+  EXPECT_EQ(tdt->getDecl()->getUnderlyingType(), ast.IntTy);
 }
 
 // An empty (invalid) CompilerType generates a null QualType rather than

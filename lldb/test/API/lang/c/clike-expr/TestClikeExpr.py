@@ -36,3 +36,10 @@ class TestCase(TestBase):
         self.build_and_run()
         # TypeSystemClang displays the type as the `__size_t` sugar.
         self.expect_expr("sizeof(int)", result_value="4")
+
+    @add_test_categories(["typesystem-clike"])
+    def test_typedef(self):
+        self.build_and_run()
+        self.expect_expr("local_myint", result_type="myint", result_value="7")
+        self.expect_expr("(myint)3", result_type="myint", result_value="3")
+        self.expect_expr("sizeof(myint)", result_value="4")
