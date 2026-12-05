@@ -194,6 +194,9 @@ public:
   void SetExplicitAlignmentInBits(RecordType &record, uint64_t align) {
     record.SetExplicitAlignmentInBits(align);
   }
+  void SetTemplateInstantiation(ClassType &record) {
+    record.SetIsTemplateInstantiation(true);
+  }
   void SetMemberFunctionsParsed(RecordType &record) {
     record.SetMemberFunctionsParsed();
   }
@@ -225,6 +228,10 @@ public:
   void AddObjCMethod(ObjCInterfaceType &record, ObjCMethod method) {
     AssertOwnsType(record);
     record.AddObjCMethod(std::move(method));
+  }
+  void AddTemplateArgument(ClassType &record, TemplateArgument arg) {
+    AssertOwnsType(record);
+    record.AddTemplateArgument(arg);
   }
   void AddNestedType(RecordType &record, Identifier name, TypeRef type) {
     AssertOwnsType(record);
