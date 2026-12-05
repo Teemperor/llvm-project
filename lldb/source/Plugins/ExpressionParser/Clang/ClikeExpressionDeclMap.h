@@ -9,6 +9,7 @@
 #ifndef LLDB_SOURCE_PLUGINS_EXPRESSIONPARSER_CLANG_CLIKEEXPRESSIONDECLMAP_H
 #define LLDB_SOURCE_PLUGINS_EXPRESSIONPARSER_CLANG_CLIKEEXPRESSIONDECLMAP_H
 
+#include "ClangASTGenerator.h"
 #include "ClangExpressionVariable.h"
 #include "ExpressionDeclMap.h"
 
@@ -18,6 +19,9 @@
 #include "lldb/lldb-public.h"
 
 #include "llvm/ADT/SmallVector.h"
+
+#include <memory>
+#include <optional>
 
 namespace clang {
 class ASTContext;
@@ -34,8 +38,10 @@ namespace lldb_private {
 ///
 /// This is the TypeSystemClike counterpart of ClangExpressionDeclMap. It does
 /// not inherit from it and never references TypeSystemClang: it acts as a
-/// clang::ExternalASTSource (through a proxy) and maps the expression's result
-/// type back onto a TypeSystemClike type stored in the scratch TypeSystemClike.
+/// clang::ExternalASTSource (through a proxy), synthesizes the Clang types the
+/// parser needs via ClangASTGenerator (writing into the parser's raw
+/// clang::ASTContext), and maps the expression's result type back onto a
+/// TypeSystemClike type stored in the scratch TypeSystemClike.
 class ClikeExpressionDeclMap : public ExpressionDeclMap {
 public:
   ClikeExpressionDeclMap(
@@ -81,16 +87,35 @@ public:
   void StartTranslationUnit();
 
 private:
+  ClangASTGenerator &GetGenerator();
   uint64_t GetParserID() const { return (uint64_t)this; }
+
+  /// Look up a local variable by name in the current frame and create a
+  /// reference-typed VarDecl for it in \p dc.
+  bool LookupLocalVariable(const clang::DeclContext *dc, ConstString name,
+                           llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
+  /// Create the synthetic `$__lldb_local_vars` namespace.
+  clang::NamedDecl *
+  CreateLocalVarsNamespace(const clang::DeclContext *dc,
+                           llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
   const lldb::TargetSP m_target;
   Materializer::PersistentVariableDelegate *m_result_delegate;
   bool m_keep_result_in_memory;
 
   clang::ASTContext *m_ast_context = nullptr;
+  std::optional<ClangASTGenerator> m_generator;
 
-  /// Whether names the expression refers to are looked up at all. Turned off
-  /// for the self-contained decl maps of utility functions.
+  /// Whether a free function/variable/type/namespace lookup at TU scope is
+  /// serviced at all (see the `!m_lookups_enabled` check in
+  /// FindExternalVisibleDecls). On by default: an ordinary `expr ...`/`frame
+  /// variable` needs every name resolved from the moment parsing starts (it
+  /// has no equivalent of the "wait for a $-marker" moment the legacy
+  /// ClangASTSource gate relies on -- see the comment at that check for why
+  /// the gate exists at all). ClangUtilityFunctionHelper::ResetDeclMap turns
+  /// this off for its self-contained utility-function decl maps, the one
+  /// case that actually needs the gate.
   bool m_lookups_enabled = true;
   ExecutionContext m_exe_ctx;
   Materializer *m_materializer = nullptr;
