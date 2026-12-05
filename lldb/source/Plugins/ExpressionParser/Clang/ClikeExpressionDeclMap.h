@@ -130,6 +130,15 @@ private:
   LookupPersistentVariable(const clang::DeclContext *dc, ConstString name,
                            llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
+  /// Look up a persistent TYPE (e.g. \c struct $foo declared by an earlier
+  /// `expression struct $foo {...};`, or a persistent typedef \c $bar from
+  /// `expression typedef int $bar`) and generate a fresh decl for it in the
+  /// current expression's ASTContext so it can be named again (e.g. `struct
+  /// $foo $my_foo;` or `$bar i;`). Mirrors LookupType's "generate, then
+  /// surface the TypedefDecl vs the TagDecl, and complete a record" dance.
+  bool LookupPersistentType(const clang::DeclContext *dc, ConstString name,
+                            llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
   /// Fallback for a `$`-prefixed name that isn't a persistent variable: if it
   /// names a register (e.g. `$pc`), create a VarDecl of a matching builtin
   /// type bound to it. Mirrors ClangExpressionDeclMap::AddOneRegister.
