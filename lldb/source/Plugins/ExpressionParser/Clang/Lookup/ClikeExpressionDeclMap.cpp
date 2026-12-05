@@ -247,8 +247,8 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     // ClangExpressionDeclMap.
     return LookupRegister(dc, ConstString(sname), decls);
   }
-  // A variable or type referenced by the expression (e.g. `x`, `g_global`
-  // or `myint`).
+  // A variable, function or type referenced by the expression (e.g. `x`,
+  // `globalFuncCall()` or `myint`).
   if (!sname.starts_with("$")) {
     // Disabled only for self-contained utility functions. Otherwise Sema
     // probing e.g. `dlopen` while parsing the function's own declaration of it
@@ -268,8 +268,12 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     // for unqualified names before falling back to globals.
     if (LookupLocalVariable(dc, ConstString(sname), decls))
       return true;
-    // A name at file scope can refer to a global variable.
+    // A name at file scope can refer to a global variable or a function.
+    // Prefer the variable (an object shadows a function of the same name in
+    // C/C++ unqualified lookup), then fall back to functions.
     bool found = LookupGlobalVariable(dc, ConstString(sname), decls);
+    if (!found)
+      found = LookupFunctions(dc, ConstString(sname), decls);
     // Also return a type or namespace of the same name: a variable hides it for
     // a bare `D`, but `D::i` must still find the class. Clang picks the right
     // one for the context.
