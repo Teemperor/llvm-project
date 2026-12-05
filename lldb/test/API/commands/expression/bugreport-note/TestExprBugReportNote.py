@@ -14,6 +14,7 @@ NOTE = "note: if you believe this is a bug, use the 'bugreport' command"
 class TestCase(TestBase):
     NO_DEBUG_INFO_TESTCASE = True
 
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         self.expect("expr foo", error=True, substrs=[NOTE])
         self.expect("expr foo", error=True, matching=False, substrs=[NOTE])
@@ -30,6 +31,7 @@ class TestCase(TestBase):
         self.runCmd("settings set diagnostics.suggest-bugreport true")
         self.expect("expr bar", error=True, substrs=[NOTE])
 
+    @add_test_categories(["typesystem-clike"])
     def test_stopped_at_breakpoint(self):
         """An expression that fails while it runs is not followed by the note."""
         self.build()

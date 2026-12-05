@@ -12,10 +12,14 @@
 
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
+#include "lldb/Core/Mangled.h"
 #include "lldb/Core/Module.h"
 #include "lldb/Core/ModuleList.h"
 #include "lldb/Expression/DiagnosticManager.h"
+#include "lldb/Expression/Expression.h"
 #include "lldb/Expression/ExpressionVariable.h"
+#include "lldb/Symbol/CompileUnit.h"
+#include "lldb/Symbol/Function.h"
 #include "lldb/Symbol/ObjectFile.h"
 #include "lldb/Symbol/Symbol.h"
 #include "lldb/Symbol/SymbolContext.h"
@@ -35,6 +39,7 @@
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclarationName.h"
 #include "clang/Sema/ExternalSemaSource.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/FormatVariadic.h"
 
 using namespace lldb_private;
@@ -281,8 +286,8 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     // ClangExpressionDeclMap.
     return LookupRegister(dc, ConstString(sname), decls);
   }
-  // A variable or type referenced by the expression (e.g. `x`, `g_global`
-  // or `myint`).
+  // A variable, function or type referenced by the expression (e.g. `x`,
+  // `globalFuncCall()` or `myint`).
   if (!sname.starts_with("$")) {
     // Disabled only for self-contained utility functions. Otherwise Sema
     // probing e.g. `dlopen` while parsing the function's own declaration of it
@@ -306,8 +311,12 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     // for unqualified names before falling back to globals.
     if (LookupLocalVariable(dc, ConstString(sname), decls))
       return true;
-    // A name at file scope can refer to a global variable.
+    // A name at file scope can refer to a global variable or a function.
+    // Prefer the variable (an object shadows a function of the same name in
+    // C/C++ unqualified lookup), then fall back to functions.
     bool found = LookupGlobalVariable(dc, ConstString(sname), decls);
+    if (!found)
+      found = LookupFunctions(dc, ConstString(sname), decls);
     // Also return a type or namespace of the same name: a variable hides it for
     // a bare `D`, but `D::i` must still find the class. Clang picks the right
     // one for the context.
@@ -375,6 +384,84 @@ bool ClikeExpressionDeclMap::LookupLocalVariable(
   }
 
   return false;
+}
+
+bool ClikeExpressionDeclMap::LookupFunctions(
+    const clang::DeclContext *dc, ConstString name,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  Target *target = m_exe_ctx.GetTargetPtr();
+  if (!target)
+    return false;
+
+  SymbolContextList sc_list;
+  ModuleFunctionSearchOptions options;
+  options.include_inlines = false;
+  options.include_symbols = true;
+  target->GetImages().FindFunctions(
+      name, lldb::eFunctionNameTypeFull | lldb::eFunctionNameTypeBase, options,
+      sc_list);
+
+  // A target-wide search can return, alongside a global `::func()`, a
+  // file-local `static func()` from another translation unit that has the same
+  // signature. In C++ a file-static function in the current translation unit
+  // hides the global one, so when the frame's own compile unit declares a
+  // matching function, prefer it: order those candidates first so the signature
+  // dedup below keeps the frame-CU-local one rather than an arbitrary
+  // same-signature duplicate.
+  std::vector<SymbolContext> ordered(sc_list.begin(), sc_list.end());
+  if (StackFrame *frame = m_exe_ctx.GetFramePtr()) {
+    SymbolContext frame_sc =
+        frame->GetSymbolContext(lldb::eSymbolContextCompUnit);
+    if (CompileUnit *frame_cu = frame_sc.comp_unit)
+      std::stable_sort(
+          ordered.begin(), ordered.end(),
+          [frame_cu](const SymbolContext &a, const SymbolContext &b) {
+            return (a.comp_unit == frame_cu) && (b.comp_unit != frame_cu);
+          });
+  }
+
+  bool added = false;
+  // FindFunctions can return the same underlying function more than once (e.g.
+  // matched both by base and full name, or once per module), and a name can
+  // resolve to several distinct functions that share an identical signature
+  // (e.g. a file-local `static` function defined in several translation units).
+  // Both cases would synthesize identical-signature FunctionDecls, which clang
+  // then reports as an ambiguous call. Genuine overloads differ in signature
+  // and must remain distinct, so dedup by the function's type signature.
+  llvm::StringSet<> seen_signatures;
+  for (const SymbolContext &sc : ordered) {
+    Function *function = sc.function;
+    if (!function)
+      continue;
+    Type *func_type = function->GetType();
+    if (!func_type)
+      continue;
+    CompilerType func_clike_type = func_type->GetFullCompilerType();
+    if (!func_clike_type || !func_clike_type.GetTypeSystem<TypeSystemClike>())
+      continue;
+
+    if (!seen_signatures.insert(func_clike_type.GetTypeName().GetStringRef())
+             .second)
+      continue;
+
+    // Build the asm label the JIT resolves the call through.
+    ConstString mangled = function->GetMangled().GetMangledName();
+    if (!mangled)
+      mangled = function->GetMangled().GetDemangledName();
+    lldb::user_id_t module_id =
+        sc.module_sp ? sc.module_sp->GetID() : LLDB_INVALID_UID;
+    std::string label =
+        FunctionCallLabel{/*discriminator=*/{}, module_id, function->GetID(),
+                          mangled.GetStringRef()}
+            .toString();
+
+    if (clang::FunctionDecl *fd = GetGenerator().GenerateFunction(
+            name.GetStringRef(), func_clike_type, label)) {
+      decls.push_back(fd);
+      added = true;
+    }
+  }
+  return added;
 }
 
 bool ClikeExpressionDeclMap::LookupGlobalVariable(
