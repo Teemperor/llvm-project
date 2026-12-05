@@ -40,6 +40,7 @@ add_lldb_unittest(TypeSystemClikeUnitTests
     lldbUtility
     lldbUtilityHelpers
     lldbPluginTypeSystemClike
+    lldbPluginObjCLanguage
     lldbPluginObjCRuntime
     LLVMTestingSupport
   )
