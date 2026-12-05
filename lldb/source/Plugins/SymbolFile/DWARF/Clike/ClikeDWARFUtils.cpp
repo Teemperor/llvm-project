@@ -13,6 +13,8 @@
 #include "Plugins/SymbolFile/DWARF/DWARFFormValue.h"
 #include "Plugins/SymbolFile/DWARF/DWARFUnit.h"
 
+#include "Plugins/TypeSystem/Clike/Type.h"
+
 #include "lldb/Core/Declaration.h"
 #include "lldb/Symbol/CompileUnit.h"
 #include "lldb/Symbol/CompilerType.h"
@@ -257,6 +259,20 @@ llvm::APSInt ExtractConstValue(const DWARFFormValue &form_value,
   value =
       sign_extend ? value.sextOrTrunc(bit_width) : value.zextOrTrunc(bit_width);
   return llvm::APSInt(value, !is_signed);
+}
+
+llvm::APSInt ExtractConstValue(const DWARFFormValue &form_value,
+                               const clike::Type *type) {
+  uint64_t bit_width = 64;
+  bool is_signed = true;
+  if (type) {
+    const clike::Type *desugared = type->Desugar();
+    if (std::optional<uint64_t> byte_size = desugared->GetByteSize();
+        byte_size && *byte_size)
+      bit_width = *byte_size * 8;
+    is_signed = desugared->GetEncoding() == lldb::eEncodingSint;
+  }
+  return ExtractConstValue(form_value, bit_width, is_signed);
 }
 
 } // namespace lldb_private::plugin::dwarf::clike_dwarf

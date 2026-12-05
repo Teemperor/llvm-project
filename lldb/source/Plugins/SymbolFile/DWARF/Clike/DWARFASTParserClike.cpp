@@ -44,6 +44,7 @@
 #include "lldb/Utility/StreamString.h"
 
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/DebugInfo/DWARF/DWARFTypePrinter.h"
 
 #include <vector>
 
@@ -255,8 +256,23 @@ TypeSP DWARFASTParserClike::ParseUnspecifiedType(const DWARFDIE &die) {
 }
 
 std::string DWARFASTParserClike::GetDIEClassTemplateParams(DWARFDIE die) {
-  // Class templates aren't modeled yet.
-  return {};
+  if (DWARFDIE signature_die = die.GetReferencedDIE(DW_AT_signature))
+    die = signature_die;
+
+  // If the name already carries the template arguments (e.g. "Wrapper<int>"),
+  // don't reconstruct and duplicate them.
+  const char *name = die.GetName();
+  if (name && llvm::StringRef(name).contains('<'))
+    return {};
+
+  // Reconstruct the "<...>" suffix from the DW_TAG_template_{type,value}_-
+  // parameter children. This covers both type parameters (e.g. "int") and
+  // non-type/value parameters (e.g. "3").
+  std::string params;
+  llvm::raw_string_ostream os(params);
+  llvm::DWARFTypePrinter<DWARFDIE>(os).appendAndTerminateTemplateParameters(
+      die);
+  return params;
 }
 
 ConstString
