@@ -29,6 +29,7 @@
 #include "Cpp/Namespace.h"
 #include "DeclarationContext.h"
 #include "LanguageOpts.h"
+#include "ObjC/Interface.h"
 #include "Type.h"
 
 #include "llvm/Support/Casting.h"
@@ -104,6 +105,14 @@ public:
                                bool is_union = false,
                                bool is_class_keyword = false,
                                Identifier unqualified_name = Identifier());
+
+  /// Create an Objective-C class type (`@interface`). Its ivars are added as
+  /// fields during completion.
+  ObjCInterfaceType *
+  CreateObjCInterfaceType(const DeclarationContext &decl_context,
+                          llvm::StringRef name,
+                          std::optional<uint64_t> byte_size,
+                          Identifier unqualified_name = Identifier());
 
   /// Create an array type of \p num_elements elements of \p element_type.
   /// \p num_elements is std::nullopt for an array of unknown bound. See
