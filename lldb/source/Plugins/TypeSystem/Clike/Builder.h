@@ -127,6 +127,9 @@ public:
   /// Record an alignment for \p record that the debug info specified
   /// explicitly (see RecordType::GetExplicitAlignmentInBits).
   void SetRecordExplicitAlignmentInBits(RecordType &record, uint64_t align);
+  /// Mark \p record as a class-template instantiation, including one over an
+  /// empty parameter pack (which has no arguments but still prints `<>`).
+  void SetRecordTemplateInstantiation(ClassType &record);
   /// Record how \p record is passed/returned by value (from DWARF's
   /// DW_AT_calling_convention); see RecordType::ArgPassingKind.
   void SetRecordArgPassingKind(RecordType &record,
@@ -161,6 +164,14 @@ public:
   };
   /// Add an Objective-C method to \p record.
   void AddObjCMethod(ObjCInterfaceType &record, const ObjCMethodInfo &info);
+  void AddTemplateArgument(ClassType &record, lldb::TemplateArgumentKind kind,
+                           Type *type, const llvm::APSInt &integral_value,
+                           bool is_default);
+  /// Add a template-template argument (a template-template parameter such as
+  /// the `T1` in `C<float, T1>`), which is not a modeled type and so is kept by
+  /// name only.
+  void AddTemplateTemplateArgument(ClassType &record, llvm::StringRef name,
+                                   bool is_default);
   void AddNestedType(RecordType &record, Identifier name, Type &type);
 
 private:
