@@ -72,6 +72,8 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
     result = GenerateEnumType(ts, *en, decl_ctx);
   } else if (auto *fn = llvm::dyn_cast<ct::FunctionType>(&clike_type)) {
     result = GenerateFunctionType(ts, *fn);
+  } else if (auto *cx = llvm::dyn_cast<ct::ComplexType>(&clike_type)) {
+    result = GenerateComplexType(ts, *cx);
   } else {
     result = GenerateBuiltin(clike_type);
   }
