@@ -12,6 +12,7 @@
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
 #include "lldb/Expression/ExpressionVariable.h"
+#include "lldb/Symbol/Variable.h"
 #include "lldb/Target/Process.h"
 #include "lldb/Target/Target.h"
 
@@ -61,6 +62,13 @@ ClikeExpressionDeclMap::ClikeExpressionDeclMap(
       m_keep_result_in_memory(keep_result_in_memory) {}
 
 ClikeExpressionDeclMap::~ClikeExpressionDeclMap() = default;
+
+ClangASTGenerator &ClikeExpressionDeclMap::GetGenerator() {
+  assert(m_ast_context && "parser AST context not installed yet");
+  if (!m_generator)
+    m_generator.emplace(*m_ast_context);
+  return *m_generator;
+}
 
 void ClikeExpressionDeclMap::InstallASTContext(clang::ASTContext &ast) {
   m_ast_context = &ast;
@@ -122,7 +130,7 @@ CompilerType ClikeExpressionDeclMap::WrapType(clang::QualType qt) {
   TypeSystemClike *scratch = GetScratchClike(m_exe_ctx.GetTargetPtr());
   if (!scratch)
     return {};
-  return ClangTypeConverter(*scratch).Convert(qt);
+  return ClangTypeConverter(GetGenerator(), *scratch).Convert(qt);
 }
 
 void ClikeExpressionDeclMap::StartTranslationUnit() {
@@ -135,6 +143,46 @@ void ClikeExpressionDeclMap::StartTranslationUnit() {
 bool ClikeExpressionDeclMap::FindExternalVisibleDecls(
     const clang::DeclContext *dc, clang::DeclarationName name,
     llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
-  // Nothing outside of the expression itself can be referenced yet.
+  if (!m_ast_context)
+    return false;
+
+  clang::IdentifierInfo *ii = name.getAsIdentifierInfo();
+  if (!ii)
+    return false;
+  llvm::StringRef sname = ii->getName();
+
+  if (const auto *nsd = llvm::dyn_cast<clang::NamespaceDecl>(dc)) {
+    if (nsd->getName() == "$__lldb_local_vars")
+      return LookupLocalVariable(dc, ConstString(sname), decls);
+    return false;
+  }
+
+  if (llvm::isa<clang::TranslationUnitDecl>(dc))
+    return FindVisibleDeclsInTranslationUnit(dc, sname, decls);
+  return false;
+}
+
+bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
+    const clang::DeclContext *dc, llvm::StringRef sname,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  if (sname == "$__lldb_local_vars") {
+    CreateLocalVarsNamespace(decls);
+    return true;
+  }
+  // A local variable referenced by the expression (e.g. `x`).
+  if (!sname.starts_with("$")) {
+    // Disabled only for self-contained utility functions. Otherwise Sema
+    // probing e.g. `dlopen` while parsing the function's own declaration of it
+    // would get a symbol-only decl, making later calls ambiguous.
+    if (!m_lookups_enabled)
+      return false;
+    // A bare name at TU scope can refer to a local variable in the current
+    // frame even when local variables are not injected as members of the
+    // synthetic `$__lldb_local_vars` namespace (i.e. when the
+    // `target.experimental.inject-local-vars` setting is off). This mirrors
+    // ClangExpressionDeclMap, which always performs a local-variable lookup
+    // for unqualified names before falling back to globals.
+    return LookupLocalVariable(dc, ConstString(sname), decls);
+  }
   return false;
 }
