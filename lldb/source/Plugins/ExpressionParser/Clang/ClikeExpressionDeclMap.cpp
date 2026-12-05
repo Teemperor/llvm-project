@@ -435,6 +435,14 @@ bool ClikeExpressionDeclMap::LookupType(
     decls.push_back(tdt->getDecl());
     return true;
   }
+  if (clang::TagDecl *tag = qt->getAsTagDecl()) {
+    // Likewise, a template-id type like `S<float>` generates a decl named `S`,
+    // which can't be returned for the lookup of `S<float>`.
+    if (tag->getIdentifier() && tag->getName() != name.GetStringRef())
+      return false;
+    decls.push_back(tag);
+    return true;
+  }
   return false;
 }
 
