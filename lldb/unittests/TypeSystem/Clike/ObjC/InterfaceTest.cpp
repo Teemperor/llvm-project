@@ -59,6 +59,29 @@ TEST_F(InterfaceTest, NoSuperclassMeansNoBaseClass) {
   EXPECT_FALSE(plain.IsObjCInterface());
 }
 
+// Methods are parsed lazily, so a fresh interface reports none.
+TEST_F(InterfaceTest, MethodsStartEmpty) {
+  ObjCInterfaceType interface(Identifier(), global, Identifier());
+  EXPECT_EQ(interface.GetNumObjCMethods(), 0u);
+  EXPECT_EQ(interface.GetObjCMethodAtIndex(0), nullptr);
+  EXPECT_FALSE(interface.AreMemberFunctionsParsed());
+}
+
+// An ObjCMethod requires a type and defaults every other attribute to the
+// plain case: an instance method that is neither variadic nor direct and does
+// not return instancetype.
+TEST_F(InterfaceTest, MethodDefaults) {
+  RecordType fn_type(Identifier(), global, Identifier());
+  ObjCMethod method{TypeRef(fn_type)};
+  EXPECT_EQ(&method.type.Get(), &fn_type);
+  EXPECT_TRUE(method.name.GetName().empty());
+  EXPECT_TRUE(method.asm_label.GetName().empty());
+  EXPECT_FALSE(method.is_class_method);
+  EXPECT_FALSE(method.is_variadic);
+  EXPECT_FALSE(method.is_direct);
+  EXPECT_FALSE(method.returns_instancetype);
+}
+
 // The `id`/`Class` idiom: a record named objc_object or objc_class is the
 // opaque runtime record those typedefs point at.
 TEST_F(InterfaceTest, OpaqueObjCObjectRecord) {

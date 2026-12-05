@@ -17,6 +17,10 @@
 
 #include "TypeName.h"
 
+#include "Plugins/SymbolFile/DWARF/DWARFASTParserClike.h"
+#include "Plugins/SymbolFile/DWARF/DWARFDIE.h"
+
+#include "Plugins/Language/ObjC/ObjCLanguage.h"
 #include "Plugins/LanguageRuntime/ObjC/ObjCLanguageRuntime.h"
 
 #include "lldb/Core/DumpDataExtractor.h"
@@ -700,6 +704,31 @@ bool TypeSystemClike::IsForcefullyCompleted(opaque_compiler_type_t type) {
   return !(completed && completed->IsComplete());
 }
 
+void TypeSystemClike::CompleteMemberFunctions(clike::Type *type) {
+  if (!type)
+    return;
+  auto write_lock = LockForWrite();
+  CompleteMemberFunctionsAssumingWriteLocked(type);
+}
+
+void TypeSystemClike::CompleteMemberFunctionsAssumingWriteLocked(
+    clike::Type *type) {
+  if (!type)
+    return;
+  // See through typedefs/qualifiers to the underlying record, mirroring
+  // GetCompleteType. Anything that isn't a record has no member functions, so
+  // reports them as parsed already.
+  clike::Type *record = Desugar(type);
+  if (record->AreMemberFunctionsParsed())
+    return;
+  // Member functions live on the completed record, and the DWARF parser learns
+  // the record's defining DIE while completing it, so complete it first.
+  CompleteTypeAssumingWriteLocked(record);
+  if (auto *parser = llvm::dyn_cast_or_null<DWARFASTParserClike>(
+          GetSymbolFileParser<plugin::dwarf::DWARFASTParser>()))
+    parser->CompleteMemberFunctionsFromDWARF(*record);
+}
+
 uint32_t TypeSystemClike::GetPointerByteSize() {
   return m_context.GetLanguageOpts().GetBuiltinSizes().pointer_size;
 }
@@ -921,13 +950,40 @@ TypeSystemClike::GetFunctionReturnType(opaque_compiler_type_t type) {
 }
 
 size_t TypeSystemClike::GetNumMemberFunctions(opaque_compiler_type_t type) {
-  // C records have no member functions.
-  return 0;
+  // Lazily parses member functions from DWARF, so this needs the write lock.
+  LockedType tt = GetTypeForWrite(type);
+  if (!tt)
+    return 0;
+  // ObjC methods of an interface (reached through a pointer, as always for
+  // ObjC). They are parsed lazily.
+  clike::Type *bearer = GetObjCBaseClassBearingType(tt.get());
+  CompleteMemberFunctionsAssumingWriteLocked(bearer);
+  return bearer->GetNumObjCMethods();
 }
 
 TypeMemberFunctionImpl
 TypeSystemClike::GetMemberFunctionAtIndex(opaque_compiler_type_t type,
                                           size_t idx) {
+  LockedType tt = GetTypeForWrite(type);
+  if (!tt)
+    return TypeMemberFunctionImpl();
+  // Objective-C methods of an interface (possibly reached via a pointer).
+  clike::Type *bearer = GetObjCBaseClassBearingType(tt.get());
+  CompleteMemberFunctionsAssumingWriteLocked(bearer);
+  if (const clike::ObjCMethod *method = bearer->GetObjCMethodAtIndex(idx)) {
+    // Clang names the member function by the method's selector (e.g. `foo:` /
+    // `init`). The stored name is the full `-[Class sel:]`; recover the
+    // selector from it.
+    std::string name = method->name.GetName().str();
+    if (std::optional<const ObjCLanguage::ObjCMethodName> parsed =
+            ObjCLanguage::ObjCMethodName::Create(name, /*strict=*/false))
+      name = parsed->GetSelector().str();
+    MemberFunctionKind kind = method->is_class_method
+                                  ? lldb::eMemberFunctionKindStaticMethod
+                                  : lldb::eMemberFunctionKindInstanceMethod;
+    return TypeMemberFunctionImpl(GetCompilerType(&method->type.Get()),
+                                  CompilerDecl(), name, kind);
+  }
   return TypeMemberFunctionImpl();
 }
 
@@ -1951,6 +2007,11 @@ void TypeSystemClike::DumpTypeDescription(opaque_compiler_type_t type,
       s.PutCString(";\n");
     }
     s.PutCString("}\n");
+    CompleteMemberFunctionsAssumingWriteLocked(t);
+    for (uint32_t i = 0, e = t->GetNumObjCMethods(); i != e; ++i) {
+      if (const clike::ObjCMethod *m = t->GetObjCMethodAtIndex(i))
+        s.Printf("%s;\n", m->name.GetName().str().c_str());
+    }
     return;
   }
 

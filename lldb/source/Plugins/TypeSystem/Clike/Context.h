@@ -213,6 +213,10 @@ public:
     AssertOwnsType(record);
     record.SetSuperClass(superclass);
   }
+  void AddObjCMethod(ObjCInterfaceType &record, ObjCMethod method) {
+    AssertOwnsType(record);
+    record.AddObjCMethod(std::move(method));
+  }
   void AddNestedType(RecordType &record, Identifier name, TypeRef type) {
     AssertOwnsType(record);
     record.AddNestedType(name, type);

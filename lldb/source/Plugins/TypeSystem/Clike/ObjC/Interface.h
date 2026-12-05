@@ -11,6 +11,8 @@
 
 #include <cstdint>
 #include <optional>
+#include <utility>
+#include <vector>
 
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ExtensibleRTTI.h"
@@ -24,6 +26,44 @@
 
 namespace lldb_private {
 namespace clike {
+
+/// An Objective-C method of an interface. Only what an expression needs to
+/// build a clang::ObjCMethodDecl and message-send it: the full method name
+/// (`-[Class sel:]` / `+[Class sel:]`, which encodes both the selector and
+/// whether it is an instance or class method), the (self/_cmd-stripped)
+/// signature, and the asm label so the JIT can resolve the callee. Whether the
+/// method is variadic matters for the message-send lowering.
+struct ObjCMethod {
+  /// The full name as written in the debug info, e.g. `+[Foo doThing:with:]`.
+  Identifier name;
+  /// The method's type (a FunctionType); its parameters exclude the implicit
+  /// `self`/`_cmd` parameters.
+  TypeRef type;
+  /// The asm label (an lldb FunctionCallLabel) the call resolves through.
+  Identifier asm_label;
+  /// True for a class method (`+[...]`), false for an instance method.
+  bool is_class_method = false;
+  bool is_variadic = false;
+  /// True for an `objc_direct` method: the compiler resolved every call
+  /// statically to this implementation rather than going through
+  /// objc_msgSend. The synthesized clang::ObjCMethodDecl must carry an
+  /// ObjCDirectAttr so the expression parser's message-send codegen emits a
+  /// direct call instead of a dynamic dispatch (which would send an
+  /// unrecognized selector, since a direct method is never registered with
+  /// the ObjC runtime).
+  bool is_direct = false;
+  /// True when the method's declared return type is `instancetype` (a related
+  /// result type): the synthesized clang::ObjCMethodDecl must return
+  /// `instancetype` with related-result-type set so a class-method send
+  /// (`[NSURL URLWithString:...]`) types as the receiver class pointer
+  /// (`NSURL *`) rather than a bare `id` -- otherwise dereferencing the result
+  /// yields an unsized `id`. The stored FunctionType's return is a placeholder
+  /// (`id`); the generator substitutes `instancetype`.
+  bool returns_instancetype = false;
+
+  /// Every other member has a sensible default; the type does not.
+  explicit ObjCMethod(TypeRef type) : type(type) {}
+};
 
 /// An Objective-C class type (`@interface Foo`). Its instance variables
 /// (ivars) are modeled as record fields and its (single) superclass as its one
@@ -68,6 +108,16 @@ public:
     return nullptr;
   }
 
+  /// Objective-C methods of this interface (used to build ObjCMethodDecls so
+  /// the expression parser can type-check and lower a message send). Parsed
+  /// lazily alongside member functions (see AreMemberFunctionsParsed).
+  uint32_t GetNumObjCMethods() const override { return m_objc_methods.size(); }
+  const ObjCMethod *GetObjCMethodAtIndex(uint32_t idx) const override {
+    if (idx < m_objc_methods.size())
+      return &m_objc_methods[idx];
+    return nullptr;
+  }
+
 private:
   // Gated like RecordType's mutators (see there): only Context, reached through
   // a Builder, may set the superclass.
@@ -76,8 +126,12 @@ private:
     m_superclass = BaseClass{type, /*byte_offset=*/0, /*is_virtual=*/false,
                              /*vbase_offset_offset=*/std::nullopt};
   }
+  void AddObjCMethod(ObjCMethod method) {
+    m_objc_methods.push_back(std::move(method));
+  }
 
   std::optional<BaseClass> m_superclass;
+  std::vector<ObjCMethod> m_objc_methods;
 };
 
 /// True if \p t is the opaque record an `id` or `Class` points at. Unlike a
