@@ -9,6 +9,7 @@
 #include "ClangASTGenerator.h"
 
 #include "ClangASTGeneratorInternal.h"
+#include "Plugins/TypeSystem/Clike/C/ArrayType.h"
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
 #include "Plugins/TypeSystem/Clike/C/EnumType.h"
 #include "Plugins/TypeSystem/Clike/C/PointerType.h"
@@ -123,6 +124,26 @@ ClangASTGenerator::GenerateReferenceType(TypeSystemClike &ts,
     return {};
   return ref.IsRValueReference() ? ast.getRValueReferenceType(pointee)
                                  : ast.getLValueReferenceType(pointee);
+}
+
+clang::QualType ClangASTGenerator::GenerateArrayType(TypeSystemClike &ts,
+                                                     ct::ArrayType &arr) {
+  clang::ASTContext &ast = m_ast;
+  clang::QualType elem = GenerateType(ts, arr.GetElementType());
+  if (elem.isNull())
+    return {};
+  std::optional<uint64_t> n = arr.GetNumElements();
+  if (arr.IsVector() && n) {
+    // A GCC/Clang vector type (e.g. ext_vector_type) must be reproduced as
+    // a clang vector type, not a plain array, so vector-format
+    // reinterpretation (e.g. `expr -f int16_t[] -- v`) sees the right
+    // number of elements.
+    return ast.getExtVectorType(elem, *n);
+  }
+  if (n)
+    return ast.getConstantArrayType(elem, llvm::APInt(64, *n), nullptr,
+                                    clang::ArraySizeModifier::Normal, 0);
+  return ast.getIncompleteArrayType(elem, clang::ArraySizeModifier::Normal, 0);
 }
 
 clang::QualType
