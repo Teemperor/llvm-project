@@ -95,6 +95,11 @@ private:
   bool LookupLocalVariable(const clang::DeclContext *dc, ConstString name,
                            llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
+  /// Look up a global (or file-static) variable named \p name and create a
+  /// VarDecl referencing its storage, mirroring LookupLocalVariable.
+  bool LookupGlobalVariable(const clang::DeclContext *dc, ConstString name,
+                            llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
   /// Create the synthetic `$__lldb_local_vars` namespace.
   clang::NamedDecl *
   CreateLocalVarsNamespace(const clang::DeclContext *dc,
