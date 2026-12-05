@@ -99,6 +99,8 @@ private:
     }
 
   private:
+    // A ClangExpressionDeclMap, or a ClikeExpressionDeclMap when
+    // TypeSystemClike is enabled.
     std::unique_ptr<ExpressionDeclMap> m_expr_decl_map_up;
   };
 
