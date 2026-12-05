@@ -24,6 +24,8 @@ add_lldb_library(lldbPluginExpressionParserClang
   CppModuleConfiguration.cpp
   CxxModuleHandler.cpp
   ExpressionDeclMap.cpp
+  Generator/ClangASTGenerator.cpp
+  Generator/ClangASTGeneratorTypes.cpp
   IRDynamicChecks.cpp
   IRForTarget.cpp
   InjectPointerSigningFixups.cpp
