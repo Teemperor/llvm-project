@@ -91,6 +91,13 @@ public:
 
   bool IsUnnamed() const override { return m_is_unnamed; }
   bool SpellsCVQualifiersInName() const override { return false; }
+  std::string
+  GetTemplateArgValueName(uint64_t value,
+                          const DisplayNameOptions &opts) const override;
+  /// The DWARF producer renders an enum-typed argument in the cast form
+  /// `Foo<(EnumType)0>`, clang prints the enumerator spelling
+  /// `Foo<EnumType::Member>`.
+  bool HasDivergentTemplateArgSpelling() const override { return true; }
 
 private:
   TypeRef m_underlying_type;
