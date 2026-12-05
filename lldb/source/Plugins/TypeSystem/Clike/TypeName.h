@@ -21,7 +21,7 @@ class Type;
 /// Returns \p t's user-facing display name.
 ///
 /// \see TypeSystem::GetDisplayTypeName
-std::string BuildDisplayName(const Type &t,
+std::string BuildDisplayName(const Type &t, bool hide_default_args = true,
                              bool keep_inline_namespaces = false);
 
 /// Render function type \p fn in C declarator form with \p decl (e.g. "(*)")
