@@ -226,6 +226,10 @@ public:
                            size_t idx) override;
   CompilerType GetPointeeType(lldb::opaque_compiler_type_t type) override;
   CompilerType GetPointerType(lldb::opaque_compiler_type_t type) override;
+  CompilerType
+  GetLValueReferenceType(lldb::opaque_compiler_type_t type) override;
+  CompilerType
+  GetRValueReferenceType(lldb::opaque_compiler_type_t type) override;
   CompilerType GetTypeForFormatters(lldb::opaque_compiler_type_t type) override;
   const llvm::fltSemantics &GetFloatTypeSemantics(size_t byte_size,
                                                   lldb::Format format) override;
@@ -393,6 +397,10 @@ private:
   GetPointerChild(clike::Type &t, ExecutionContext *exe_ctx, size_t idx,
                   bool transparent_pointers, bool omit_empty_base_classes,
                   bool ignore_array_bounds, ValueObject *valobj);
+  llvm::Expected<ChildTypeInfo>
+  GetReferenceChild(clike::Type &t, ExecutionContext *exe_ctx, size_t idx,
+                    bool transparent_pointers, bool omit_empty_base_classes,
+                    bool ignore_array_bounds, ValueObject *valobj);
   ChildTypeInfo GetBaseClassChild(const clike::BaseClass &base);
   ChildTypeInfo GetFieldChild(clike::Type &t, const clike::Field &field,
                               ExecutionContext *exe_ctx);
@@ -418,8 +426,8 @@ private:
   clike::Type &GetObjCBaseClassBearingType(clike::Type &type);
 
   /// Recursive worker for GetFullyUnqualifiedType: strip top-level
-  /// cv-qualifiers and recurse through pointer/array pointees so the whole
-  /// type is cv-unqualified (see the definition for details).
+  /// cv-qualifiers and recurse through pointer/reference/array pointees so the
+  /// whole type is cv-unqualified (see the definition for details).
   clike::Type &GetFullyUnqualifiedTypeImpl(clike::Type &type);
 
   /// For an ObjC interface whose ivars aren't in the debug info, build them
