@@ -8,9 +8,11 @@
 
 #include "ClangASTGeneratorTestUtils.h"
 
+#include "Plugins/TypeSystem/Clike/RecordType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 
 #include "clang/AST/Decl.h"
+#include "clang/AST/DeclCXX.h"
 #include "clang/AST/Type.h"
 
 #include "llvm/Support/Casting.h"
@@ -28,6 +30,80 @@ TEST_F(ClangASTGeneratorTest, GenerateBuiltinInt) {
   clang::QualType qt = generator.Generate(GetInt());
   ASSERT_FALSE(qt.isNull());
   EXPECT_EQ(qt, ast.IntTy);
+}
+
+// Generating the same cpp type twice returns the identical clang QualType
+// (the generator caches by cpp type).
+TEST_F(ClangASTGeneratorTest, GenerateIsCached) {
+  ClangASTGenerator generator(ast);
+  CompilerType record =
+      builder.CreateRecordType(builder.GetGlobalScope(), "Foo", 4, false);
+  clang::QualType a = generator.Generate(record);
+  clang::QualType b = generator.Generate(record);
+  EXPECT_EQ(a, b);
+}
+
+// A record is generated as a forward declaration (no external lexical storage
+// query needed until asked); its name and tag kind (struct/class) are
+// preserved.
+TEST_F(ClangASTGeneratorTest, GenerateRecordForwardDeclaration) {
+  ClangASTGenerator generator(ast);
+  CompilerType record = builder.CreateRecordType(
+      builder.GetGlobalScope(), "MyStruct", 4, /*is_cpp_class=*/false);
+  clang::QualType qt = generator.Generate(record);
+  ASSERT_FALSE(qt.isNull());
+  clang::CXXRecordDecl *decl = qt->getAsCXXRecordDecl();
+  ASSERT_NE(decl, nullptr);
+  EXPECT_EQ(decl->getNameAsString(), "MyStruct");
+  EXPECT_EQ(decl->getTagKind(), clang::TagTypeKind::Struct);
+  EXPECT_FALSE(decl->isCompleteDefinition());
+
+  CompilerType cls =
+      builder.CreateRecordType(builder.GetGlobalScope(), "MyClass", 4,
+                               /*is_cpp_class=*/true,
+                               /*is_union=*/false,
+                               /*is_class_keyword=*/true);
+  clang::QualType cls_qt = generator.Generate(cls);
+  EXPECT_EQ(cls_qt->getAsCXXRecordDecl()->getTagKind(),
+            clang::TagTypeKind::Class);
+}
+
+// CompleteRecord fills in a forward-declared record's fields/bases (here just
+// one int field), matching the source cpp record's layout.
+TEST_F(ClangASTGeneratorTest, CompleteRecordAddsFields) {
+  ClangASTGenerator generator(ast);
+  CompilerType record =
+      builder.CreateRecordType(builder.GetGlobalScope(), "Foo", 4, false);
+  auto *r = llvm::cast<RecordType>(
+      static_cast<clike::Type *>(record.GetOpaqueQualType()));
+  builder.AddField(*r, builder.GetIdentifier("x"),
+                   static_cast<clike::Type *>(GetInt().GetOpaqueQualType()), 0);
+  builder.SetRecordComplete(*r);
+
+  clang::QualType qt = generator.Generate(record);
+  clang::TagDecl *tag = qt->getAsTagDecl();
+  ASSERT_NE(tag, nullptr);
+  ASSERT_TRUE(generator.CompleteRecord(tag));
+  EXPECT_TRUE(tag->isCompleteDefinition());
+  auto *cxx_record = llvm::cast<clang::CXXRecordDecl>(tag);
+  EXPECT_EQ(std::distance(cxx_record->field_begin(), cxx_record->field_end()),
+            1);
+  EXPECT_EQ((*cxx_record->field_begin())->getNameAsString(), "x");
+}
+
+// Records with the same fully-qualified name are unified: generating two
+// different cpp RecordType instances (e.g. from separate modules) sharing a
+// name produces the same clang decl, so overload resolution treats them as
+// the same type.
+TEST_F(ClangASTGeneratorTest, RecordsUnifiedByName) {
+  ClangASTGenerator generator(ast);
+  CompilerType a =
+      builder.CreateRecordType(builder.GetGlobalScope(), "Shared", 4, false);
+  CompilerType b =
+      builder.CreateRecordType(builder.GetGlobalScope(), "Shared", 4, false);
+  clang::QualType qa = generator.Generate(a);
+  clang::QualType qb = generator.Generate(b);
+  EXPECT_EQ(qa, qb);
 }
 
 // A pointer/reference cpp type generates the matching clang pointer/reference
