@@ -34,6 +34,7 @@ add_lldb_library(lldbPluginTypeSystemClike PLUGIN
     lldbSymbol
     lldbTarget
     lldbUtility
+    lldbPluginSymbolFileDWARF
     lldbPluginObjCRuntime
   CLANG_LIBS
     clangBasic
