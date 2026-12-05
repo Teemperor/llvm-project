@@ -249,22 +249,19 @@ public:
   /// BuildCanonicalName in TypeName.h, the entry point).
   virtual std::string GetCanonicalName(bool base_only) const;
 
-  /// The display name of a pointer to this type, where \p sigil is the
-  /// pointer declarator (e.g. `*`).
+  /// The display name of a pointer or reference to this type, where \p sigil
+  /// is the pointer/reference declarator (e.g. `*` or `&&`).
   virtual std::string GetPointeeDisplayName(llvm::StringRef sigil,
                                             const DisplayNameOptions &opts) const;
 
-  /// The canonical name of a pointer to this type (see
+  /// The canonical name of a pointer or reference to this type (see
   /// GetPointeeDisplayName).
   virtual std::string GetPointeeCanonicalName(llvm::StringRef sigil,
                                               bool base_only) const;
 
   /// Whether the canonical name of a cv-qualified version of this type spells
-  /// the cv-qualifiers. Matching TypeSystemClang's GetTypeName, they are only
-  /// spelled for types whose name is printed from the QualType (builtins,
-  /// pointers, ...). For a tag type (record/enum) or a typedef the name is
-  /// taken from the underlying decl, which carries no qualifiers, so
-  /// `const Enum` prints as `Enum` (while `const int` stays `const int`).
+  /// the qualifiers. Like in TypeSystemClang, tag types and typedefs take their
+  /// name from the decl, so `const Enum` prints as `Enum`.
   virtual bool SpellsCVQualifiersInCanonicalName() const { return true; }
 
   /// The size of this type in bytes, or std::nullopt if unknown (e.g., for an
