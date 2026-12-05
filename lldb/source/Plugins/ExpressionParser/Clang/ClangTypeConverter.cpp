@@ -11,13 +11,18 @@
 #include "ClangASTGenerator.h"
 
 #include "Plugins/TypeSystem/Clike/Builder.h"
+#include "Plugins/TypeSystem/Clike/RecordType.h"
+#include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
+#include "clang/AST/DeclCXX.h"
+#include "clang/AST/RecordLayout.h"
 
 using namespace lldb_private;
 using namespace lldb;
+namespace ct = clike;
 
 ClangTypeConverter::ClangTypeConverter(ClangASTGenerator &generator,
                                        TypeSystemClike &target)
@@ -57,6 +62,12 @@ CompilerType ClangTypeConverter::Convert(clang::QualType qt) {
       return builtin;
   }
 
+  // A record type the parser defined itself (e.g. a `struct Test { ... };`
+  // written directly in the expression source) has no clike counterpart and so
+  // isn't in the reverse map. Rebuild an equivalent clike record.
+  if (const auto *rt = qt->getAs<clang::RecordType>())
+    return ConvertRecord(rt);
+
   // Simple derived types (a reference or pointer created by the parser itself,
   // e.g. the `T &` VarDecls we synthesize for locals or the result
   // synthesizer's pointer wrappers) aren't in the map. Reconstruct them.
@@ -66,7 +77,8 @@ CompilerType ClangTypeConverter::Convert(clang::QualType qt) {
 CompilerType ClangTypeConverter::ConvertViaReverseMap(clang::QualType qt,
                                                       bool &found) {
   found = false;
-  auto find = m_generator.m_reverse.find(qt.getAsOpaquePtr());
+  auto direct = m_generator.m_reverse.find(qt.getAsOpaquePtr());
+  auto find = direct;
   // A typedef named through a qualifier (e.g. `GlobalTypedef::V`) isn't the
   // bare TypedefType we registered. Rebuild the bare (uniqued) typedef from the
   // decl and look that up instead of losing it to the canonical fallback.
@@ -90,12 +102,31 @@ CompilerType ClangTypeConverter::ConvertViaReverseMap(clang::QualType qt,
 
   found = true;
 
+  // A record forward-declared in its own module but completed from another
+  // module's definition maps to that complete definition so it can be sized.
+  if (auto redirect = m_generator.m_cross_module_complete.find(find->second);
+      redirect != m_generator.m_cross_module_complete.end())
+    return redirect->second;
+
   // Hand the type back in the TypeSystemClike that owns it, not m_target. Its
   // completion state (forward-decl-to-DIE map, SymbolFile) lives there; the
   // scratch TypeSystemClike has no SymbolFile, so the type would become
   // uncompletable. This doesn't force completion by itself.
   TypeSystemClike *owner = m_generator.m_type_owner.lookup(find->second);
-  return (owner ? *owner : m_target).GetCompilerType(find->second);
+  CompilerType mapped =
+      (owner ? *owner : m_target).GetCompilerType(find->second);
+
+  // The parser kept spelling sugar (e.g. `::Struct`) that only resolved via the
+  // canonical fallback. Preserve it as display sugar like TypeSystemClang, so
+  // the canonical name stays `Struct` for name-based formatters.
+  if (mapped && direct == m_generator.m_reverse.end() &&
+      qt.getAsOpaquePtr() != qt.getCanonicalType().getAsOpaquePtr()) {
+    std::string spelling = qt.getAsString(m_ast.getPrintingPolicy());
+    if (!spelling.empty()) {
+      return clike::Builder(m_target).CreateElaboratedType(spelling, mapped);
+    }
+  }
+  return mapped;
 }
 
 CompilerType ClangTypeConverter::ConvertBuiltin(const clang::BuiltinType *bt) {
@@ -175,6 +206,46 @@ CompilerType ClangTypeConverter::ConvertBuiltin(const clang::BuiltinType *bt) {
   if (basic != lldb::eBasicTypeInvalid)
     return m_target.GetBasicTypeFromAST(basic);
   return {};
+}
+
+CompilerType ClangTypeConverter::ConvertRecord(const clang::RecordType *rt) {
+  clang::RecordDecl *decl = rt->getDecl();
+  clang::RecordDecl *rd = decl->getDefinition();
+  if (rd && rd->isCompleteDefinition()) {
+    clang::QualType qt(rt, 0);
+    const clang::ASTRecordLayout &layout = m_ast.getASTRecordLayout(rd);
+    std::string name = rd->getNameAsString();
+    clike::Builder builder(m_target);
+    CompilerType record = builder.CreateRecordType(
+        builder.GetGlobalScope(), name,
+        m_ast.getTypeSizeInChars(qt).getQuantity(),
+        /*is_cpp_class=*/llvm::isa<clang::CXXRecordDecl>(rd),
+        /*is_union=*/rd->isUnion(), /*is_class_keyword=*/false);
+    auto *clike_record = llvm::cast<ct::RecordType>(
+        static_cast<ct::Type *>(record.GetOpaqueQualType()));
+    unsigned field_idx = 0;
+    for (const clang::FieldDecl *fd : rd->fields()) {
+      CompilerType field_type = Convert(fd->getType());
+      if (!field_type)
+        return {};
+      uint64_t bit_offset = layout.getFieldOffset(field_idx++);
+      builder.AddField(*clike_record,
+                       builder.GetIdentifier(fd->getNameAsString()),
+                       static_cast<ct::Type *>(field_type.GetOpaqueQualType()),
+                       bit_offset / 8);
+    }
+    builder.SetRecordComplete(*clike_record);
+    return record;
+  }
+  // A record the parser only forward-declared (e.g. `struct S;` used as `S *`).
+  // Rebuild it as an incomplete record so the pointer can be built.
+  std::string name = decl->getNameAsString();
+  clike::Builder builder(m_target);
+  return builder.CreateRecordType(
+      builder.GetGlobalScope(), name,
+      /*byte_size=*/std::nullopt,
+      /*is_cpp_class=*/llvm::isa<clang::CXXRecordDecl>(decl),
+      /*is_union=*/decl->isUnion(), /*is_class_keyword=*/false);
 }
 
 CompilerType ClangTypeConverter::ConvertTypedef(const clang::TypedefType *tdt) {
