@@ -52,8 +52,9 @@ CStructTypeBuilder::CStructTypeBuilder(lldb::TypeSystemSP type_system,
     clike::Builder builder(*clike_ts);
     // The size is only known once all fields are added (see Finish).
     m_type = builder.CreateRecordType(
-        builder.GetGlobalScope(), name, /*byte_size=*/std::nullopt, is_union,
-        /*is_class_keyword=*/false, builder.GetIdentifier(name));
+        builder.GetGlobalScope(), name, /*byte_size=*/std::nullopt,
+        /*is_cpp_class=*/false, is_union, /*is_class_keyword=*/false,
+        builder.GetIdentifier(name));
   }
 }
 

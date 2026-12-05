@@ -35,13 +35,13 @@ struct TypeNameTest : public testing::Test {
 
   /// A complete record declared in \p decl_context, or in the global scope if
   /// \p decl_context is null.
-  RecordType *Record(llvm::StringRef name,
+  RecordType *Record(llvm::StringRef name, bool is_cpp_class = false,
                      const DeclarationContext *decl_context = nullptr,
                      Identifier unqualified_name = Identifier()) {
     RecordType *record = context.CreateRecordType(
         decl_context ? *decl_context : context.GetGlobalScope(), name,
-        /*byte_size=*/8, /*is_union=*/false, /*is_class_keyword=*/false,
-        unqualified_name);
+        /*byte_size=*/8, is_cpp_class, /*is_union=*/false,
+        /*is_class_keyword=*/false, unqualified_name);
     context.SetComplete(*record);
     return record;
   }
@@ -63,7 +63,7 @@ TEST_F(TypeNameTest, Builtin) {
 // A record renders with the name the debug info recorded.
 TEST_F(TypeNameTest, Record) {
   EXPECT_EQ(Canonical(Record("MyStruct")), "MyStruct");
-  EXPECT_EQ(Display(Record("MyStruct")), "MyStruct");
+  EXPECT_EQ(Display(Record("MyClass", /*is_cpp_class=*/true)), "MyClass");
 }
 
 // A pointer is spelled in C declarator form, and pointer-to-pointer nests
@@ -136,7 +136,8 @@ TEST_F(TypeNameTest, Enum) {
 TEST_F(TypeNameTest, NamespaceQualified) {
   const Namespace *ns = context.GetNamespace(context.GetIdentifier("ns"),
                                              nullptr, /*is_inline=*/false);
-  RecordType *record = Record("ns::Foo", ns, context.GetIdentifier("Foo"));
+  RecordType *record = Record("ns::Foo", /*is_cpp_class=*/true, ns,
+                              context.GetIdentifier("Foo"));
 
   EXPECT_EQ(BuildCanonicalName(record, /*base_only=*/false), "ns::Foo");
   EXPECT_EQ(BuildCanonicalName(record, /*base_only=*/true), "Foo");
@@ -150,8 +151,8 @@ TEST_F(TypeNameTest, InlineNamespaceHiddenInDisplayName) {
   const Namespace *inline_ns = context.GetNamespace(
       context.GetIdentifier("__1"), std_ns, /*is_inline=*/true);
 
-  RecordType *record =
-      Record("std::__1::string", inline_ns, context.GetIdentifier("string"));
+  RecordType *record = Record("std::__1::string", /*is_cpp_class=*/true,
+                              inline_ns, context.GetIdentifier("string"));
 
   EXPECT_EQ(Display(record), "std::string");
   // Keeping inline namespaces spells the full scope.
