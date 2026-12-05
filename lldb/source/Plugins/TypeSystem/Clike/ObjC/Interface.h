@@ -11,6 +11,8 @@
 
 #include <cstdint>
 #include <optional>
+#include <utility>
+#include <vector>
 
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ExtensibleRTTI.h"
@@ -24,6 +26,33 @@
 
 namespace lldb_private {
 namespace clike {
+
+/// An Objective-C method: only what an expression needs to build a
+/// clang::ObjCMethodDecl and send it. The full name (`-[Class sel:]`) encodes
+/// the selector and instance/class-ness; the signature excludes self/_cmd.
+struct ObjCMethod {
+  /// The full name as written in the debug info, e.g. `+[Foo doThing:with:]`.
+  Identifier name;
+  /// The method's type (a FunctionType); its parameters exclude the implicit
+  /// `self`/`_cmd` parameters.
+  TypeRef type;
+  /// The asm label (an lldb FunctionCallLabel) the call resolves through.
+  Identifier asm_label;
+  /// True for a class method (`+[...]`), false for an instance method.
+  bool is_class_method = false;
+  bool is_variadic = false;
+  /// True for an `objc_direct` method. The synthesized decl needs an
+  /// ObjCDirectAttr so calls are direct, as such methods aren't registered with
+  /// the runtime and a dynamic send would fail.
+  bool is_direct = false;
+  /// True if the declared return type is `instancetype`, so a class-method send
+  /// (`[NSURL URLWithString:...]`) types as `NSURL *` rather than `id`. The
+  /// stored FunctionType returns a placeholder `id` for the generator to fix.
+  bool returns_instancetype = false;
+
+  /// Every other member has a sensible default; the type does not.
+  explicit ObjCMethod(TypeRef type) : type(type) {}
+};
 
 /// An Objective-C class (`@interface Foo`), with ivars modeled as fields and
 /// the superclass as the one base class. DWARF ivar offsets are always 0, so
@@ -60,6 +89,16 @@ public:
     return nullptr;
   }
 
+  /// Objective-C methods of this interface (used to build ObjCMethodDecls so
+  /// the expression parser can type-check and lower a message send). Parsed
+  /// lazily alongside member functions (see AreMemberFunctionsParsed).
+  uint32_t GetNumObjCMethods() const override { return m_objc_methods.size(); }
+  const ObjCMethod *GetObjCMethodAtIndex(uint32_t idx) const override {
+    if (idx < m_objc_methods.size())
+      return &m_objc_methods[idx];
+    return nullptr;
+  }
+
 private:
   // Gated like RecordType's mutators (see there): only Context, reached through
   // a Builder, may set the superclass.
@@ -68,8 +107,12 @@ private:
     m_superclass = BaseClass{type, /*byte_offset=*/0, /*is_virtual=*/false,
                              /*vbase_offset_offset=*/std::nullopt};
   }
+  void AddObjCMethod(ObjCMethod method) {
+    m_objc_methods.push_back(std::move(method));
+  }
 
   std::optional<BaseClass> m_superclass;
+  std::vector<ObjCMethod> m_objc_methods;
 };
 
 /// True if \p t is the opaque `objc_object`/`objc_class` record that
