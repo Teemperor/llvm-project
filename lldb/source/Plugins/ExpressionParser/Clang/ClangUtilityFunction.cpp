@@ -11,12 +11,14 @@
 #include "ClangExpressionParser.h"
 #include "ClangExpressionSourceCode.h"
 #include "ClangPersistentVariables.h"
+#include "ClikeExpressionDeclMap.h"
 
 #include <cstdio>
 #include <sys/types.h>
 
 
 #include "lldb/Core/Module.h"
+#include "lldb/Core/ModuleList.h"
 #include "lldb/Expression/IRExecutionUnit.h"
 #include "lldb/Host/Host.h"
 #include "lldb/Target/ExecutionContext.h"
@@ -178,6 +180,14 @@ char ClangUtilityFunction::ClangUtilityFunctionHelper::ID;
 
 void ClangUtilityFunction::ClangUtilityFunctionHelper::ResetDeclMap(
     ExecutionContext &exe_ctx, bool keep_result_in_memory) {
+  // With TypeSystemClike enabled the target has no ScratchTypeSystemClang, so
+  // use the TypeSystemClike-aware decl map like user expressions do.
+  if (ModuleList::GetGlobalModuleListProperties().GetEnableTypeSystemClike()) {
+    m_expr_decl_map_up = std::make_unique<ClikeExpressionDeclMap>(
+        keep_result_in_memory, /*result_delegate=*/nullptr,
+        exe_ctx.GetTargetSP());
+    return;
+  }
   std::shared_ptr<ClangASTImporter> ast_importer;
   auto *state = exe_ctx.GetTargetSP()->GetPersistentExpressionStateForLanguage(
       lldb::eLanguageTypeC);
