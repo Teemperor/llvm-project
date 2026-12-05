@@ -16,6 +16,7 @@ class TestPtrAuthAuthTraps(Arm64eTestBase):
     NO_DEBUG_INFO_TESTCASE = True
     SHARED_BUILD_TESTCASE = False
 
+    @add_test_categories(["typesystem-clike"])
     def test_static_function_pointer(self):
         self.build()
         lldbutil.run_to_source_breakpoint(
@@ -32,6 +33,7 @@ class TestPtrAuthAuthTraps(Arm64eTestBase):
             substrs=["execution was interrupted"],
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test_indirect_call_through_caller(self):
         self.build()
         lldbutil.run_to_source_breakpoint(

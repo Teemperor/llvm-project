@@ -3,6 +3,7 @@ Tests expressions evaluation when the breakpoint on module's entry is set.
 """
 
 import lldb
+from lldbsuite.test.decorators import *
 import lldbsuite.test.lldbutil as lldbutil
 from lldbsuite.test.lldbtest import *
 
@@ -10,6 +11,7 @@ from lldbsuite.test.lldbtest import *
 class ExprEntryBPTestCase(TestBase):
     NO_DEBUG_INFO_TESTCASE = True
 
+    @add_test_categories(["typesystem-clike"])
     def test_expr_entry_bp(self):
         """Tests expressions evaluation when the breakpoint on module's entry is set."""
         self.build()
