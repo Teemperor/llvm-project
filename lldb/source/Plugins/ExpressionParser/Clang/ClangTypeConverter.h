@@ -13,24 +13,19 @@
 
 #include "clang/AST/Type.h"
 
+namespace clang {
+class ASTContext;
+} // namespace clang
+
 namespace lldb_private {
 
 class ClangASTGenerator;
 class TypeSystemClike;
 
-/// Maps a Clang type produced by a ClangASTGenerator back onto its
-/// clike origin, so an expression's result type can be expressed as a
-/// TypeSystemClike type without ever translating Clang types back "for real".
-///
-/// This is the inverse direction of ClangASTGenerator (which maps
-/// clike -> Clang). It relies on the generator's reverse map (Clang
-/// type -> originating clike type) for everything the generator
-/// synthesized, and reconstructs the remainder (builtins and simple derived
-/// types the parser formed on its own) directly from the Clang type.
-///
-/// All reconstructed types are created in the target TypeSystemClike (typically
-/// the scratch TypeSystemClike that owns expression result/persistent types),
-/// which is fixed for the lifetime of the converter.
+/// Maps Clang types produced by a ClangASTGenerator back to their
+/// TypeSystemClike origin using the generator's reverse map. Types the parser
+/// formed itself (builtins, cv-qualifiers, records, ...) are reconstructed in
+/// the target TypeSystemClike, typically the scratch one.
 class ClangTypeConverter {
 public:
   /// \param generator its reverse map is consulted; must outlive this object.
@@ -44,10 +39,9 @@ public:
   CompilerType Convert(clang::QualType qt);
 
 private:
-  /// Look up a type the generator synthesized (or its canonical type) in the
-  /// generator's reverse map. Sets \p found when \p qt was found there (in
-  /// which case the returned type is authoritative, even if invalid); leaves it
-  /// false to let Convert fall through to the reconstruction paths below.
+  /// Look up \p qt (or its bare typedef or canonical type) in the generator's
+  /// reverse map. Sets \p found if it was there, in which case the result is
+  /// authoritative even if invalid.
   CompilerType ConvertViaReverseMap(clang::QualType qt, bool &found);
 
   /// Map a clang::BuiltinType the parser created on its own (e.g. the result of
@@ -55,12 +49,18 @@ private:
   /// Returns an invalid CompilerType for a builtin kind we don't model.
   CompilerType ConvertBuiltin(const clang::BuiltinType *bt);
 
+  /// Rebuild a typedef the parser defined itself (e.g. a persistent typedef,
+  /// `typedef int $bar`, which has no clike counterpart) as a TypeSystemClike
+  /// TypedefType aliasing the recursively-converted underlying type.
+  CompilerType ConvertTypedef(const clang::TypedefType *tdt);
+
   /// Rebuild a simple derived type the parser formed on its own (a reference
   /// or pointer) from its recursively-mapped pointee.
   CompilerType ConvertDerived(clang::QualType qt);
 
   ClangASTGenerator &m_generator;
   TypeSystemClike &m_target;
+  clang::ASTContext &m_ast;
 };
 
 } // namespace lldb_private

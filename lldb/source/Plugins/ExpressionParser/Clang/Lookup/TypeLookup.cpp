@@ -1,0 +1,72 @@
+//===----------------------------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "ClikeExpressionDeclMap.h"
+
+#include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
+
+#include "lldb/Core/Module.h"
+#include "lldb/Core/ModuleList.h"
+#include "lldb/Symbol/ObjectFile.h"
+#include "lldb/Symbol/Type.h"
+#include "lldb/Target/Target.h"
+#include "lldb/Utility/LLDBLog.h"
+#include "lldb/Utility/Log.h"
+
+#include "clang/AST/Decl.h"
+
+using namespace lldb_private;
+using namespace lldb;
+
+bool ClikeExpressionDeclMap::LookupType(
+    const clang::DeclContext *dc, ConstString name,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  Log *log = GetLog(LLDBLog::Expressions);
+  Target *target = m_exe_ctx.GetTargetPtr();
+  if (!target)
+    return false;
+
+  // Search for a type with this (unqualified) name. The legacy
+  // ClangExpressionDeclMap gets type lookups from ClangASTSource; the
+  // TypeSystemClike path has no such helper, so do it here.
+  TypeResults results;
+  TypeQuery query(name.GetStringRef(), TypeQueryOptions::e_exact_match |
+                                           TypeQueryOptions::e_find_one);
+  target->GetImages().FindTypes(nullptr, query, results);
+  lldb::TypeSP type_sp = results.GetFirstType();
+  if (!type_sp)
+    return false;
+  // Skip types from JIT'd expression modules. These are LLDB-internal (e.g. the
+  // ObjC runtime's `struct ClassInfo`) and would cause spurious redefinition
+  // errors.
+  if (lldb::ModuleSP module = type_sp->GetModule())
+    if (ObjectFile *obj = module->GetObjectFile())
+      if (obj->GetType() == ObjectFile::eTypeJIT)
+        return false;
+
+  CompilerType type = type_sp->GetFullCompilerType();
+  // Only handle types owned by a TypeSystemClike; other language plugins own
+  // their own decl-map path.
+  if (!type || !type.GetTypeSystem<TypeSystemClike>())
+    return false;
+
+  clang::QualType qt = GetGenerator().Generate(type);
+  if (qt.isNull()) {
+    LLDB_LOG(log, "ClikeEDM: couldn't generate a parser type for type {0}",
+             name);
+    return false;
+  }
+
+  // Return a typedef's own TypedefDecl. getAsTagDecl() would see through it,
+  // and returning the tag under the alias name trips a name-mismatch assertion.
+  if (const auto *tdt = qt->getAs<clang::TypedefType>()) {
+    decls.push_back(tdt->getDecl());
+    return true;
+  }
+  return false;
+}
