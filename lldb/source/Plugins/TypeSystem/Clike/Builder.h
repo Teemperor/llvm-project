@@ -142,11 +142,30 @@ public:
   /// DW_AT_calling_convention); see RecordType::ArgPassingKind.
   void SetRecordArgPassingKind(RecordType &record,
                                RecordType::ArgPassingKind kind);
+  /// Mark \p record's member functions as parsed (they are filled in lazily,
+  /// after completion; see
+  /// DWARFASTParserClike::CompleteMemberFunctionsFromDWARF).
+  void SetRecordMemberFunctionsParsed(RecordType &record);
   void AddField(RecordType &record, Identifier name, Type *type,
                 uint64_t byte_offset, uint32_t bitfield_bit_size = 0,
                 uint32_t bitfield_bit_offset = 0);
   /// Set \p record's Objective-C superclass (its single base class).
   void SetObjCSuperClass(ObjCInterfaceType &record, Type *superclass);
+  /// Describes an Objective-C method for AddObjCMethod.
+  struct ObjCMethodInfo {
+    /// The full method name (`+[Class sel:]` / `-[Class sel:]`).
+    llvm::StringRef name;
+    /// The method's type. Its parameters exclude the implicit self/_cmd.
+    CompilerType function_type;
+    /// The FunctionCallLabel the call resolves through.
+    llvm::StringRef asm_label;
+    bool is_class_method = false;
+    bool is_variadic = false;
+    bool is_direct = false;
+    bool returns_instancetype = false;
+  };
+  /// Add an Objective-C method to \p record.
+  void AddObjCMethod(ObjCInterfaceType &record, const ObjCMethodInfo &info);
   void AddNestedType(RecordType &record, Identifier name, Type *type);
 
 private:
