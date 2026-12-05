@@ -4,10 +4,12 @@ Test the robustness of lldb expression parser.
 
 
 import lldb
+from lldbsuite.test.decorators import *
 from lldbsuite.test.lldbtest import *
 
 
 class Radar8638051TestCase(TestBase):
+    @add_test_categories(["typesystem-clike"])
     def test_expr_commands(self):
         """The following expression commands should not crash."""
         self.build()
