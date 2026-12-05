@@ -186,6 +186,11 @@ void ClangUtilityFunction::ClangUtilityFunctionHelper::ResetDeclMap(
     m_expr_decl_map_up = std::make_unique<ClikeExpressionDeclMap>(
         keep_result_in_memory, /*result_delegate=*/nullptr,
         exe_ctx.GetTargetSP());
+    // Unlike a user expression, a utility function never refers to `$` names,
+    // so a free-name lookup would only be Sema probing its own prototype, which
+    // can create a spurious duplicate decl. See
+    // ClikeExpressionDeclMap::FindExternalVisibleDecls.
+    m_expr_decl_map_up->SetLookupsEnabled(false);
     return;
   }
   std::shared_ptr<ClangASTImporter> ast_importer;

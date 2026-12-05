@@ -9,6 +9,7 @@
 #ifndef LLDB_UNITTESTS_TYPESYSTEM_CLIKE_CLANGASTGENERATORTESTUTILS_H
 #define LLDB_UNITTESTS_TYPESYSTEM_CLIKE_CLANGASTGENERATORTESTUTILS_H
 
+#include "Plugins/ExpressionParser/Clang/ClangASTGenerator.h"
 #include "Plugins/TypeSystem/Clike/Builder.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
