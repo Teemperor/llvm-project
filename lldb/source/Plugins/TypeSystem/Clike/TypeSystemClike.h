@@ -299,6 +299,10 @@ public:
                            size_t idx) override;
   CompilerType GetPointeeType(lldb::opaque_compiler_type_t type) override;
   CompilerType GetPointerType(lldb::opaque_compiler_type_t type) override;
+  CompilerType
+  GetLValueReferenceType(lldb::opaque_compiler_type_t type) override;
+  CompilerType
+  GetRValueReferenceType(lldb::opaque_compiler_type_t type) override;
   CompilerType GetTypeForFormatters(lldb::opaque_compiler_type_t type) override;
 
   // Exploring the type
@@ -522,8 +526,8 @@ private:
   clike::Type *GetObjCBaseClassBearingType(clike::Type *type);
 
   /// Recursive worker for GetFullyUnqualifiedType: strip top-level
-  /// cv-qualifiers and recurse through pointer/array pointees so the whole
-  /// type is cv-unqualified (see the definition for details).
+  /// cv-qualifiers and recurse through pointer/reference/array pointees so the
+  /// whole type is cv-unqualified (see the definition for details).
   clike::Type *GetFullyUnqualifiedTypeImpl(clike::Type *type);
 
   /// For an Objective-C interface whose ivars are NOT in the debug info (e.g.

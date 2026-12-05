@@ -80,6 +80,8 @@ public:
   /// Create an Apple "blocks" pointer (`int (^)(int)`) over \p pointee_type
   /// (a FunctionType).
   CompilerType CreateBlockPointerType(CompilerType pointee_type);
+  /// Create an lvalue or rvalue reference to \p pointee_type.
+  CompilerType CreateReferenceType(CompilerType pointee_type, bool is_rvalue);
   /// Create a typedef named \p name aliasing \p underlying_type, declared in
   /// \p decl_context.
   CompilerType CreateTypedefType(const DeclarationContext &decl_context,

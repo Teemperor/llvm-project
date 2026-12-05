@@ -94,8 +94,9 @@ public:
   }
 
   /// Renders this function signature in C declarator form, placing \p decl
-  /// (e.g. "" for a plain function, "(*)" for a function pointer) between the
-  /// return type and the parameter list: `int (*)(const char *)`.
+  /// (e.g. "" for a plain function, "(*)" for a function pointer, "(&)" for a
+  /// reference) between the return type and the parameter list:
+  /// `int (*)(const char *)`.
   std::string GetDeclaratorName(llvm::StringRef decl,
                                 bool keep_inline_namespaces) const;
 

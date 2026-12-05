@@ -899,6 +899,36 @@ TypeSP DWARFASTParserClike::ParsePointerType(const DWARFDIE &die) {
                          Type::ResolveState::Full);
 }
 
+TypeSP DWARFASTParserClike::ParseReferenceType(const DWARFDIE &die) {
+  SymbolFileDWARF *dwarf = die.GetDWARF();
+
+  std::optional<uint64_t> byte_size =
+      die.GetAttributeValueAsOptionalUnsigned(DW_AT_byte_size);
+
+  // Resolve the referenced type. A reference may refer to an incomplete type,
+  // so use the forward-declared CompilerType and don't force completion here. A
+  // reference must refer to something (there is no `void &`), so a missing or
+  // unresolvable referent means we can't build this type.
+  DWARFDIE pointee_die = die.GetAttributeValueAsReferenceDIE(DW_AT_type);
+  if (!pointee_die)
+    return nullptr;
+  Type *pointee = die.ResolveTypeUID(pointee_die);
+  if (!pointee)
+    return nullptr;
+  CompilerType pointee_type = pointee->GetForwardCompilerType();
+
+  bool is_rvalue = die.Tag() == DW_TAG_rvalue_reference_type;
+  CompilerType reference_type =
+      clike::Builder(m_ts).CreateReferenceType(pointee_type, is_rvalue);
+
+  Declaration decl = GetDIEDeclaration(die);
+  ConstString empty_name;
+  return dwarf->MakeType(die.GetID(), empty_name, byte_size,
+                         /*context=*/nullptr, pointee_die.GetID(),
+                         Type::eEncodingIsUID, decl, reference_type,
+                         Type::ResolveState::Full);
+}
+
 TypeSP DWARFASTParserClike::ParseTypedef(const DWARFDIE &die) {
   SymbolFileDWARF *dwarf = die.GetDWARF();
   ConstString name(GetDIEQualifiedName(die));
@@ -1307,6 +1337,10 @@ TypeSP DWARFASTParserClike::ParseTypeFromDWARF(const SymbolContext &sc,
     break;
   case DW_TAG_pointer_type:
     type_sp = ParsePointerType(die);
+    break;
+  case DW_TAG_reference_type:
+  case DW_TAG_rvalue_reference_type:
+    type_sp = ParseReferenceType(die);
     break;
   case DW_TAG_typedef:
   case DW_TAG_template_alias:
