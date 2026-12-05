@@ -327,9 +327,7 @@ private:
     return LockSet(GetLockOrder(), /*exclusive=*/false);
   }
 
-  /// Completes the record \p type desugars to from the debug info, if it
-  /// isn't complete yet, assuming the write lock is already held by the
-  /// caller. Returns the desugared type.
+  /// GetCompleteType, assuming the write lock is already held.
   clike::Type *CompleteTypeAssumingWriteLocked(clike::Type *type);
 
   /// The instance that owns \p type (whose Context created it), or null if
@@ -341,8 +339,8 @@ private:
   /// GetLockOrder).
   static TypeSystemClike *GetOwningTypeSystem(const clike::Type &type);
 
-  /// Completes \p type and every record it contains by value (as a field or
-  /// array element), as the alignment of a record depends on the
+  /// Completes \p type and every record it contains by value (as a base class,
+  /// field or array element), as the alignment of a record depends on the
   /// alignment of these members. Assumes the write lock is held.
   void CompleteForAlignmentAssumingWriteLocked(clike::Type *type);
 
@@ -376,19 +374,26 @@ private:
   GetPointerChild(clike::Type *t, ExecutionContext *exe_ctx, size_t idx,
                   bool transparent_pointers, bool omit_empty_base_classes,
                   bool ignore_array_bounds, ValueObject *valobj);
+  ChildTypeInfo GetBaseClassChild(const clike::BaseClass &base);
   ChildTypeInfo GetFieldChild(const clike::Field &field);
 
   llvm::Expected<uint32_t>
   GetIndexOfChildWithNameImpl(clike::Type *type, llvm::StringRef name,
                               bool omit_empty_base_classes);
 
-  // Recursive worker for GetIndexOfChildMemberWithName. An unnamed (anonymous
-  // union/struct) field is transparently searched, as it injects its members
-  // into its immediately enclosing record.
-  size_t
-  GetIndexOfChildMemberWithNameImpl(clike::Type *type, llvm::StringRef name,
-                                    bool omit_empty_base_classes,
-                                    std::vector<uint32_t> &child_indexes);
+  // Recursive worker for GetIndexOfChildMemberWithName. `descend_anon_fields`
+  // is only true for the record the lookup starts from: like TypeSystemClang,
+  // members of an anonymous struct/union field are found in the enclosing
+  // record but not through a derived class.
+  size_t GetIndexOfChildMemberWithNameImpl(
+      clike::Type *type, llvm::StringRef name, bool omit_empty_base_classes,
+      bool descend_anon_fields, std::vector<uint32_t> &child_indexes);
+
+  /// If \p type is a pointer to an Objective-C interface, return the
+  /// (completed) interface type; otherwise the desugared \p type. ObjC objects
+  /// are always referenced by pointer, so base-class queries on `Foo *` are
+  /// answered by the interface `Foo`.
+  clike::Type *GetObjCBaseClassBearingType(clike::Type *type);
 
   /// Recursive worker for GetFullyUnqualifiedType: strip top-level
   /// cv-qualifiers and recurse through pointer/array pointees so the whole
