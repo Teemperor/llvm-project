@@ -215,6 +215,10 @@ void Builder::SetRecordExplicitAlignmentInBits(clike::RecordType &record,
   m_ts.m_context.SetExplicitAlignmentInBits(record, align);
 }
 
+void Builder::SetRecordTemplateInstantiation(clike::ClassType &record) {
+  m_ts.m_context.SetTemplateInstantiation(record);
+}
+
 void Builder::SetRecordAnonymousStructOrUnion(clike::RecordType &record) {
   m_ts.m_context.SetAnonymousStructOrUnion(record);
 }
@@ -273,6 +277,34 @@ void Builder::AddObjCMethod(clike::ObjCInterfaceType &record,
   method.is_direct = is_direct;
   method.returns_instancetype = returns_instancetype;
   m_ts.m_context.AddObjCMethod(record, std::move(method));
+}
+
+void Builder::AddTemplateArgument(clike::ClassType &record,
+                                  lldb::TemplateArgumentKind kind,
+                                  clike::Type *type, uint64_t integral_value,
+                                  bool is_default) {
+  clike::TemplateArgument arg;
+  arg.kind = kind;
+  arg.type = ToTypeRef(type);
+  // DWARF encodes a `void` type argument (e.g. `coroutine_handle<void>`) by
+  // omitting DW_AT_type on the DW_TAG_template_type_parameter DIE. Spell it as
+  // the `void` builtin, so that "no type" stays reserved for the one argument
+  // kind that really has none (a template-template argument).
+  if (!arg.type && kind == lldb::eTemplateArgumentKindType)
+    arg.type = TypeRef(*m_ts.m_context.GetBuiltinType(BuiltinKind::Void));
+  arg.integral_value = integral_value;
+  arg.is_default = is_default;
+  m_ts.m_context.AddTemplateArgument(record, arg);
+}
+
+void Builder::AddTemplateTemplateArgument(clike::ClassType &record,
+                                          llvm::StringRef name,
+                                          bool is_default) {
+  clike::TemplateArgument arg;
+  arg.kind = lldb::eTemplateArgumentKindTemplate;
+  arg.name = GetIdentifier(name);
+  arg.is_default = is_default;
+  m_ts.m_context.AddTemplateArgument(record, arg);
 }
 
 const clike::Namespace *Builder::GetNamespace(llvm::StringRef name,

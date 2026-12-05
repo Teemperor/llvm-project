@@ -202,6 +202,9 @@ private:
                       const lldb_private::clike::RecordType &record);
   static void ParseBaseClass(const lldb_private::plugin::dwarf::DWARFDIE &die,
                              RecordChildren &children);
+  static void
+  ParseTemplateParameter(const lldb_private::plugin::dwarf::DWARFDIE &param,
+                         std::vector<RecordMemberInfo> &members);
   static void ParseDataMember(const lldb_private::plugin::dwarf::DWARFDIE &die,
                               RecordChildren &children);
   std::vector<lldb_private::clike::Type *>
