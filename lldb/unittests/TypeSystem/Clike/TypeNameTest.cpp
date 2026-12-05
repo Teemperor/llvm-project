@@ -78,6 +78,16 @@ TEST_F(TypeNameTest, Pointer) {
   EXPECT_EQ(Canonical(context.CreatePointerType(TypeRef(*Void()))), "void *");
 }
 
+// An lvalue reference renders with one `&`, an rvalue one with two.
+TEST_F(TypeNameTest, Reference) {
+  EXPECT_EQ(Canonical(context.CreateReferenceType(TypeRef(*Int()),
+                                                  /*is_rvalue=*/false)),
+            "int &");
+  EXPECT_EQ(Canonical(context.CreateReferenceType(TypeRef(*Int()),
+                                                  /*is_rvalue=*/true)),
+            "int &&");
+}
+
 // A qualifier is spelled before the type it applies to, and `const char *`
 // keeps the qualifier on the pointee rather than on the pointer.
 TEST_F(TypeNameTest, CVQualified) {
@@ -162,7 +172,7 @@ TEST_F(TypeNameTest, FunctionDeclarator) {
 
   EXPECT_EQ(BuildFunctionName(fn, ""), "int (const char *)");
   EXPECT_EQ(BuildFunctionName(fn, "(*)"), "int (*)(const char *)");
-  EXPECT_EQ(BuildFunctionName(fn, "(^)"), "int (^)(const char *)");
+  EXPECT_EQ(BuildFunctionName(fn, "(&)"), "int (&)(const char *)");
 }
 
 // A variadic function's parameter list ends in `...`; an empty one renders as
