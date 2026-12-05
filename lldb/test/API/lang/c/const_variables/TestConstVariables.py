@@ -15,6 +15,7 @@ class ConstVariableTestCase(TestBase):
         oslist=["windows"],
         bugnumber="llvm.org/pr24489: Name lookup not working correctly on Windows",
     )
+    @add_test_categories(["typesystem-clike"])
     def test_and_run_command(self):
         """Test interpreted and JITted expressions on constant values."""
         self.build()
