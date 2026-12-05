@@ -30,7 +30,7 @@ class TypeSystemClike;
 /// clike -> Clang). It relies on the generator's reverse map (Clang
 /// type -> originating clike type) for everything the generator
 /// synthesized, and reconstructs the remainder (builtins, cv-qualifiers,
-/// parser-defined typedefs, and simple derived types the parser formed on its
+/// parser-defined records, and simple derived types the parser formed on its
 /// own) directly from the Clang type.
 ///
 /// All reconstructed types are created in the target TypeSystemClike (typically
@@ -67,6 +67,13 @@ private:
   /// `1 + 1` or a `sizeof`) onto the corresponding TypeSystemClike builtin.
   /// Returns an invalid CompilerType for a builtin kind we don't model.
   CompilerType ConvertBuiltin(const clang::BuiltinType *bt);
+
+  /// Rebuild a record the parser defined itself (a `struct` written directly in
+  /// the expression source, so it has no cpp counterpart) in the target
+  /// TypeSystemClike from the clang record's layout. A complete definition is
+  /// rebuilt with its bases/fields; a forward declaration as an incomplete
+  /// record.
+  CompilerType ConvertRecord(const clang::RecordType *rt);
 
   /// Rebuild a typedef the parser defined itself (e.g. a persistent typedef,
   /// `typedef int $bar`, which has no cpp counterpart) as a TypeSystemClike
