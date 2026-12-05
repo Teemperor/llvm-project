@@ -18,6 +18,7 @@ class Radar9673644TestCase(TestBase):
         self.main_source = "main.c"
         self.line = line_number(self.main_source, "// Set breakpoint here.")
 
+    @add_test_categories(["typesystem-clike"])
     def test_expr_commands(self):
         """The following expression commands should just work."""
         self.build()
