@@ -25,6 +25,7 @@ class DeclContext;
 class RecordDecl;
 class CXXRecordDecl;
 class FieldDecl;
+class FunctionDecl;
 class TagDecl;
 } // namespace clang
 
@@ -41,6 +42,7 @@ class TypedefType;
 class EnumType;
 class ArrayType;
 class RecordType;
+class FunctionType;
 } // namespace clike
 
 /// Translates types from the module-level TypeSystemClike (see the
@@ -95,6 +97,13 @@ public:
       llvm::DenseMap<const clang::CXXRecordDecl *, clang::CharUnits>
           &vbase_offsets);
 
+  /// Build a clang::FunctionDecl (in the translation unit) for a free function
+  /// with the given signature and asm label; the JIT resolves the call through
+  /// the label. Returns null on failure.
+  clang::FunctionDecl *GenerateFunction(llvm::StringRef name,
+                                        const CompilerType &function_clike_type,
+                                        llvm::StringRef asm_label);
+
   /// True while this generator is actively synthesizing clang decls. Adding a
   /// named decl to the (external-visible) translation unit makes clang
   /// reconcile that name against the external source; those reentrant lookups
@@ -140,6 +149,8 @@ private:
                                           clike::CVQualifiedType *cv);
   clang::QualType GenerateEnumType(TypeSystemClike &ts, clike::EnumType *en,
                                    clang::DeclContext *decl_ctx);
+  clang::QualType GenerateFunctionType(TypeSystemClike &ts,
+                                       clike::FunctionType *fn);
   /// @}
 
   /// Complete a record's fields/bases from its clike description.
@@ -162,6 +173,21 @@ private:
 
   /// Map a clike builtin type to a Clang builtin QualType.
   clang::QualType GenerateBuiltin(clike::Type *clike_type);
+
+  /// Create ParmVarDecls for \p func from the parameter types of \p function_qt
+  /// (a FunctionProtoType). If \p clike_fn is non-null, each ParmVarDecl is
+  /// given the corresponding parameter's declared name (so diagnostics can
+  /// refer to it, e.g. "requires single argument 'x'").
+  void BuildParams(clang::FunctionDecl *func, clang::QualType function_qt,
+                   const clike::FunctionType *clike_fn = nullptr);
+
+  /// Build a clang::FunctionDecl in the translation unit with the given name,
+  /// signature and (optional) asm label. \p clike_fn (if non-null) supplies
+  /// the parameter names for the ParmVarDecls.
+  clang::FunctionDecl *
+  BuildFunction(clang::DeclarationName name, clang::QualType function_qt,
+                llvm::StringRef asm_label,
+                const clike::FunctionType *clike_fn = nullptr);
 
   clang::ASTContext &m_ast;
 

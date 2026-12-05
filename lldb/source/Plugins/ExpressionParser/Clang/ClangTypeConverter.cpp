@@ -313,6 +313,10 @@ CompilerType ClangTypeConverter::ConvertDerived(clang::QualType qt) {
   } else if (qt->isPointerType()) {
     if (CompilerType pointee = Convert(qt->getPointeeType()))
       return clike::Builder(m_target).CreatePointerType(pointee);
+  } else if (const auto *fpt = qt->getAs<clang::FunctionProtoType>()) {
+    // A function type the parser formed (e.g. the pointee of a function-pointer
+    // cast result). Rebuild it so a pointer to it can be sized/stored.
+    return ConvertFunctionProto(fpt);
   } else if (const clang::VectorType *vt = qt->getAs<clang::VectorType>()) {
     // A vector type (e.g. an ext_vector `float
     // __attribute__((ext_vector_type(4)))` or a vector-format reinterpretation
@@ -335,4 +339,20 @@ CompilerType ClangTypeConverter::ConvertDerived(clang::QualType qt) {
     }
   }
   return {};
+}
+
+CompilerType
+ClangTypeConverter::ConvertFunctionProto(const clang::FunctionProtoType *fpt) {
+  CompilerType ret = Convert(fpt->getReturnType());
+  if (!ret)
+    return {};
+  std::vector<CompilerType> params;
+  for (clang::QualType param : fpt->param_types()) {
+    CompilerType clike_param = Convert(param);
+    if (!clike_param)
+      return {};
+    params.push_back(clike_param);
+  }
+  return clike::Builder(m_target).CreateFunctionType(ret, params,
+                                                     fpt->isVariadic());
 }
