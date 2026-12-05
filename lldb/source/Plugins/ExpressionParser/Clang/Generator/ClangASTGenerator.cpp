@@ -64,6 +64,8 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
     result = GeneratePointerType(ts, *ptr);
   } else if (auto *ref = llvm::dyn_cast<ct::ReferenceType>(&clike_type)) {
     result = GenerateReferenceType(ts, *ref);
+  } else if (auto *arr = llvm::dyn_cast<ct::ArrayType>(&clike_type)) {
+    result = GenerateArrayType(ts, *arr);
   } else if (auto *td = llvm::dyn_cast<ct::TypedefType>(&clike_type)) {
     result = GenerateTypedefType(ts, *td, decl_ctx);
   } else if (auto *cv = llvm::dyn_cast<ct::CVQualifiedType>(&clike_type)) {
