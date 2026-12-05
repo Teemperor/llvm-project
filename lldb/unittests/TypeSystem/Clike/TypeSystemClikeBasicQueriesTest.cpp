@@ -38,7 +38,7 @@ struct TypeSystemClikeBasicQueriesTest : public testing::Test {
 // A record is an aggregate type, a builtin is not.
 TEST_F(TypeSystemClikeBasicQueriesTest, IsAggregateType) {
   CompilerType record =
-      builder.CreateRecordType(builder.GetGlobalScope(), "Foo", 4);
+      builder.CreateRecordType(builder.GetGlobalScope(), "Foo", 4, false);
   EXPECT_TRUE(record.IsAggregateType());
   EXPECT_FALSE(GetInt().IsAggregateType());
 }
@@ -151,7 +151,7 @@ TEST_F(TypeSystemClikeBasicQueriesTest, IsPointerType) {
 TEST_F(TypeSystemClikeBasicQueriesTest, IsScalarType) {
   EXPECT_TRUE(GetInt().IsScalarType());
   CompilerType record =
-      builder.CreateRecordType(builder.GetGlobalScope(), "Foo", 4);
+      builder.CreateRecordType(builder.GetGlobalScope(), "Foo", 4, false);
   EXPECT_FALSE(record.IsScalarType());
 }
 
@@ -169,4 +169,31 @@ TEST_F(TypeSystemClikeBasicQueriesTest, IsVoidType) {
 TEST_F(TypeSystemClikeBasicQueriesTest, UnnamedTypedef) {
   EXPECT_FALSE(
       builder.CreateTypedefType(builder.GetGlobalScope(), "", GetInt()));
+}
+
+// A pointer to a polymorphic class is a possible dynamic type when checking
+// C++; a pointer to a non-polymorphic class is not.
+TEST_F(TypeSystemClikeBasicQueriesTest, IsPossibleDynamicTypePolymorphic) {
+  CompilerType poly =
+      builder.CreateRecordType(builder.GetGlobalScope(), "Poly", 8, true);
+  auto *poly_class = llvm::cast<ClassType>(
+      static_cast<clike::Type *>(poly.GetOpaqueQualType()));
+  builder.SetRecordComplete(*poly_class);
+  builder.SetRecordPolymorphic(*poly_class);
+  CompilerType poly_ptr = builder.CreatePointerType(poly);
+
+  CompilerType target;
+  EXPECT_TRUE(ts->IsPossibleDynamicType(poly_ptr.GetOpaqueQualType(), &target,
+                                        /*check_cplusplus=*/true,
+                                        /*check_objc=*/false));
+  EXPECT_EQ(target.GetOpaqueQualType(), poly.GetOpaqueQualType());
+
+  CompilerType plain =
+      builder.CreateRecordType(builder.GetGlobalScope(), "Plain", 4, true);
+  builder.SetRecordComplete(*llvm::cast<ClassType>(
+      static_cast<clike::Type *>(plain.GetOpaqueQualType())));
+  CompilerType plain_ptr = builder.CreatePointerType(plain);
+  EXPECT_FALSE(ts->IsPossibleDynamicType(plain_ptr.GetOpaqueQualType(), nullptr,
+                                         /*check_cplusplus=*/true,
+                                         /*check_objc=*/false));
 }
