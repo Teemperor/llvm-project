@@ -13,6 +13,8 @@
 #include "Plugins/SymbolFile/DWARF/DWARFASTParserClike.h"
 #include "Plugins/SymbolFile/DWARF/DWARFDIE.h"
 
+#include "Plugins/ExpressionParser/Clang/ClangASTGenerator.h"
+
 #include "Plugins/Language/ObjC/ObjCLanguage.h"
 #include "Plugins/LanguageRuntime/ObjC/ObjCLanguageRuntime.h"
 
@@ -2503,7 +2505,23 @@ void TypeSystemClike::DumpTypeDescription(opaque_compiler_type_t type,
 }
 
 void TypeSystemClike::Dump(llvm::raw_ostream &output, llvm::StringRef filter,
-                           bool show_color) {}
+                           bool show_color) {
+  // Collect every record type this system has produced and hand them to the
+  // Clang-AST synthesizer (which lives in the expression-parser plugin, since
+  // TypeSystem/Clike must not depend on the clang AST) to build and print a
+  // throwaway clang AST. Backs `target modules dump ast`.
+  std::vector<CompilerType> records;
+  {
+    // Scoped so the read lock is released before DumpRecords, which calls
+    // back into this instance's own (locking) public API per record.
+    auto read_lock = LockForRead();
+    m_context.ForEachRecordType([&](clike::RecordType *record) {
+      records.push_back(GetCompilerType(record));
+    });
+  }
+  ClangASTGenerator::DumpRecords(*this, m_triple, records, output, filter,
+                                 show_color);
+}
 
 bool TypeSystemClike::IsRuntimeGeneratedType(opaque_compiler_type_t type) {
   // An Objective-C class's layout (ivar offsets) is provided by the ObjC
