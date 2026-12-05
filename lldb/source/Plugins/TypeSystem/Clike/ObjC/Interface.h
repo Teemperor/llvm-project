@@ -26,8 +26,8 @@ namespace lldb_private {
 namespace clike {
 
 /// An Objective-C class type (`@interface Foo`). Its instance variables
-/// (ivars) are modeled as record fields, so it reuses the RecordType field
-/// machinery.
+/// (ivars) are modeled as record fields and its (single) superclass as its one
+/// base class, so it reuses the RecordType field/base-class machinery.
 class ObjCInterfaceType
     : public llvm::RTTIExtends<ObjCInterfaceType, RecordType> {
 public:
@@ -50,6 +50,25 @@ public:
     return lldb::eTypeClassObjCObject;
   }
   uint32_t GetTypeInfo() const override;
+
+  // The superclass is exposed as this interface's single base class.
+  uint32_t GetNumBaseClasses() const override { return m_superclass ? 1 : 0; }
+  const BaseClass *GetBaseClassAtIndex(uint32_t idx) const override {
+    if (idx == 0 && m_superclass)
+      return &*m_superclass;
+    return nullptr;
+  }
+
+private:
+  // Gated like RecordType's mutators (see there): only Context, reached through
+  // a Builder, may set the superclass.
+  friend class Context;
+  void SetSuperClass(TypeRef type) {
+    m_superclass = BaseClass{type, /*byte_offset=*/0, /*is_virtual=*/false,
+                             /*vbase_offset_offset=*/std::nullopt};
+  }
+
+  std::optional<BaseClass> m_superclass;
 };
 
 /// True if \p t is the opaque `objc_object`/`objc_class` record that

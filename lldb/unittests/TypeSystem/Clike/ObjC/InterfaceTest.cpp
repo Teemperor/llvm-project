@@ -47,6 +47,18 @@ TEST_F(InterfaceTest, InterfaceIsAnObjCAggregate) {
   EXPECT_TRUE(llvm::isa<ObjCInterfaceType>(static_cast<Type *>(&interface)));
 }
 
+// An interface with no superclass reports no base classes; a plain RecordType
+// is not mistaken for an interface.
+TEST_F(InterfaceTest, NoSuperclassMeansNoBaseClass) {
+  ObjCInterfaceType root(Identifier(), global, Identifier());
+  EXPECT_EQ(root.GetNumBaseClasses(), 0u);
+  EXPECT_EQ(root.GetBaseClassAtIndex(0), nullptr);
+
+  RecordType plain(Identifier(), global, Identifier());
+  EXPECT_FALSE(llvm::isa<ObjCInterfaceType>(static_cast<Type *>(&plain)));
+  EXPECT_FALSE(plain.IsObjCInterface());
+}
+
 // The `id`/`Class` idiom: a record named objc_object or objc_class is the
 // opaque runtime record those typedefs point at.
 TEST_F(InterfaceTest, OpaqueObjCObjectRecord) {
