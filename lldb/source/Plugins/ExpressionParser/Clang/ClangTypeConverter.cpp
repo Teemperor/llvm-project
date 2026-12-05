@@ -13,12 +13,15 @@
 #include "Plugins/TypeSystem/Clike/Builder.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
+#include "clang/AST/ASTContext.h"
+#include "clang/AST/Decl.h"
+
 using namespace lldb_private;
 using namespace lldb;
 
 ClangTypeConverter::ClangTypeConverter(ClangASTGenerator &generator,
                                        TypeSystemClike &target)
-    : m_generator(generator), m_target(target) {}
+    : m_generator(generator), m_target(target), m_ast(generator.m_ast) {}
 
 CompilerType ClangTypeConverter::Convert(clang::QualType qt) {
   if (qt.isNull())
@@ -32,15 +35,26 @@ CompilerType ClangTypeConverter::Convert(clang::QualType qt) {
   // Preserve cv-qualifiers the parser applied but that we didn't generate
   // ourselves (e.g. the `const` of the `const char *` parameter in a function
   // cast, or a `const` on a parser-defined typedef/record/builtin): map the
-  // unqualified type and re-wrap it. Must run before the BuiltinType check
-  // below, which uses qt->getAs<T>() -- that desugars through (and so
-  // silently drops) any local qualifier.
+  // unqualified type and re-wrap it. Must run before the TypedefType/
+  // BuiltinType checks below, both of which use qt->getAs<T>() -- that
+  // desugars through (and so silently drops) any local qualifier.
   if (qt.hasLocalQualifiers()) {
     if (CompilerType inner = Convert(qt.getLocalUnqualifiedType()))
       return clike::Builder(m_target).CreateCVQualifiedType(
           inner, qt.isLocalConstQualified(), qt.isLocalVolatileQualified());
     return {};
   }
+
+  // A typedef the parser defined itself (e.g. a persistent typedef, `typedef
+  // int $bar`, written directly in the expression source) has no cpp
+  // counterpart and so isn't in the reverse map. Rebuild an equivalent cpp
+  // typedef aliasing the recursively-converted underlying type. Must be
+  // checked before ConvertBuiltin below: qt->getAs<T>() desugars
+  // through typedef sugar to find a T underneath (e.g. getAs<BuiltinType>() on
+  // a `TypedefType` wrapping `int` succeeds), which would silently drop the
+  // typedef and report the aliased type instead.
+  if (const auto *tdt = qt->getAs<clang::TypedefType>())
+    return ConvertTypedef(tdt);
 
   // Builtin types (int, unsigned long, bool, ...) the parser created on its own
   // -- e.g. the result type of `1 + 1`, a `sizeof` expression, or a cast -- are
@@ -61,6 +75,22 @@ CompilerType ClangTypeConverter::ConvertViaReverseMap(clang::QualType qt,
                                                       bool &found) {
   found = false;
   auto find = m_generator.m_reverse.find(qt.getAsOpaquePtr());
+  // A typedef named through a qualifier (e.g. `GlobalTypedef::V`) isn't the
+  // bare TypedefType we registered. Rebuild the bare (uniqued) typedef from the
+  // decl and look that up instead of losing it to the canonical fallback.
+  if (find == m_generator.m_reverse.end()) {
+    if (const auto *tdt = qt->getAs<clang::TypedefType>()) {
+      clang::QualType bare =
+          m_ast.getTypedefType(clang::ElaboratedTypeKeyword::None,
+                               /*Qualifier=*/std::nullopt, tdt->getDecl());
+      find = m_generator.m_reverse.find(bare.getAsOpaquePtr());
+      // An unregistered bare typedef was defined by the parser. The canonical
+      // fallback would return an unrelated type with the same canonical type,
+      // so let ConvertTypedef rebuild it instead.
+      if (find == m_generator.m_reverse.end())
+        return {};
+    }
+  }
   if (find == m_generator.m_reverse.end())
     find = m_generator.m_reverse.find(qt.getCanonicalType().getAsOpaquePtr());
   if (find == m_generator.m_reverse.end())
@@ -153,6 +183,17 @@ CompilerType ClangTypeConverter::ConvertBuiltin(const clang::BuiltinType *bt) {
   if (basic != lldb::eBasicTypeInvalid)
     return m_target.GetBasicTypeFromAST(basic);
   return {};
+}
+
+CompilerType ClangTypeConverter::ConvertTypedef(const clang::TypedefType *tdt) {
+  clang::TypedefNameDecl *decl = tdt->getDecl();
+  CompilerType underlying = Convert(decl->getUnderlyingType());
+  if (!underlying)
+    return {};
+  clike::Builder builder(m_target);
+  return builder.CreateTypedefType(builder.GetGlobalScope(), decl->getName(),
+                                   underlying,
+                                   builder.GetIdentifier(decl->getName()));
 }
 
 CompilerType ClangTypeConverter::ConvertDerived(clang::QualType qt) {
