@@ -16,6 +16,7 @@ class EnumTypesTestCase(TestBase):
 
     @requireExpressionEvaluation
     @expectedFailureAll(debug_info=["pdb"], bugnumber="llvm.org/pr149498")
+    @add_test_categories(["typesystem-clike"])
     def test_command_line(self):
         """Test 'image lookup -t enum_test_days' and check for correct display and enum value printing."""
         self.build()
