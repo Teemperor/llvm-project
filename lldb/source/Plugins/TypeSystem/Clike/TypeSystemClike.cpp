@@ -302,10 +302,45 @@ void TypeSystemClike::Terminate() {
   PluginManager::UnregisterPlugin(CreateInstance);
 }
 
-std::string TypeSystemClike::DeclGetName(void *opaque_decl) { return {}; }
+std::string TypeSystemClike::DeclGetName(void *opaque_decl) {
+  // TypeSystemClike's CompilerDecls wrap a clike::Decl reference.
+  SharedLockedDecl decl = GetDeclForRead(opaque_decl);
+  if (!decl)
+    return {};
+  return std::visit(
+      [](const auto *member) { return member->name.GetName().str(); },
+      decl->payload);
+}
+
+std::string TypeSystemClike::DeclGetMangledName(void *opaque_decl) {
+  SharedLockedDecl decl = GetDeclForRead(opaque_decl);
+  if (!decl)
+    return {};
+  return std::visit(
+      [](const auto *member) { return member->mangled_name.GetName().str(); },
+      decl->payload);
+}
 
 CompilerType TypeSystemClike::GetTypeForDecl(void *opaque_decl) {
-  return CompilerType();
+  SharedLockedDecl decl = GetDeclForRead(opaque_decl);
+  if (!decl)
+    return CompilerType();
+  return std::visit(
+      [this](const auto *member) {
+        return GetCompilerType(&member->type.Get());
+      },
+      decl->payload);
+}
+
+Scalar TypeSystemClike::DeclGetConstantValue(void *opaque_decl) {
+  SharedLockedDecl decl = GetDeclForRead(opaque_decl);
+  if (!decl)
+    return Scalar();
+  const auto *const *member =
+      std::get_if<const clike::StaticDataMember *>(&decl->payload);
+  if (!member || !(*member)->HasConstValue())
+    return Scalar();
+  return Scalar(*(*member)->const_value);
 }
 
 /// The name of the declaration context \p ctx as it appears in a qualified
@@ -1530,6 +1565,24 @@ CompilerType TypeSystemClike::GetFieldAtIndex(lldb::opaque_compiler_type_t type,
   if (is_bitfield_ptr)
     *is_bitfield_ptr = field->IsBitfield();
   return GetCompilerType(&field->GetType().Get());
+}
+
+CompilerDecl
+TypeSystemClike::GetStaticFieldWithName(lldb::opaque_compiler_type_t type,
+                                        llvm::StringRef name) {
+  LockedType tt = GetTypeForWrite(type);
+  if (!tt)
+    return CompilerDecl();
+  CompleteTypeAssumingWriteLocked(*tt);
+  const clike::Type *record = Desugar(tt.get());
+  for (uint32_t i = 0, n = record->GetNumStaticDataMembers(); i < n; ++i) {
+    const clike::StaticDataMember *member =
+        record->GetStaticDataMemberAtIndex(i);
+    if (member->name.GetName() == name)
+      return CompilerDecl(
+          this, const_cast<clike::Decl *>(m_context.GetOrCreateDecl(member)));
+  }
+  return CompilerDecl();
 }
 
 clike::Type &TypeSystemClike::GetObjCBaseClassBearingType(clike::Type &type) {
