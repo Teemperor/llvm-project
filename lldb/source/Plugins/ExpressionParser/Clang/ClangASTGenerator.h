@@ -25,6 +25,9 @@ class TypeSystemClike;
 
 namespace clike {
 class Type;
+class PointerType;
+class ReferenceType;
+class CVQualifiedType;
 } // namespace clike
 
 /// Translates types from the module-level TypeSystemClike (see the
@@ -56,6 +59,16 @@ public:
 private:
   /// Generate the clang type for \p clike_type, which is owned by \p ts.
   clang::QualType GenerateType(TypeSystemClike &ts, clike::Type *clike_type);
+
+  /// GenerateType for the individual kinds of clike types.
+  /// @{
+  clang::QualType GeneratePointerType(TypeSystemClike &ts,
+                                      clike::PointerType *ptr);
+  clang::QualType GenerateReferenceType(TypeSystemClike &ts,
+                                        clike::ReferenceType *ref);
+  clang::QualType GenerateCVQualifiedType(TypeSystemClike &ts,
+                                          clike::CVQualifiedType *cv);
+  /// @}
 
   /// Map a clike builtin type to a Clang builtin QualType.
   clang::QualType GenerateBuiltin(clike::Type *clike_type);
