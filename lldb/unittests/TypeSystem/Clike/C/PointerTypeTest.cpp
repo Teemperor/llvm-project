@@ -32,8 +32,9 @@ struct PointerTypeTest : public testing::Test {
   /// A complete record, since several queries below (pointer transparency)
   /// deliberately only apply to complete aggregates.
   RecordType *CompleteRecord(llvm::StringRef name) {
-    RecordType *record = context.CreateRecordType(context.GetGlobalScope(),
-                                                  name, /*byte_size=*/8);
+    RecordType *record =
+        context.CreateRecordType(context.GetGlobalScope(), name,
+                                 /*byte_size=*/8, /*is_cpp_class=*/false);
     context.SetComplete(*record);
     return record;
   }
@@ -78,7 +79,8 @@ TEST_F(PointerTypeTest, PointerTransparency) {
   EXPECT_EQ(to_complete->GetNamedMemberPointee(), complete);
 
   RecordType *incomplete = context.CreateRecordType(
-      context.GetGlobalScope(), "Incomplete", /*byte_size=*/std::nullopt);
+      context.GetGlobalScope(), "Incomplete", /*byte_size=*/std::nullopt,
+      /*is_cpp_class=*/false);
   PointerType *to_incomplete = context.CreatePointerType(TypeRef(*incomplete));
   EXPECT_EQ(to_incomplete->GetTransparentChildPointee(), nullptr);
   // The by-name path is more permissive: resolving a name may complete it.

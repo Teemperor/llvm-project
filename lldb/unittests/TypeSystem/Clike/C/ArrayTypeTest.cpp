@@ -113,7 +113,8 @@ TEST_F(ArrayTypeTest, HomogeneousVectorAggregate) {
   uint32_t num_fields = 0;
 
   RecordType *hva =
-      context.CreateRecordType(context.GetGlobalScope(), "HVA", 32);
+      context.CreateRecordType(context.GetGlobalScope(), "HVA", 32,
+                               /*is_cpp_class=*/false);
   context.AddField(*hva, context.GetIdentifier("a"), TypeRef(*vec4), 0);
   context.AddField(*hva, context.GetIdentifier("b"), TypeRef(*vec4), 16);
   context.SetComplete(*hva);
@@ -123,7 +124,8 @@ TEST_F(ArrayTypeTest, HomogeneousVectorAggregate) {
   ArrayType *vec2 =
       context.CreateArrayType(TypeRef(*flt), 2, /*is_vector=*/true);
   RecordType *ragged =
-      context.CreateRecordType(context.GetGlobalScope(), "Ragged", 24);
+      context.CreateRecordType(context.GetGlobalScope(), "Ragged", 24,
+                               /*is_cpp_class=*/false);
   context.AddField(*ragged, context.GetIdentifier("a"), TypeRef(*vec4), 0);
   context.AddField(*ragged, context.GetIdentifier("b"), TypeRef(*vec2), 16);
   context.SetComplete(*ragged);

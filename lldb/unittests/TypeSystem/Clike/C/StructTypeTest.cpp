@@ -8,6 +8,7 @@
 
 #include "Plugins/TypeSystem/Clike/C/StructType.h"
 #include "Plugins/TypeSystem/Clike/Context.h"
+#include "Plugins/TypeSystem/Clike/Cpp/ClassType.h"
 #include "Plugins/TypeSystem/Clike/LanguageOpts.h"
 #include "Plugins/TypeSystem/Clike/RecordType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
@@ -30,8 +31,9 @@ struct StructTypeTest : public testing::Test {
   /// A complete record, since several queries below (pointer transparency)
   /// deliberately only apply to complete aggregates.
   RecordType *CompleteRecord(llvm::StringRef name) {
-    RecordType *record = context.CreateRecordType(context.GetGlobalScope(),
-                                                  name, /*byte_size=*/8);
+    RecordType *record =
+        context.CreateRecordType(context.GetGlobalScope(), name,
+                                 /*byte_size=*/8, /*is_cpp_class=*/false);
     context.SetComplete(*record);
     return record;
   }
@@ -43,6 +45,7 @@ TEST_F(StructTypeTest, StructTypeClass) {
   RecordType *record = CompleteRecord("MyStruct");
   EXPECT_EQ(record->GetTypeClass(), lldb::eTypeClassStruct);
   EXPECT_TRUE(llvm::isa<StructType>(static_cast<Type *>(record)));
+  EXPECT_FALSE(llvm::isa<ClassType>(static_cast<Type *>(record)));
 }
 
 // An HFA is a record whose direct fields are all the same floating-point type;
@@ -51,8 +54,8 @@ TEST_F(StructTypeTest, HomogeneousAggregateBase) {
   Type *flt = context.GetBuiltinType(BuiltinKind::Float);
   uint32_t num_fields = 0;
 
-  RecordType *hfa =
-      context.CreateRecordType(context.GetGlobalScope(), "HFA", 8);
+  RecordType *hfa = context.CreateRecordType(context.GetGlobalScope(), "HFA", 8,
+                                             /*is_cpp_class=*/false);
   context.AddField(*hfa, context.GetIdentifier("a"), TypeRef(*flt), 0);
   context.AddField(*hfa, context.GetIdentifier("b"), TypeRef(*flt), 4);
   context.SetComplete(*hfa);
@@ -61,7 +64,8 @@ TEST_F(StructTypeTest, HomogeneousAggregateBase) {
 
   // A mix of a float and an int is not homogeneous.
   RecordType *mixed =
-      context.CreateRecordType(context.GetGlobalScope(), "Mixed", 8);
+      context.CreateRecordType(context.GetGlobalScope(), "Mixed", 8,
+                               /*is_cpp_class=*/false);
   context.AddField(*mixed, context.GetIdentifier("a"), TypeRef(*flt), 0);
   context.AddField(*mixed, context.GetIdentifier("b"), TypeRef(*Int()), 4);
   context.SetComplete(*mixed);
