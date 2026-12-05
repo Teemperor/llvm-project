@@ -28,6 +28,7 @@ class TestVLA(TestBase):
 
     @decorators.skipIf(compiler="clang", compiler_version=["<", "8.0"])
     @expectedFailureAll(debug_info=["pdb"], bugnumber="llvm.org/pr149498")
+    @add_test_categories(["typesystem-clike"])
     def test_vla(self):
         self.build()
         _, process, _, _ = lldbutil.run_to_source_breakpoint(
