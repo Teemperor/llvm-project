@@ -146,8 +146,8 @@ public:
   using LockedType = LockedIn<clike::Type *>;
   using SharedLockedType = LockedIn<const clike::Type *>;
   /// Same idea, but for the opaque CompilerDecl pointers handed out by the
-  /// DeclGet*/GetTypeForDecl family (see clike::Decl, which wraps a
-  /// StaticDataMember). There is no write counterpart: a
+  /// DeclGet*/GetTypeForDecl family (see clike::Decl -- a variant
+  /// of StaticDataMember/MemberFunction). There is no write counterpart: a
   /// Decl is created once by Context::GetOrCreateDecl and never mutated
   /// afterward, so every consumer only ever needs read access.
   using SharedLockedDecl = LockedIn<const clike::Decl *>;
@@ -263,11 +263,11 @@ public:
   bool GetCompleteType(lldb::opaque_compiler_type_t type) override;
   bool IsForcefullyCompleted(lldb::opaque_compiler_type_t type) override;
 
-  /// Parse \p type's Objective-C methods from debug info if they haven't been
-  /// already. Methods are only needed by the expression evaluator (to send
-  /// messages), so -- unlike fields and the superclass -- they are not parsed
+  /// Parse \p type's member functions from debug info if they haven't been
+  /// already. Member functions are only needed by the expression evaluator (to
+  /// call methods), so -- unlike fields and base classes -- they are not parsed
   /// as part of GetCompleteType. This is the deferred step that fills them in
-  /// on demand.
+  /// on demand (see ClangASTGenerator::PopulateRecord).
   void CompleteMemberFunctions(clike::Type *type);
 
   /// Complete an incomplete class-template instantiation so its modeled
@@ -480,9 +480,9 @@ private:
   /// that Context belongs to no instance. A query can reach a type another
   /// instance owns -- e.g. a `-gmodules` record reached through a field of one
   /// of our types -- and anything that has to go back to the debug info for
-  /// such a type must ask the owner: the type's DIE is in the owner's symbol
-  /// file, not ours. The owner's lock is part of the caller's lock set (see
-  /// GetLockOrder).
+  /// such a type (completing it, parsing its member functions) must ask the
+  /// owner: the type's DIE is in the owner's symbol file, not ours. The owner's
+  /// lock is part of the caller's lock set (see GetLockOrder).
   static TypeSystemClike *GetOwningTypeSystem(const clike::Type &type);
 
   /// Completes \p type and every record it contains by value (as a base class,

@@ -2488,9 +2488,112 @@ void DWARFASTParserClike::CompleteMemberFunctionsFromDWARF(clike::Type &type) {
   // DW_TAG_subprogram declarations of the class DIE and as standalone
   // definitions (named `+[Class sel:]` / `-[Class sel:]`) reachable through the
   // ObjC-method index. Parse both so the expression parser can type-check and
-  // lower a message send. A plain C struct has none.
-  if (auto *objc_iface = llvm::dyn_cast<clike::ObjCInterfaceType>(&record))
+  // lower a message send.
+  if (auto *objc_iface = llvm::dyn_cast<clike::ObjCInterfaceType>(&record)) {
     CompleteObjCMethodsFromDWARF(*objc_iface, die, ts);
+    return;
+  }
+
+  // Any remaining record with (C++) member functions is a ClassType; a plain C
+  // struct has none. Member-function storage lives on ClassType.
+  auto *clike_class = llvm::dyn_cast<clike::ClassType>(&record);
+  if (!clike_class)
+    return;
+
+  // The record's unqualified base name (no template arguments), used to detect
+  // constructors: a member subprogram whose unqualified name equals the class
+  // name (and which has no return type) is a constructor. A destructor's name
+  // begins with `~`. This mirrors how DWARFASTParserClang / TypeSystemClang
+  // decide is_constructor / is_destructor.
+  llvm::StringRef record_base_name = record.GetUnqualifiedName().GetName();
+  if (record_base_name.empty())
+    record_base_name = record.GetName().GetName();
+  record_base_name =
+      record_base_name.take_until([](char c) { return c == '<'; });
+
+  // Member functions: parse the class's DW_TAG_subprogram children so calls
+  // like `obj.method()` / `this->method()` can be resolved and JIT-called.
+  for (DWARFDIE child : die.children()) {
+    if (child.Tag() != DW_TAG_subprogram)
+      continue;
+    const char *method_name = child.GetName();
+    if (!method_name || !method_name[0])
+      continue;
+    // Skip compiler-generated special members (implicit ctors/etc.), except
+    // an implicit destructor. Unlike other implicit special members, every
+    // class in a hierarchy that needs a destructor gets its own (distinctly
+    // mangled D0/D1/D2) destructor even when it's not user-declared, and
+    // when it's virtual it must be modeled as its own CXXMethodDecl so
+    // AddOverridesForMethod (ClangASTGenerator.cpp) can link it into the
+    // override chain below the base's virtual destructor. Skipping it here
+    // (as if it didn't exist) left the chain rooted at the base's destructor
+    // in every subobject, which made clang's VTableBuilder treat a diamond's
+    // shared virtual-base destructor slot as an unused duplicate in one of
+    // the two paths reaching it and assert (MakeUnusedFunction refuses to
+    // represent an "unused" destructor) -- see
+    // other-bugs/lldb-diamond-vtable-unused-destructor.
+    llvm::StringRef name_ref(method_name);
+    if (child.GetAttributeValueAsUnsigned(DW_AT_artificial, 0) &&
+        !name_ref.starts_with("~"))
+      continue;
+
+    Type *func_type = die.ResolveTypeUID(child);
+    if (!func_type)
+      continue;
+
+    bool is_virtual =
+        child.GetAttributeValueAsUnsigned(DW_AT_virtuality, 0) != 0;
+    // Ref-qualifier (`&`/`&&`): DWARF encodes the lvalue one via
+    // DW_AT_reference and the rvalue one via DW_AT_rvalue_reference. A class
+    // can overload on it, so it must be carried through to the synthesized
+    // CXXMethodDecl.
+    clike::RefQualifier ref_qualifier = clike::RefQualifier::None;
+    if (child.GetAttributeValueAsUnsigned(DW_AT_rvalue_reference, 0))
+      ref_qualifier = clike::RefQualifier::RValue;
+    else if (child.GetAttributeValueAsUnsigned(DW_AT_reference, 0))
+      ref_qualifier = clike::RefQualifier::LValue;
+    // A non-static method has an artificial `this` parameter; a `const` /
+    // `volatile` method has a `this` whose pointee is cv-qualified.
+    bool is_static = true;
+    bool is_const = false;
+    bool is_volatile = false;
+    for (DWARFDIE param : child.children()) {
+      if (param.Tag() != DW_TAG_formal_parameter ||
+          !param.GetAttributeValueAsUnsigned(DW_AT_artificial, 0))
+        continue;
+      is_static = false;
+      if (DWARFDIE this_die = param.GetAttributeValueAsReferenceDIE(DW_AT_type))
+        if (Type *this_type = die.ResolveTypeUID(this_die)) {
+          CompilerType pointee =
+              this_type->GetForwardCompilerType().GetPointeeType();
+          // clang CVR bit layout: Const = 0x1, Volatile = 0x4.
+          unsigned quals = pointee.GetTypeQualifiers();
+          is_const = (quals & 0x1) != 0;
+          is_volatile = (quals & 0x4) != 0;
+        }
+      break;
+    }
+
+    const std::string asm_label = MakeFuncAsmLabel(child);
+    const char *mangled_name = child.GetMangledName(
+        /*substitute_name_allowed=*/false);
+
+    // Classify constructors/destructors so the expression evaluator can build
+    // the proper C++ declaration name (`Foo(2)` must resolve to a constructor).
+    // A destructor's name begins with `~`; a constructor's unqualified name
+    // equals the class's base name (matching how DWARFASTParserClang /
+    // TypeSystemClang compare the method name against the record decl name).
+    clike::MemberFunctionKind kind = clike::MemberFunctionKind::Method;
+    if (name_ref.starts_with("~"))
+      kind = clike::MemberFunctionKind::Destructor;
+    else if (!record_base_name.empty() && name_ref == record_base_name)
+      kind = clike::MemberFunctionKind::Constructor;
+
+    ts.AddMemberFunction(*clike_class, method_name,
+                         func_type->GetForwardCompilerType(), asm_label,
+                         mangled_name ? mangled_name : "", is_static, is_const,
+                         is_volatile, is_virtual, ref_qualifier, kind);
+  }
 }
 
 void DWARFASTParserClike::CompleteObjCMethodsFromDWARF(
