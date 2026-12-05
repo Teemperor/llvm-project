@@ -13,6 +13,7 @@ class TestCZeroSizeVariables(TestBase):
     # The MSVC ABI gives an empty C struct a nonzero size, and CodeView omits
     # variables that have no location.
     @skipIfWindows
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         self.build()
         lldbutil.run_to_name_breakpoint(self, "take")
