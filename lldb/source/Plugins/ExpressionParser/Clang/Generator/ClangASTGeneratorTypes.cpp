@@ -12,6 +12,7 @@
 #include "Plugins/TypeSystem/Clike/C/ArrayType.h"
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
 #include "Plugins/TypeSystem/Clike/C/EnumType.h"
+#include "Plugins/TypeSystem/Clike/C/FunctionType.h"
 #include "Plugins/TypeSystem/Clike/C/PointerType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
 #include "Plugins/TypeSystem/Clike/Cpp/ReferenceType.h"
@@ -228,4 +229,22 @@ ClangASTGenerator::GenerateEnumType(TypeSystemClike &ts, ct::EnumType &en,
                            best_type, best_promotion);
   decl->completeDefinition(integer, best_promotion, num_positive, num_negative);
   return ast.getCanonicalTagType(decl);
+}
+
+clang::QualType ClangASTGenerator::GenerateFunctionType(TypeSystemClike &ts,
+                                                        ct::FunctionType &fn) {
+  clang::ASTContext &ast = m_ast;
+  clang::QualType ret = GenerateType(ts, *fn.GetReturnType());
+  if (ret.isNull())
+    return {};
+  llvm::SmallVector<clang::QualType, 4> params;
+  for (uint32_t i = 0; i < fn.GetNumParameters(); ++i) {
+    clang::QualType p = GenerateType(ts, *fn.GetParameterAtIndex(i));
+    if (p.isNull())
+      return {};
+    params.push_back(p);
+  }
+  clang::FunctionProtoType::ExtProtoInfo epi;
+  epi.Variadic = fn.IsVariadic();
+  return ast.getFunctionType(ret, params, epi);
 }
