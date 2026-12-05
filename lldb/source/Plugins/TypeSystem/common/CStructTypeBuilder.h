@@ -52,6 +52,16 @@ private:
   bool m_finished = false;
   /// The errors encountered while building the record.
   std::string m_error;
+
+  /// The layout so far, for TypeSystems that expect the caller to lay out the
+  /// record (TypeSystemClike) rather than computing the layout themselves.
+  /// @{
+  bool m_is_union;
+  /// The size of the record without its tail padding.
+  uint64_t m_byte_size = 0;
+  /// The alignment of the most aligned field.
+  uint64_t m_byte_alignment = 1;
+  /// @}
 };
 
 } // namespace lldb_private
