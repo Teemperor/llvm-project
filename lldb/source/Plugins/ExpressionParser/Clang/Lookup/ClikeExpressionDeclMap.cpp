@@ -169,7 +169,8 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     CreateLocalVarsNamespace(decls);
     return true;
   }
-  // A local variable referenced by the expression (e.g. `x`).
+  // A local or global variable referenced by the expression (e.g. `x` or
+  // `g_global`).
   if (!sname.starts_with("$")) {
     // Disabled only for self-contained utility functions. Otherwise Sema
     // probing e.g. `dlopen` while parsing the function's own declaration of it
@@ -182,7 +183,10 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     // `target.experimental.inject-local-vars` setting is off). This mirrors
     // ClangExpressionDeclMap, which always performs a local-variable lookup
     // for unqualified names before falling back to globals.
-    return LookupLocalVariable(dc, ConstString(sname), decls);
+    if (LookupLocalVariable(dc, ConstString(sname), decls))
+      return true;
+    // A name at file scope can refer to a global variable.
+    return LookupGlobalVariable(dc, ConstString(sname), decls);
   }
   return false;
 }
