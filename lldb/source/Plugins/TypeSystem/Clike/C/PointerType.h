@@ -60,15 +60,16 @@ public:
   lldb::TypeClass GetTypeClass() const override {
     return lldb::eTypeClassPointer;
   }
+  // Out-of-line because recognizing a pointer to an Objective-C object needs
+  // ObjCInterfaceType, which this (C-only) header must not depend on. See
+  // PointerType.cpp.
   uint32_t GetTypeInfo() const override;
   Type *GetTransparentChildPointee() override;
   Type *GetNamedMemberPointee() override;
 
-  // A pointer to a record is a C++ construct (so class data formatters still
-  // fire), and a pointer to anything else (e.g. `int *`, `enum E *`) a C
-  // construct. The latter matters for a null pointer:
-  // CPlusPlusLanguage::IsNilReference would print a null C++ pointer as "NULL"
-  // instead of its address.
+  // ObjC object pointers are ObjC, record pointers C++ (so class formatters
+  // fire) and anything else C, so CPlusPlusLanguage::IsNilReference doesn't
+  // print a null `int *` as "NULL".
   lldb::LanguageType GetMinimumLanguage() const override;
 
   Type *
