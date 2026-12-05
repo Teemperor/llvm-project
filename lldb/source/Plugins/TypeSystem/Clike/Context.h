@@ -27,6 +27,7 @@
 #include "C/StructType.h"
 #include "C/TypedefType.h"
 #include "Cpp/Namespace.h"
+#include "Cpp/ReferenceType.h"
 #include "DeclarationContext.h"
 #include "LanguageOpts.h"
 #include "ObjC/Interface.h"
@@ -134,6 +135,10 @@ public:
   /// Create an Apple "blocks" pointer (`int (^)(int)`), whose pointee is a
   /// FunctionType. Its byte size is the target's pointer size.
   BlockPointerType *CreateBlockPointerType(TypeRef pointee_type);
+
+  /// Create an lvalue (`T &`) or rvalue (`T &&`) reference to \p pointee_type.
+  /// Its byte size is the target's pointer size.
+  ReferenceType *CreateReferenceType(TypeRef pointee_type, bool is_rvalue);
 
   /// Create a typedef named \p name aliasing \p underlying_type, declared in
   /// \p decl_context.
