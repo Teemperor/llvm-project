@@ -60,7 +60,9 @@ std::string BuildDisplayName(Type *t, bool hide_default_args = true,
 /// Render a function signature in C declarator form, placing \p decl (e.g. ""
 /// for a plain function, "(*)" for a function pointer, "(&)" for a reference)
 /// between the return type and the parameter list: `int (*)(const char *)`.
-/// \p fn must be a function type (see Type::IsFunction).
+/// Exposed for `target modules dump ast`, which renders a member function's
+/// declaration the way clang::RecordDecl::print does. \p fn must be a function
+/// type (see Type::IsFunction).
 std::string BuildFunctionName(Type *fn, llvm::StringRef decl,
                               bool keep_inline_namespaces = false);
 

@@ -77,6 +77,61 @@ struct TemplateArgument {
   bool is_default = false;
 };
 
+/// The ref-qualifier applied to a member function's implicit object parameter
+/// (the `&`/`&&` in `void f() &` / `void f() &&`). A class can overload on
+/// this, so it must be modeled to disambiguate calls.
+enum class RefQualifier : uint8_t {
+  None,   ///< No ref-qualifier (`void f()`).
+  LValue, ///< Lvalue ref-qualifier (`void f() &`).
+  RValue, ///< Rvalue ref-qualifier (`void f() &&`).
+};
+
+/// Whether a member function is an ordinary method or a special member the
+/// expression evaluator must build with a proper C++ declaration name (a
+/// constructor/destructor uses a getCXXConstructorName/getCXXDestructorName,
+/// not an identifier). Detected from DWARF (see
+/// DWARFASTParserClike::CompleteMemberFunctionsFromDWARF).
+enum class MemberFunctionKind : uint8_t {
+  Method,      ///< An ordinary (possibly static) member function.
+  Constructor, ///< A constructor (`Foo(...)`).
+  Destructor,  ///< A destructor (`~Foo()`).
+};
+
+/// A member function of a record type. Only what an expression needs to build a
+/// clang::CXXMethodDecl and call it: the (non-`this`) signature, the mangled
+/// name (so the JIT can resolve the callee), and the basic C++ flags.
+struct MemberFunction {
+  Identifier name;
+  /// The function's type (a FunctionType); its parameters exclude the implicit
+  /// object parameter for non-static methods.
+  TypeRef type;
+  /// The asm label (an lldb FunctionCallLabel) the call resolves through, so
+  /// the JIT can find the callee in the inferior.
+  Identifier asm_label;
+  /// The raw mangled (linkage) name, if the debug info recorded one. Used by
+  /// SBTypeMemberFunction::GetMangledName/GetDemangledName (distinct from
+  /// asm_label, which is a FunctionCallLabel wrapping this name plus location).
+  Identifier mangled_name;
+  bool is_static : 1;
+  bool is_const : 1;
+  bool is_volatile : 1;
+  bool is_virtual : 1;
+  /// The `&`/`&&` ref-qualifier, if any (overloadable, so must be modeled).
+  RefQualifier ref_qualifier : 2;
+  /// Whether this is an ordinary method, a constructor or a destructor. A
+  /// constructor/destructor must be built with the proper C++ declaration name
+  /// so clang recognizes `Foo(2)` as a constructor call.
+  MemberFunctionKind kind : 2;
+
+  // The flags above are packed bit-fields, which can't carry default member
+  // initializers before C++20 (LLVM builds as C++17), so they are defaulted
+  // here. The type has no sensible default at all, so it is required.
+  explicit MemberFunction(TypeRef type)
+      : type(type), is_static(false), is_const(false), is_volatile(false),
+        is_virtual(false), ref_qualifier(RefQualifier::None),
+        kind(MemberFunctionKind::Method) {}
+};
+
 /// A C++ class type. In addition to the data members every record has, it can
 /// carry direct base classes.
 class ClassType : public llvm::RTTIExtends<ClassType, RecordType> {
@@ -113,9 +168,9 @@ public:
     return IsPolymorphic();
   }
 
-  // Template arguments and static data members are C++-only, so their storage
-  // lives here (not on RecordType, where a plain C struct or an Objective-C
-  // interface would needlessly reserve it).
+  // Template arguments, member functions and static data members are C++-only,
+  // so their storage lives here (not on RecordType, where a plain C struct or
+  // an Objective-C interface would needlessly reserve it).
   bool IsTemplateInstantiation() const override { return m_is_template; }
 
   uint32_t GetNumTemplateArguments() const override {
@@ -125,6 +180,13 @@ public:
   GetTemplateArgumentAtIndex(uint32_t idx) const override {
     if (idx < m_template_args.size())
       return &m_template_args[idx];
+    return nullptr;
+  }
+
+  uint32_t GetNumMemberFunctions() const override { return m_methods.size(); }
+  const MemberFunction *GetMemberFunctionAtIndex(uint32_t idx) const override {
+    if (idx < m_methods.size())
+      return &m_methods[idx];
     return nullptr;
   }
 
@@ -164,12 +226,14 @@ private:
   void AddTemplateArgument(TemplateArgument arg) {
     m_template_args.push_back(arg);
   }
+  void AddMemberFunction(MemberFunction method) { m_methods.push_back(method); }
   void AddStaticDataMember(StaticDataMember member) {
     m_static_data_members.push_back(member);
   }
 
   std::vector<BaseClass> m_bases;
   std::vector<TemplateArgument> m_template_args;
+  std::vector<MemberFunction> m_methods;
   std::vector<StaticDataMember> m_static_data_members;
   bool m_is_polymorphic : 1;
   bool m_is_template : 1;

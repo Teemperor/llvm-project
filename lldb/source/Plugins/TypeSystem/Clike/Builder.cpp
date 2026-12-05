@@ -194,6 +194,31 @@ CompilerType Builder::CreateComplexType(CompilerType element_type) {
   return m_ts.GetCompilerType(m_ts.m_context.CreateComplexType(*element));
 }
 
+void Builder::AddMemberFunction(clike::ClassType &record, llvm::StringRef name,
+                                CompilerType function_type,
+                                llvm::StringRef asm_label,
+                                llvm::StringRef mangled_name, bool is_static,
+                                bool is_const, bool is_volatile,
+                                bool is_virtual, RefQualifier ref_qualifier,
+                                MemberFunctionKind kind) {
+  // A method whose signature couldn't be modeled can't be called or displayed,
+  // so drop it rather than record one with no type.
+  std::optional<TypeRef> type = ToTypeRef(function_type);
+  if (!type)
+    return;
+  clike::MemberFunction method(*type);
+  method.name = GetIdentifier(name);
+  method.asm_label = GetIdentifier(asm_label);
+  method.mangled_name = GetIdentifier(mangled_name);
+  method.is_static = is_static;
+  method.is_const = is_const;
+  method.is_volatile = is_volatile;
+  method.is_virtual = is_virtual;
+  method.ref_qualifier = ref_qualifier;
+  method.kind = kind;
+  m_ts.m_context.AddMemberFunction(record, method);
+}
+
 void Builder::AddStaticDataMember(clike::ClassType &record,
                                   llvm::StringRef name, clike::Type *type,
                                   llvm::StringRef mangled_name,
@@ -277,8 +302,8 @@ void Builder::AddObjCMethod(clike::ObjCInterfaceType &record,
                             llvm::StringRef asm_label, bool is_class_method,
                             bool is_variadic, bool is_direct,
                             bool returns_instancetype) {
-  // A method with no modeled signature can't be sent, so drop it instead of
-  // recording an untyped one.
+  // As for a C++ member function: a method with no modeled signature can't be
+  // sent, so drop it instead of recording an untyped one.
   std::optional<TypeRef> type = ToTypeRef(function_type);
   if (!type)
     return;
