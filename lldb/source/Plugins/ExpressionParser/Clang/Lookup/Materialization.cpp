@@ -9,6 +9,7 @@
 #include "ClikeExpressionDeclMap.h"
 
 #include "lldb/Expression/ExpressionVariable.h"
+#include "lldb/Symbol/Variable.h"
 #include "lldb/Utility/LLDBLog.h"
 #include "lldb/Utility/Log.h"
 

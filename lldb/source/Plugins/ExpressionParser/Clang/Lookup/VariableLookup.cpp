@@ -1,0 +1,97 @@
+//===----------------------------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "ClikeExpressionDeclMap.h"
+
+#include "lldb/Expression/ExpressionVariable.h"
+#include "lldb/Symbol/Type.h"
+#include "lldb/Symbol/Variable.h"
+#include "lldb/Symbol/VariableList.h"
+#include "lldb/Target/StackFrame.h"
+#include "lldb/Utility/LLDBLog.h"
+#include "lldb/Utility/Log.h"
+#include "lldb/ValueObject/ValueObjectVariable.h"
+
+#include "clang/AST/ASTContext.h"
+#include "clang/AST/Decl.h"
+
+using namespace lldb_private;
+using namespace lldb;
+
+void ClikeExpressionDeclMap::CreateLocalVarsNamespace(
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  clang::ASTContext &ast = *m_ast_context;
+  auto *tu = ast.getTranslationUnitDecl();
+  auto *nsd = clang::NamespaceDecl::Create(
+      ast, tu, /*Inline=*/false, clang::SourceLocation(),
+      clang::SourceLocation(), &ast.Idents.get("$__lldb_local_vars"),
+      /*PrevDecl=*/nullptr, /*Nested=*/false);
+  // Members (the local variables) are provided on demand.
+  clang::Decl::castToDeclContext(nsd)->setHasExternalVisibleStorage(true);
+  decls.push_back(nsd);
+}
+
+bool ClikeExpressionDeclMap::LookupLocalVariable(
+    const clang::DeclContext *dc, ConstString name,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  Log *log = GetLog(LLDBLog::Expressions);
+  StackFrame *frame = m_exe_ctx.GetFramePtr();
+  if (!frame)
+    return false;
+
+  VariableListSP vars = frame->GetInScopeVariableList(true);
+  if (!vars)
+    return false;
+
+  for (size_t i = 0, e = vars->GetSize(); i != e; ++i) {
+    VariableSP var = vars->GetVariableAtIndex(i);
+    if (!var || var->GetName() != name)
+      continue;
+
+    Type *var_type = var->GetType();
+    if (!var_type)
+      return false;
+    CompilerType var_clike_type = var_type->GetFullCompilerType();
+    if (!var_clike_type)
+      return false;
+
+    clang::QualType qt = GetGenerator().Generate(var_clike_type);
+    if (qt.isNull()) {
+      LLDB_LOG(log, "ClikeEDM: couldn't generate a parser type for {0}", name);
+      return false;
+    }
+
+    // Locals are represented by a reference to their storage (matching the
+    // legacy Clang path), unless the variable is itself a reference.
+    clang::QualType var_qt =
+        qt->isReferenceType() ? qt : m_ast_context->getLValueReferenceType(qt);
+
+    auto *vd = clang::VarDecl::Create(
+        *m_ast_context, const_cast<clang::DeclContext *>(dc),
+        clang::SourceLocation(), clang::SourceLocation(),
+        name.GetCString() ? &m_ast_context->Idents.get(name.GetStringRef())
+                          : nullptr,
+        var_qt, nullptr, clang::SC_Static);
+    decls.push_back(vd);
+
+    ValueObjectSP valobj = ValueObjectVariable::Create(frame, var);
+    auto *entity = new ClangExpressionVariable(valobj);
+    m_found_entities.AddNewlyConstructedVariable(entity);
+    entity->EnableParserVars(GetParserID());
+    ClangExpressionVariable::ParserVars *pv =
+        entity->GetParserVars(GetParserID());
+    pv->m_named_decl = vd;
+    pv->m_llvm_value = nullptr;
+    pv->m_lldb_var = var;
+    if (var_qt->isReferenceType())
+      entity->m_flags |= ClangExpressionVariable::EVTypeIsReference;
+    return true;
+  }
+
+  return false;
+}
