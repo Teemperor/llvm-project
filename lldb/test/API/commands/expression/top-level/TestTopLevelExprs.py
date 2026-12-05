@@ -48,6 +48,7 @@ class TopLevelExpressionsTestCase(TestBase):
 
     @add_test_categories(["pyapi"])
     @skipIf(debug_info="gmodules")  # not relevant
+    @add_test_categories(["typesystem-clike"])
     def test_top_level_expressions(self):
         self.build_and_run()
 
@@ -91,6 +92,7 @@ class TopLevelExpressionsTestCase(TestBase):
             101, resultFromTopLevel.GetValueAsUnsigned(), "Command line version works."
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test_top_level_expression_without_target(self):
         self.expect(
             "expr --top-level -- void func() {}",
