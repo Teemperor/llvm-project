@@ -24,6 +24,7 @@
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
 #include "Plugins/TypeSystem/Clike/C/EnumType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
+#include "Plugins/TypeSystem/Clike/Cpp/ClassType.h"
 #include "Plugins/TypeSystem/Clike/Cpp/Namespace.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"

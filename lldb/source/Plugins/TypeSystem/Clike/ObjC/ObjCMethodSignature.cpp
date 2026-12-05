@@ -24,7 +24,7 @@ CompilerType clike::CreateOpaqueObjCRecordType(Builder &builder,
                                                llvm::StringRef name) {
   CompilerType record =
       builder.CreateRecordType(builder.GetGlobalScope(), name, /*byte_size=*/1,
-                               /*is_union=*/false);
+                               /*is_cpp_class=*/false, /*is_union=*/false);
   if (auto *rt = llvm::dyn_cast_or_null<clike::RecordType>(
           TypeSystemClike::GetClikeType(record.GetOpaqueQualType())))
     builder.SetRecordComplete(*rt);

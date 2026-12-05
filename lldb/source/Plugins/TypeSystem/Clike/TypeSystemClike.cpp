@@ -2428,7 +2428,12 @@ TypeSystemClike::IsHomogeneousAggregate(lldb::opaque_compiler_type_t type,
 }
 
 bool TypeSystemClike::IsPolymorphicClass(lldb::opaque_compiler_type_t type) {
-  return false;
+  // Whether a record is polymorphic is only known after completion, so this
+  // needs the write lock.
+  LockedType tt = GetTypeForWrite(type);
+  if (!tt)
+    return false;
+  return CompleteTypeAssumingWriteLocked(*tt).IsPolymorphic();
 }
 
 bool TypeSystemClike::IsTypedefType(lldb::opaque_compiler_type_t type) {
