@@ -95,6 +95,12 @@ BlockPointerType *Context::CreateBlockPointerType(TypeRef pointee_type) {
   return result;
 }
 
+ReferenceType *Context::CreateReferenceType(TypeRef pointee_type,
+                                            bool is_rvalue) {
+  return Track(std::make_unique<ReferenceType>(
+      pointee_type, is_rvalue, m_opts.GetBuiltinSizes().pointer_size));
+}
+
 TypedefType *Context::CreateTypedefType(const DeclarationContext &decl_context,
                                         llvm::StringRef name,
                                         TypeRef underlying_type,

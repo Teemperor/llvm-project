@@ -87,6 +87,17 @@ CompilerType Builder::CreateBlockPointerType(CompilerType pointee_type) {
       m_ts.m_context.CreateBlockPointerType(ToTypeRefOrVoid(pointee_type)));
 }
 
+CompilerType Builder::CreateReferenceType(CompilerType pointee_type,
+                                          bool is_rvalue) {
+  // Unlike a pointer, a reference always refers to a concrete type; there is
+  // no `void &` to fall back on.
+  std::optional<TypeRef> pointee = ToTypeRef(pointee_type);
+  if (!pointee)
+    return CompilerType();
+  return m_ts.GetCompilerType(
+      m_ts.m_context.CreateReferenceType(*pointee, is_rvalue));
+}
+
 CompilerType Builder::CreateTypedefType(const DeclarationContext &decl_context,
                                         llvm::StringRef name,
                                         CompilerType underlying_type,
