@@ -31,6 +31,7 @@ class ReferenceType;
 class CVQualifiedType;
 class TypedefType;
 class EnumType;
+class ArrayType;
 } // namespace clike
 
 /// Synthesizes a Clang AST from TypeSystemClike types for LLDB's Clang-based
@@ -79,6 +80,7 @@ private:
                                       clike::PointerType *ptr);
   clang::QualType GenerateReferenceType(TypeSystemClike &ts,
                                         clike::ReferenceType *ref);
+  clang::QualType GenerateArrayType(TypeSystemClike &ts, clike::ArrayType *arr);
   clang::QualType GenerateTypedefType(TypeSystemClike &ts,
                                       clike::TypedefType *td,
                                       clang::DeclContext *decl_ctx);
