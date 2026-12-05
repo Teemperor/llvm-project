@@ -33,3 +33,14 @@ class TestCase(TestBase):
         t = self.target().FindFirstType("ns::S")
         self.assertTrue(t.IsValid())
         self.assertEqual(t.GetName(), "ns::S")
+
+    @add_test_categories(["typesystem-clike"])
+    def test_member_pointers(self):
+        for name, type_name in [
+            ("g_data_member_ptr", "int ns::S::*"),
+            ("g_ptr_member_ptr", "const char *ns::S::*"),
+            ("g_method_ptr", "int (ns::S::*)(int, char)"),
+        ]:
+            t = self.get_global_type(name)
+            self.assertEqual(t.GetName(), type_name)
+            self.assertEqual(t.GetDisplayTypeName(), type_name)
