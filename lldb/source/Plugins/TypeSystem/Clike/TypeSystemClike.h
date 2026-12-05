@@ -509,7 +509,8 @@ private:
   GetReferenceChild(clike::Type *t, ExecutionContext *exe_ctx, size_t idx,
                     bool transparent_pointers, bool omit_empty_base_classes,
                     bool ignore_array_bounds, ValueObject *valobj);
-  ChildTypeInfo GetBaseClassChild(const clike::BaseClass &base);
+  ChildTypeInfo GetBaseClassChild(clike::Type *t, const clike::BaseClass &base,
+                                  ValueObject *valobj);
   ChildTypeInfo GetFieldChild(clike::Type *t, const clike::Field &field,
                               ExecutionContext *exe_ctx);
 

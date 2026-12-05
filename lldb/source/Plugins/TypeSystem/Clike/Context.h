@@ -99,8 +99,8 @@ public:
   }
 
   /// Create a record type. When \p is_cpp_class is true the record can carry
-  /// C++-only information and a ClassType is created; otherwise a plain
-  /// StructType is used. \p is_class_keyword records whether the source
+  /// C++-only information (base classes) and a ClassType is created; otherwise
+  /// a plain StructType is used. \p is_class_keyword records whether the source
   /// used the `class` keyword (only used to name an unnamed record).
   /// \p decl_context is the scope the record is declared in and
   /// \p unqualified_name its name without the enclosing scopes.
@@ -213,6 +213,13 @@ public:
     AssertOwnsType(record);
     record.AddField(name, type, byte_offset, bitfield_bit_size,
                     bitfield_bit_offset);
+  }
+  void
+  AddBaseClass(ClassType &record, TypeRef type, uint64_t byte_offset,
+               bool is_virtual = false,
+               std::optional<uint64_t> vbase_offset_offset = std::nullopt) {
+    AssertOwnsType(record);
+    record.AddBaseClass(type, byte_offset, is_virtual, vbase_offset_offset);
   }
   void SetPolymorphic(ClassType &record) { record.SetPolymorphic(); }
   void SetObjCSuperClass(ObjCInterfaceType &record, TypeRef superclass) {
