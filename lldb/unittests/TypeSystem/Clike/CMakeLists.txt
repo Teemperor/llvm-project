@@ -30,6 +30,7 @@ add_lldb_unittest(TypeSystemClikeUnitTests
   C/StructTypeTest.cpp
   C/TypedefTypeTest.cpp
   Cpp/ClassTypeTest.cpp
+  Cpp/MemberPointerTypeTest.cpp
   Cpp/NamespaceTest.cpp
   Cpp/ReferenceTypeTest.cpp
   ObjC/InterfaceTest.cpp

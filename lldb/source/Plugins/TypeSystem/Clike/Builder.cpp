@@ -99,6 +99,16 @@ CompilerType Builder::CreateReferenceType(CompilerType pointee_type,
       m_ts.m_context.CreateReferenceType(*pointee, is_rvalue));
 }
 
+CompilerType Builder::CreateMemberPointerType(CompilerType pointee_type,
+                                              CompilerType containing_type) {
+  std::optional<TypeRef> pointee = ToTypeRef(pointee_type);
+  std::optional<TypeRef> containing = ToTypeRef(containing_type);
+  if (!pointee || !containing)
+    return CompilerType();
+  return m_ts.GetCompilerType(
+      m_ts.m_context.CreateMemberPointerType(*pointee, *containing));
+}
+
 CompilerType Builder::CreateTypedefType(const DeclarationContext &decl_context,
                                         llvm::StringRef name,
                                         CompilerType underlying_type,
