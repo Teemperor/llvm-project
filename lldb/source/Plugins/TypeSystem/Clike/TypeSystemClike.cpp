@@ -761,6 +761,22 @@ bool TypeSystemClike::HasPointerAuthQualifier(
   return t && t->GetPtrAuthQualifier().has_value();
 }
 
+// The display name of a class-template instantiation is built from its modeled
+// template arguments (e.g. to print enumerators instead of `(EnumType)0`), so
+// complete it if its name contains `<`. Recurses into type arguments, as
+// `Foo<Bar<1L>>` also needs `Bar`'s arguments.
+void TypeSystemClike::CompleteTemplateInstantiationForNameAssumingWriteLocked(
+    clike::Type &t) {
+  if (!t.IsRecord() || !llvm::StringRef(t.GetName()).contains('<'))
+    return;
+  CompleteTypeAssumingWriteLocked(t);
+  for (uint32_t i = 0, e = t.GetNumTemplateArguments(); i != e; ++i) {
+    const clike::TemplateArgument *arg = t.GetTemplateArgumentAtIndex(i);
+    if (arg->kind == lldb::eTemplateArgumentKindType)
+      CompleteTemplateInstantiationForNameAssumingWriteLocked(arg->type->Get());
+  }
+}
+
 /// Strips the sugar that TypeSystemClang looks through with
 /// clang::QualType::getTypePtr(): cv-qualifiers and elaborated types, but not
 /// typedefs.
@@ -770,6 +786,9 @@ static clike::Type &StripCVAndElaborated(clike::Type &t) {
 
 std::string TypeSystemClike::GetTypeName(lldb::opaque_compiler_type_t type,
                                          bool BaseOnly) {
+  // Naming may complete a template instantiation (see
+  // CompleteTemplateInstantiationForNameAssumingWriteLocked), so this needs the
+  // write lock.
   LockedType t = GetTypeForWrite(type);
   if (!t)
     return {};
@@ -778,12 +797,13 @@ std::string TypeSystemClike::GetTypeName(lldb::opaque_compiler_type_t type,
 
 std::string TypeSystemClike::GetTypeNameAssumingWriteLocked(clike::Type &t,
                                                             bool BaseOnly) {
+  CompleteTemplateInstantiationForNameAssumingWriteLocked(t);
   if (BaseOnly) {
     // Like TypeSystemClang, BaseOnly only drops the scopes (and cv-qualifiers)
     // of a record or enum. Typedefs and compound types keep their full name.
     const clike::Type &base = StripCVAndElaborated(t);
     if (base.IsRecord() || base.GetEnumerationIntegerType())
-      return base.GetUnqualifiedName().GetName().str();
+      return base.GetBaseName();
   }
   return t.GetName();
 }
@@ -798,6 +818,7 @@ TypeSystemClike::GetDisplayTypeName(lldb::opaque_compiler_type_t type) {
 
 std::string
 TypeSystemClike::GetDisplayTypeNameAssumingWriteLocked(clike::Type &t) {
+  CompleteTemplateInstantiationForNameAssumingWriteLocked(t);
   return clike::BuildDisplayName(t);
 }
 
@@ -2617,6 +2638,82 @@ bool TypeSystemClike::IsReferenceType(lldb::opaque_compiler_type_t type,
   if (is_rvalue)
     *is_rvalue = ref->IsRValueReference();
   return true;
+}
+
+bool TypeSystemClike::IsTemplateType(lldb::opaque_compiler_type_t type) {
+  // Template arguments are only populated once the record is completed, so
+  // this needs the write lock.
+  LockedType tt = GetTypeForWrite(type);
+  if (!tt)
+    return false;
+  // Like TypeSystemClang, a typedef of an instantiation is not a template.
+  clike::Type &t = StripCVAndElaborated(*tt);
+  CompleteTypeAssumingWriteLocked(t);
+  return t.IsTemplateInstantiation();
+}
+
+size_t
+TypeSystemClike::GetNumTemplateArguments(lldb::opaque_compiler_type_t type,
+                                         bool expand_pack) {
+  LockedType t = GetTypeForWrite(type);
+  if (!t)
+    return 0;
+  CompleteTypeAssumingWriteLocked(*t);
+  return Desugar(t.get())->GetNumTemplateArguments();
+}
+
+lldb::TemplateArgumentKind
+TypeSystemClike::GetTemplateArgumentKind(lldb::opaque_compiler_type_t type,
+                                         size_t idx, bool expand_pack) {
+  LockedType t = GetTypeForWrite(type);
+  if (!t)
+    return lldb::eTemplateArgumentKindNull;
+  CompleteTypeAssumingWriteLocked(*t);
+  if (const clike::TemplateArgument *arg =
+          Desugar(t.get())->GetTemplateArgumentAtIndex(idx))
+    return arg->kind;
+  return lldb::eTemplateArgumentKindNull;
+}
+
+CompilerType
+TypeSystemClike::GetTypeTemplateArgument(lldb::opaque_compiler_type_t type,
+                                         size_t idx, bool expand_pack) {
+  LockedType t = GetTypeForWrite(type);
+  if (!t)
+    return CompilerType();
+  CompleteTypeAssumingWriteLocked(*t);
+  if (const clike::TemplateArgument *arg =
+          Desugar(t.get())->GetTemplateArgumentAtIndex(idx)) {
+    if (arg->kind != lldb::eTemplateArgumentKindType)
+      return CompilerType();
+    // A type argument always names a type -- a `void` argument (e.g.
+    // `coroutine_handle<void>`, which DWARF spells by omitting DW_AT_type)
+    // names the `void` builtin, so this is never an invalid CompilerType.
+    // That matches TypeSystemClang, whose `void` QualType is always valid.
+    return GetCompilerType(&arg->type->Get());
+  }
+  return CompilerType();
+}
+
+std::optional<CompilerType::IntegralTemplateArgument>
+TypeSystemClike::GetIntegralTemplateArgument(lldb::opaque_compiler_type_t type,
+                                             size_t idx, bool expand_pack) {
+  LockedType tt = GetTypeForWrite(type);
+  if (!tt)
+    return std::nullopt;
+  CompleteTypeAssumingWriteLocked(*tt);
+  const clike::TemplateArgument *arg =
+      Desugar(tt.get())->GetTemplateArgumentAtIndex(idx);
+  if (!arg || arg->kind != lldb::eTemplateArgumentKindIntegral)
+    return std::nullopt;
+  // A pointer/reference-typed argument (e.g. `&temp1.member`) has no integral
+  // value; report it as absent rather than a bogus scalar.
+  if (arg->type && arg->type->Get().GetPointeeType())
+    return std::nullopt;
+
+  return CompilerType::IntegralTemplateArgument{
+      Scalar(arg->integral_value),
+      GetCompilerType(arg->type ? &arg->type->Get() : nullptr)};
 }
 
 CompilerType
