@@ -33,6 +33,21 @@ const Namespace *Context::GetNamespace(Identifier name, const Namespace *parent,
   return ns;
 }
 
+const FunctionScope *
+Context::GetFunctionScope(Identifier name, const DeclarationContext *parent) {
+  // Like GetNamespace, this compares the name's characters.
+  auto key = std::make_pair(parent, name.GetName());
+  auto it = m_function_scope_map.find(key);
+  if (it != m_function_scope_map.end())
+    return it->second;
+
+  m_function_scopes.emplace_back(
+      std::unique_ptr<FunctionScope>(new FunctionScope(name, parent)));
+  const FunctionScope *scope = m_function_scopes.back().get();
+  m_function_scope_map.emplace(key, scope);
+  return scope;
+}
+
 BuiltinType *Context::GetBuiltinType(llvm::StringRef name,
                                      std::optional<uint64_t> byte_size,
                                      lldb::Encoding encoding,

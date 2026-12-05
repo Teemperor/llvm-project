@@ -160,6 +160,85 @@ TEST_F(TypeNameTest, InlineNamespaceHiddenInDisplayName) {
             "std::__1::string");
 }
 
+// A type nested in a record hides the inline namespaces enclosing the record
+// in its display name.
+TEST_F(TypeNameTest, NestedInRecordInInlineNamespace) {
+  const Namespace *std_ns = context.GetNamespace(context.GetIdentifier("std"),
+                                                 nullptr, /*is_inline=*/false);
+  const Namespace *inline_ns = context.GetNamespace(
+      context.GetIdentifier("__1"), std_ns, /*is_inline=*/true);
+  RecordType *outer = Record("std::__1::Outer", /*is_cpp_class=*/true,
+                             inline_ns, context.GetIdentifier("Outer"));
+  RecordType *inner = Record("std::__1::Outer::Inner", /*is_cpp_class=*/true,
+                             outer, context.GetIdentifier("Inner"));
+
+  EXPECT_EQ(Display(inner), "std::Outer::Inner");
+  EXPECT_EQ(BuildDisplayName(inner, /*keep_inline_namespaces=*/true),
+            "std::__1::Outer::Inner");
+}
+
+// A type declared directly in a function has no scopes in its name, but a type
+// nested in a function-local class is qualified by the function (whose
+// enclosing inline namespaces are hidden).
+TEST_F(TypeNameTest, FunctionLocalTypes) {
+  const Namespace *std_ns = context.GetNamespace(context.GetIdentifier("std"),
+                                                 nullptr, /*is_inline=*/false);
+  const Namespace *inline_ns = context.GetNamespace(
+      context.GetIdentifier("__1"), std_ns, /*is_inline=*/true);
+  const FunctionScope *func =
+      context.GetFunctionScope(context.GetIdentifier("func()"), inline_ns);
+  RecordType *local = Record("Local", /*is_cpp_class=*/true, func,
+                             context.GetIdentifier("Local"));
+  RecordType *nested =
+      Record("std::__1::func()::Local::Nested", /*is_cpp_class=*/true, local,
+             context.GetIdentifier("Nested"));
+
+  EXPECT_EQ(Display(local), "Local");
+  EXPECT_EQ(Display(nested), "std::func()::Local::Nested");
+}
+
+// An unnamed type is qualified by the scopes of its declaration context chain.
+// Unlike for a named type, an anonymous namespace is kept as
+// "(anonymous namespace)", and a type declared directly in a function has no
+// scopes at all.
+TEST_F(TypeNameTest, UnnamedTypeScopes) {
+  const Namespace *std_ns = context.GetNamespace(context.GetIdentifier("std"),
+                                                 nullptr, /*is_inline=*/false);
+  const Namespace *inline_ns = context.GetNamespace(
+      context.GetIdentifier("__1"), std_ns, /*is_inline=*/true);
+  const Namespace *anon_ns =
+      context.GetNamespace(context.GetIdentifier(""), nullptr,
+                           /*is_inline=*/false);
+  auto unnamed = [&](const DeclarationContext &ctx, bool is_union = false) {
+    RecordType *record = context.CreateRecordType(
+        ctx, "", /*byte_size=*/8, /*is_cpp_class=*/true, is_union,
+        /*is_class_keyword=*/false, Identifier());
+    context.SetComplete(*record);
+    return record;
+  };
+
+  RecordType *outer = Record("(anonymous namespace)::Outer<int>",
+                             /*is_cpp_class=*/true, anon_ns,
+                             context.GetIdentifier("Outer<int>"));
+  RecordType *in_outer = unnamed(*outer);
+  EXPECT_EQ(Display(in_outer), "(anonymous namespace)::Outer<int>::"
+                               "(unnamed struct)");
+  // An unnamed type nested in an unnamed type.
+  EXPECT_EQ(Display(unnamed(*in_outer, /*is_union=*/true)),
+            "(anonymous namespace)::Outer<int>::(unnamed struct)::"
+            "(unnamed union)");
+
+  const FunctionScope *func =
+      context.GetFunctionScope(context.GetIdentifier("func(int)"), inline_ns);
+  EXPECT_EQ(Display(unnamed(*func)), "(unnamed struct)");
+  RecordType *local = Record("Local", /*is_cpp_class=*/true, func,
+                             context.GetIdentifier("Local"));
+  RecordType *in_local = unnamed(*local);
+  EXPECT_EQ(Display(in_local), "std::func(int)::Local::(unnamed struct)");
+  EXPECT_EQ(Canonical(in_local),
+            "std::__1::func(int)::Local::(unnamed struct)");
+}
+
 // A function type renders in C declarator form, and BuildFunctionName places
 // the caller's declarator between the return type and the parameter list.
 TEST_F(TypeNameTest, FunctionDeclarator) {
