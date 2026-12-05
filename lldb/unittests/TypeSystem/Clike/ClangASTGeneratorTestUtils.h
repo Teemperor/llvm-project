@@ -30,9 +30,9 @@
 
 namespace lldb_private {
 
-/// Owns a standalone clang::ASTContext with builtin types initialized for
-/// x86_64-pc-linux-gnu. Used by tests that exercise ClangTypeConverter without
-/// going through a full expression-evaluation pipeline.
+/// Owns a standalone clang::ASTContext for x86_64-pc-linux-gnu, like the one
+/// ClangASTGenerator::DumpRecords sets up, for testing ClangASTGenerator and
+/// ClangTypeConverter without the expression evaluator.
 class ClangASTGeneratorTestUtils : public testing::Test {
 public:
   SubsystemRAII<FileSystem> subsystems;
