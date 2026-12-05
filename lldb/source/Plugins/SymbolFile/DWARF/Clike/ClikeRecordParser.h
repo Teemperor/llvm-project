@@ -14,6 +14,7 @@
 #include "lldb/lldb-forward.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
 
 #include <cstdint>
 #include <optional>
@@ -25,6 +26,7 @@ namespace lldb_private {
 class TypeSystemClike;
 namespace clike {
 class Builder;
+class ObjCInterfaceType;
 class RecordType;
 class Type;
 } // namespace clike
@@ -51,7 +53,19 @@ public:
                              lldb_private::Type *type,
                              const lldb_private::CompilerType &compiler_type);
 
+  /// Parse the member functions of \p type, which must already have been
+  /// completed via CompleteTypeFromDWARF. Member functions are parsed lazily,
+  /// separate from record completion. Does nothing for non-record types.
+  void CompleteMemberFunctionsFromDWARF(lldb_private::clike::Type &type);
+
 private:
+  /// Add the Objective-C methods of \p iface, from both its child method DIEs
+  /// and the standalone method definitions found via the ObjC-method index.
+  void CompleteObjCMethodsFromDWARF(
+      lldb_private::clike::ObjCInterfaceType &iface,
+      const lldb_private::plugin::dwarf::DWARFDIE &class_die,
+      lldb_private::clike::Builder &ts);
+
   // Helpers of CompleteTypeFromDWARF.
   struct RecordMemberInfo;
   struct FieldLayoutState;
@@ -84,6 +98,13 @@ private:
 
   DWARFASTParserClike &m_parser;
   lldb_private::TypeSystemClike &m_ts;
+
+  /// Maps each record completed via CompleteTypeFromDWARF to its defining DIE
+  /// for CompleteMemberFunctionsFromDWARF. SymbolFileDWARF's forward-decl map
+  /// can't be used as it's erased once completion starts.
+  llvm::DenseMap<lldb_private::clike::Type *,
+                 lldb_private::plugin::dwarf::DWARFDIE>
+      m_record_defining_die;
 };
 
 #endif // LLDB_SOURCE_PLUGINS_SYMBOLFILE_DWARF_CLIKE_CLIKERECORDPARSER_H

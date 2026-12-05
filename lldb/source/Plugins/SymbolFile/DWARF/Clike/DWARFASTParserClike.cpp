@@ -906,3 +906,7 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
     const DWARFDIE &die, Type *type, const CompilerType &compiler_type) {
   return m_record_parser->CompleteTypeFromDWARF(die, type, compiler_type);
 }
+
+void DWARFASTParserClike::CompleteMemberFunctionsFromDWARF(clike::Type &type) {
+  m_record_parser->CompleteMemberFunctionsFromDWARF(type);
+}
