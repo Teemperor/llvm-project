@@ -62,7 +62,8 @@ static std::string GetUnnamedRecordName(bool is_union, bool is_class_keyword,
 RecordType *Context::CreateRecordType(const DeclarationContext &decl_context,
                                       llvm::StringRef name,
                                       std::optional<uint64_t> byte_size,
-                                      bool is_union, bool is_class_keyword,
+                                      bool is_cpp_class, bool is_union,
+                                      bool is_class_keyword,
                                       bool is_anonymous) {
   assert((!is_anonymous || name.empty()) && "anonymous records are unnamed");
   bool is_unnamed = name.empty();
@@ -70,6 +71,10 @@ RecordType *Context::CreateRecordType(const DeclarationContext &decl_context,
       is_unnamed
           ? GetUnnamedRecordName(is_union, is_class_keyword, is_anonymous)
           : name);
+  if (is_cpp_class)
+    return Track(std::make_unique<ClassType>(id, decl_context, byte_size,
+                                             is_union, is_class_keyword,
+                                             is_unnamed, is_anonymous));
   return Track(std::make_unique<StructType>(id, decl_context, byte_size,
                                             is_union, is_class_keyword,
                                             is_unnamed, is_anonymous));
