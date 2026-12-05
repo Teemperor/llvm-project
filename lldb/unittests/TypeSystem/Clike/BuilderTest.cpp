@@ -10,6 +10,7 @@
 #include "Plugins/TypeSystem/Clike/C/EnumType.h"
 #include "Plugins/TypeSystem/Clike/C/FunctionType.h"
 #include "Plugins/TypeSystem/Clike/C/PointerType.h"
+#include "Plugins/TypeSystem/Clike/Cpp/ClassType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
@@ -103,6 +104,27 @@ TEST_F(BuilderTest, AddField) {
   EXPECT_EQ(f->GetName().GetName(), "x");
   EXPECT_EQ(f->GetByteOffset(), 0u);
   EXPECT_EQ(&f->GetType().Get(), int_type.GetOpaqueQualType());
+}
+
+// AddBaseClass only works on a ClassType (only those track base classes);
+// this exercises the mutator that Context::AddBaseClass gates.
+TEST_F(BuilderTest, AddBaseClass) {
+  Builder builder(*ts);
+  CompilerType base =
+      builder.CreateRecordType(builder.GetGlobalScope(), "Base", 4,
+                               /*is_cpp_class=*/true);
+  CompilerType derived =
+      builder.CreateRecordType(builder.GetGlobalScope(), "Derived", 8,
+                               /*is_cpp_class=*/true);
+  auto *derived_class = llvm::cast<ClassType>(
+      static_cast<clike::Type *>(derived.GetOpaqueQualType()));
+
+  builder.AddBaseClass(*derived_class,
+                       static_cast<clike::Type *>(base.GetOpaqueQualType()),
+                       /*byte_offset=*/0);
+  ASSERT_EQ(derived_class->GetNumBaseClasses(), 1u);
+  EXPECT_EQ(&derived_class->GetBaseClassAtIndex(0)->GetType().Get(),
+            base.GetOpaqueQualType());
 }
 
 // A TypeRef always names a type, so the Builder resolves the things debug info
