@@ -47,6 +47,7 @@ class ForwardDeclarationTestCase(TestBase):
             substrs=["(bar)", "(int) a = 1", "(int) b = 2"],
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         self.do_test()
 
@@ -54,6 +55,7 @@ class ForwardDeclarationTestCase(TestBase):
     @skipIfDarwin
     @skipIf(compiler=no_match("clang"))
     @skipIf(compiler_version=["<", "8.0"])
+    @add_test_categories(["typesystem-clike"])
     def test_debug_names(self):
         """Test that we are able to find complete types when using DWARF v5
         accelerator tables"""
