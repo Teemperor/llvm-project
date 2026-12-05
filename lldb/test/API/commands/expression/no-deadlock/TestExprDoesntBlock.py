@@ -11,6 +11,7 @@ from lldbsuite.test import lldbutil
 @requireThreadSupport
 class ExprDoesntDeadlockTestCase(TestBase):
     @add_test_categories(["basic_process"])
+    @add_test_categories(["typesystem-clike"])
     def test_with_run_command(self):
         """Test that expr will time out and allow other threads to run if it blocks."""
         self.build()

@@ -4,6 +4,7 @@ Test thread stepping features in combination with frame select.
 
 
 import lldb
+from lldbsuite.test.decorators import *
 from lldbsuite.test.lldbtest import *
 import lldbsuite.test.lldbutil as lldbutil
 
@@ -24,6 +25,7 @@ class ThreadSteppingTestCase(TestBase):
             "main.c", '// frame select 1, thread step-out while stopped at "c(3)"'
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test_step_out_with_run_command(self):
         """Exercise thread step-out and frame select followed by thread step-out."""
         self.build()
