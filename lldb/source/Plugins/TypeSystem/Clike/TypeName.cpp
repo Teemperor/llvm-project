@@ -67,12 +67,15 @@ static void AppendUnnamedTagNamespacePrefix(const clike::Namespace *ns,
   }
 }
 
-// Append a pointer declarator `sigil` to the name of the type it applies to.
+// Append a pointer/reference declarator `sigil` to the name of the type it
+// applies to.
 static std::string AppendDeclaratorSigil(std::string name,
                                          llvm::StringRef sigil) {
-  // Clang omits the space between a pointer sigil and a following '*' (e.g.
-  // "int **", "void **"), but keeps it after a plain type name ("int *").
-  const bool tight = !name.empty() && name.back() == '*';
+  // Clang omits the space between a pointer/reference sigil and a following
+  // '*' (e.g. "int **", "void **", "int &*"), but keeps it after a plain type
+  // name ("int *").
+  const bool tight =
+      !name.empty() && (name.back() == '*' || name.back() == '&');
   return name + (tight ? "" : " ") + sigil.str();
 }
 
