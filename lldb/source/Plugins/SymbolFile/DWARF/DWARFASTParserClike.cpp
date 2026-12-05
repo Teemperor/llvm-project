@@ -1466,6 +1466,40 @@ DWARFASTParserClike::ResolveReferencedType(const DWARFDIE &referencing_die,
   return TypeSystemClike::GetClikeType(forward.GetOpaqueQualType());
 }
 
+/// Under the Itanium ABI, a virtual base's DW_AT_data_member_location is
+///   DW_OP_dup DW_OP_deref DW_OP_constu N DW_OP_minus DW_OP_deref DW_OP_plus
+/// i.e. the base offset is read from the vtable at -N. Returns N if the
+/// expression has exactly that shape, otherwise nullopt.
+static std::optional<uint64_t>
+ExtractVBaseOffsetOffset(const DWARFDIE &die,
+                         const DWARFFormValue &form_value) {
+  const uint8_t *block = form_value.BlockData();
+  if (!block)
+    return std::nullopt;
+  const uint64_t block_length = form_value.Unsigned();
+  const DWARFDataExtractor &debug_info_data = die.GetData();
+  lldb::offset_t block_offset = block - debug_info_data.GetDataStart();
+  lldb::offset_t end = block_offset + block_length;
+
+  auto next_op = [&](uint8_t expected) {
+    return block_offset < end &&
+           debug_info_data.GetU8(&block_offset) == expected;
+  };
+
+  if (!next_op(DW_OP_dup) || !next_op(DW_OP_deref))
+    return std::nullopt;
+  if (block_offset >= end ||
+      debug_info_data.GetU8(&block_offset) != DW_OP_constu)
+    return std::nullopt;
+  uint64_t n = debug_info_data.GetULEB128(&block_offset);
+  if (!next_op(DW_OP_minus) || !next_op(DW_OP_deref) || !next_op(DW_OP_plus))
+    return std::nullopt;
+  // The expression must end here (no trailing opcodes) to match exactly.
+  if (block_offset != end)
+    return std::nullopt;
+  return n;
+}
+
 /// A member or nested type of a record DIE, along with the DWARF reference to
 /// its type.
 struct DWARFASTParserClike::RecordMemberInfo {
@@ -1477,6 +1511,12 @@ struct DWARFASTParserClike::RecordMemberInfo {
   uint32_t bit_size = 0; // DW_AT_bit_size of a bitfield member (0 if none).
   // DW_AT_data_bit_offset of a bitfield member, or UINT64_MAX if absent.
   uint64_t data_bit_offset = UINT64_MAX;
+  // For a base class: true if it is a virtual base (DW_AT_virtuality).
+  bool is_virtual = false;
+  // For a virtual base: the vtable-pointer-relative byte offset extracted
+  // from its DW_AT_data_member_location expression (see BaseClass), if
+  // recognized.
+  std::optional<uint64_t> vbase_offset_offset = std::nullopt;
 };
 
 /// The children of a record DIE, as collected by ParseRecordChildren.
@@ -1485,10 +1525,8 @@ struct DWARFASTParserClike::RecordChildren {
   // The bit offset just past the skipped artificial vtable pointer, so no
   // padding is synthesized between it and the first bitfield.
   uint64_t vtable_ptr_end_bits = 0;
-  // True if this record is a polymorphic C++ class: it has an artificial
-  // `_vptr$` member (a direct vtable pointer). Recorded eagerly here (during
-  // completion) so C++ dynamic-type detection does not have to force lazy
-  // member-function parsing (see ClassType::IsPolymorphic).
+  // True if the record has a vtable pointer or a virtual base. Recorded during
+  // completion so dynamic-type detection doesn't force member function parsing.
   bool has_vtable = false;
 };
 
@@ -1575,15 +1613,34 @@ void DWARFASTParserClike::ParseDataMember(const DWARFDIE &die,
        data_bit_offset.value_or(UINT64_MAX)});
 }
 
-void DWARFASTParserClike::ParseBaseClass(
-    const DWARFDIE &die, std::vector<RecordMemberInfo> &members) {
-  members.push_back(
+void DWARFASTParserClike::ParseBaseClass(const DWARFDIE &die,
+                                         RecordChildren &children) {
+  // A virtual base's DW_AT_data_member_location is an expression, not a
+  // constant, so the byte offset read below is meaningless for it. The record
+  // layout supplies the real offset.
+  const bool base_is_virtual =
+      die.GetAttributeValueAsUnsigned(DW_AT_virtuality, 0) != 0;
+  // For a virtual base, recover the vtable-pointer-relative offset from its
+  // location expression so a live object can be walked to it later.
+  std::optional<uint64_t> vbase_offset_offset;
+  if (base_is_virtual) {
+    if (std::optional<DWARFFormValue> loc =
+            die.find(DW_AT_data_member_location))
+      vbase_offset_offset = ExtractVBaseOffsetOffset(die, *loc);
+  }
+  children.members.push_back(
       {RecordMemberInfo::Kind::Base, /*name=*/{},
        die.GetAttributeValueAsUnsigned(DW_AT_data_member_location, 0), die,
        die.GetAttributeValueAsReferenceDIE(DW_AT_type)});
+  children.members.back().is_virtual = base_is_virtual;
+  children.members.back().vbase_offset_offset = vbase_offset_offset;
+  // A virtual base is reached through the vtable (its offset lives in the
+  // vtable), so the class is polymorphic.
+  if (base_is_virtual)
+    children.has_vtable = true;
 }
 
-/// Collect the superclass and members of the record \p die in declaration
+/// Collect the base classes and members of the record \p die in declaration
 /// order, along with the DWARF reference to each one's type. Only the
 /// (heavier) type resolution in ResolveMemberTypes is structured to be spread
 /// out; this DWARF traversal is not.
@@ -1595,10 +1652,10 @@ DWARFASTParserClike::ParseRecordChildren(const DWARFDIE &die,
   for (DWARFDIE child : die.children()) {
     const dw_tag_t tag = child.Tag();
     if (tag == DW_TAG_inheritance) {
-      // An ObjC interface records its single superclass as a
-      // DW_TAG_inheritance (integrated via SetObjCSuperClass).
-      if (llvm::isa<clike::ObjCInterfaceType>(record))
-        ParseBaseClass(child, members);
+      // Base classes exist on C++ class types; an ObjC interface records its
+      // single superclass the same way (integrated via SetObjCSuperClass).
+      if (llvm::isa<clike::ClassType, clike::ObjCInterfaceType>(record))
+        ParseBaseClass(child, children);
     } else if (tag == DW_TAG_member) {
       ParseDataMember(child, children);
     } else if (tag == DW_TAG_typedef || tag == DW_TAG_template_alias ||
@@ -1638,19 +1695,64 @@ std::vector<clike::Type *> DWARFASTParserClike::ResolveMemberTypes(
   return member_types;
 }
 
-/// The known-occupied leading prefix of the record: every base's own
-/// fully-known real extent, [byte_offset, byte_offset + byte_size). Bails
-/// (returns nullopt) if a base's size can't be determined (an
-/// incomplete/lazily-unresolved record): such a base could in principle
-/// occupy more than is currently visible, and trusting a too-small extent
-/// risks synthesizing padding that overlaps the base's storage.
+/// An incomplete base doesn't know whether it is polymorphic yet, so complete
+/// it first. This recurses into CompleteTypeFromDWARF on the same thread, so
+/// it re-enters the Module mutex rather than deadlocking on it.
+bool DWARFASTParserClike::CompleteAndCheckPolymorphic(clike::Type *base) {
+  if (!base)
+    return false;
+  m_ts.CompleteTypeAssumingWriteLocked(base);
+  return base->IsPolymorphic();
+}
+
+/// True if any direct base class is itself a polymorphic C++ class -- i.e.
+/// this class is dynamic (dynamic_cast-able etc.) because it inherits
+/// virtual functions, regardless of whether that base's vtable pointer ends
+/// up shared with this record (see HasNearlyEmptyPolymorphicBase).
+bool DWARFASTParserClike::InheritsPolymorphicBase(
+    llvm::ArrayRef<RecordMemberInfo> members,
+    llvm::ArrayRef<clike::Type *> member_types) {
+  for (size_t i = 0; i < members.size(); ++i)
+    if (members[i].kind == RecordMemberInfo::Kind::Base &&
+        CompleteAndCheckPolymorphic(member_types[i]))
+      return true;
+  return false;
+}
+
+/// True if a direct base is polymorphic and nearly empty (no larger than a
+/// pointer). Under the Itanium ABI such a base is the primary base and shares
+/// its vtable pointer at offset 0, so clang omits this record's `_vptr$`
+/// member. Larger primary bases aren't handled as their extent is less clear.
+bool DWARFASTParserClike::HasNearlyEmptyPolymorphicBase(
+    llvm::ArrayRef<RecordMemberInfo> members,
+    llvm::ArrayRef<clike::Type *> member_types, uint64_t ptr_bits) {
+  for (size_t i = 0; i < members.size(); ++i) {
+    const RecordMemberInfo &member = members[i];
+    if (member.kind != RecordMemberInfo::Kind::Base)
+      continue;
+    clike::Type *base = member_types[i];
+    if (!CompleteAndCheckPolymorphic(base))
+      continue;
+    uint64_t base_bits = base->GetByteSize().value_or(0) * 8;
+    if (base_bits == 0 || base_bits > ptr_bits)
+      continue;
+    return true;
+  }
+  return false;
+}
+
+/// The end in bits of the furthest non-virtual base, using each base's full
+/// size. Tail-padding reuse can't make a base extend past its own size, so
+/// this is a safe upper bound. Returns nullopt if there is no non-virtual base
+/// or a base's size is unknown, as it might then occupy more.
 std::optional<uint64_t> DWARFASTParserClike::GetBasesExtentInBits(
     llvm::ArrayRef<RecordMemberInfo> members,
     llvm::ArrayRef<clike::Type *> member_types) {
   uint64_t bases_extent_bits = 0;
+  bool have_nonvirtual_base = false;
   for (size_t i = 0; i < members.size(); ++i) {
     const RecordMemberInfo &member = members[i];
-    if (member.kind != RecordMemberInfo::Kind::Base)
+    if (member.kind != RecordMemberInfo::Kind::Base || member.is_virtual)
       continue;
     clike::Type *base = member_types[i];
     if (base)
@@ -1659,22 +1761,19 @@ std::optional<uint64_t> DWARFASTParserClike::GetBasesExtentInBits(
         base ? base->GetByteSize() : std::nullopt;
     if (!base_byte_size)
       return std::nullopt;
+    have_nonvirtual_base = true;
     bases_extent_bits = std::max(bases_extent_bits,
                                  member.byte_offset * 8 + *base_byte_size * 8);
   }
+  if (!have_nonvirtual_base)
+    return std::nullopt;
   return bases_extent_bits;
 }
 
-/// Whether it is safe to synthesize padding to fill the gap immediately
-/// before this record's first own field: true when there is no base, or once
-/// every base's real storage is confirmed to lie entirely within the extent
-/// computed by GetBasesExtentInBits. Otherwise a base's own data could sit
-/// anywhere in the apparent "gap" before the first field.
-///
-/// The bases (if their extent is known) act as the previous (non-bitfield)
-/// field so the space they occupy is not mistaken for a gap that needs a
-/// synthetic unnamed bitfield, so \p leading_extent_bits is extended to cover
-/// them.
+/// Whether padding may be synthesized before the first field of a record with
+/// bases: only if every non-virtual base lies within \p leading_extent_bits
+/// (possibly enlarged via GetBasesExtentInBits), else it could overlap a base.
+/// Virtual bases have no fixed offset in the object prefix and are ignored.
 bool DWARFASTParserClike::CanPadBeforeFirstField(
     llvm::ArrayRef<RecordMemberInfo> members,
     llvm::ArrayRef<clike::Type *> member_types, uint64_t &leading_extent_bits) {
@@ -1683,11 +1782,24 @@ bool DWARFASTParserClike::CanPadBeforeFirstField(
   });
   if (!have_base)
     return true;
-  std::optional<uint64_t> bases_extent =
-      GetBasesExtentInBits(members, member_types);
-  if (!bases_extent)
+  if (std::optional<uint64_t> bases_extent =
+          GetBasesExtentInBits(members, member_types)) {
+    leading_extent_bits = std::max(leading_extent_bits, *bases_extent);
+    return true;
+  }
+  if (leading_extent_bits == 0)
     return false;
-  leading_extent_bits = std::max(leading_extent_bits, *bases_extent);
+  for (size_t i = 0; i < members.size(); ++i) {
+    const RecordMemberInfo &member = members[i];
+    if (member.kind != RecordMemberInfo::Kind::Base || member.is_virtual)
+      continue;
+    clike::Type *base = member_types[i];
+    if (base)
+      m_ts.CompleteTypeAssumingWriteLocked(base);
+    uint64_t base_bits = base ? base->GetByteSize().value_or(0) * 8 : 0;
+    if (member.byte_offset * 8 + base_bits > leading_extent_bits)
+      return false;
+  }
   return true;
 }
 
@@ -1759,11 +1871,9 @@ void DWARFASTParserClike::AddRecordField(clike::Builder &ts,
     uint64_t gap_start = layout.last_field_end;
 
     const bool this_is_first_field = !layout.seen_field;
-    // Suppress synthesizing padding for the very first field when the record
-    // has a base whose real storage might not be fully accounted for (see
-    // CanPadBeforeFirstField). Once every base's storage is confirmed to lie
-    // entirely within the known extent, the gap past it is a genuine,
-    // computable hole and is filled like any other.
+    // Don't pad before the first field unless CanPadBeforeFirstField confirmed
+    // that the bases' storage is accounted for, as a base's tail padding may
+    // be reused there.
     if (abs_bit_offset > gap_start &&
         !(this_is_first_field && !layout.can_pad_before_first_field))
       AddPaddingBitfields(ts, record, layout.padding_type, gap_start,
@@ -1802,6 +1912,9 @@ void DWARFASTParserClike::AddRecordMember(clike::Builder &ts,
     if (auto *objc_interface =
             llvm::dyn_cast<clike::ObjCInterfaceType>(&record))
       ts.SetObjCSuperClass(*objc_interface, member_type);
+    else if (auto *clike_class = llvm::dyn_cast<clike::ClassType>(&record))
+      ts.AddBaseClass(*clike_class, member_type, member.byte_offset,
+                      member.is_virtual, member.vbase_offset_offset);
     break;
   case RecordMemberInfo::Kind::NestedType:
     if (member_type)
@@ -1869,16 +1982,26 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
       ts.SetRecordArgPassingKind(*record, *kind);
   }
 
-  // C++-only information is only stored on ClassType.
+  // C++-only information (base classes) is only stored on ClassType.
   auto *clike_class = llvm::dyn_cast<clike::ClassType>(record);
 
   RecordChildren children = ParseRecordChildren(die, *record);
   std::vector<RecordMemberInfo> &members = children.members;
   std::vector<clike::Type *> member_types = ResolveMemberTypes(members);
 
-  // Integrate the resolved superclass and members into the record, in
+  // Integrate the resolved base classes and members into the record, in
   // declaration order.
   clike::Builder ts(m_ts);
+
+  // Recognize an *implicit* vtable pointer shared with a nearly empty primary
+  // base (see HasNearlyEmptyPolymorphicBase).
+  if (children.vtable_ptr_end_bits == 0 && clike_class) {
+    const uint64_t ptr_bits = die.GetCU()->GetAddressByteSize() * 8;
+    if (HasNearlyEmptyPolymorphicBase(members, member_types, ptr_bits)) {
+      children.vtable_ptr_end_bits = ptr_bits;
+      children.has_vtable = true;
+    }
+  }
 
   FieldLayoutState layout;
   // If a vtable pointer was skipped, treat it as the previous (non-bitfield)
@@ -1895,11 +2018,15 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
   for (size_t i = 0; i < members.size(); ++i)
     AddRecordMember(ts, *record, members[i], member_types[i], layout);
 
-  // Mark the class polymorphic if it has its own vtable pointer. Recorded
-  // eagerly so C++ dynamic-type detection (IsPossibleDynamicType) works without
-  // forcing lazy member-function parsing (see ClassType::IsPolymorphic).
-  if (clike_class && children.has_vtable)
-    ts.SetRecordPolymorphic(*clike_class);
+  // Also polymorphic if it inherits from a polymorphic base, even if that
+  // base's vtable pointer isn't shared with this record. Recorded now so
+  // dynamic-type detection doesn't force member function parsing.
+  if (clike_class) {
+    if (!children.has_vtable)
+      children.has_vtable = InheritsPolymorphicBase(members, member_types);
+    if (children.has_vtable)
+      ts.SetRecordPolymorphic(*clike_class);
+  }
 
   return true;
 }
