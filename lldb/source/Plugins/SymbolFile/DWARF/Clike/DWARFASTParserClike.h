@@ -14,6 +14,8 @@
 
 #include "lldb/Utility/ConstString.h"
 
+#include "llvm/ADT/DenseMap.h"
+
 #include <memory>
 #include <mutex>
 
@@ -60,6 +62,11 @@ public:
       const lldb_private::plugin::dwarf::DWARFDIE &die,
       lldb_private::Type *type,
       const lldb_private::CompilerType &compiler_type) override;
+
+  /// Parse the member functions of \p type, which must already have been
+  /// completed via CompleteTypeFromDWARF. Member functions are parsed lazily,
+  /// separate from record completion. Does nothing for non-record types.
+  void CompleteMemberFunctionsFromDWARF(lldb_private::clike::Type &type);
 
   lldb_private::CompilerDecl GetDeclForUIDFromDWARF(
       const lldb_private::plugin::dwarf::DWARFDIE &die) override {
