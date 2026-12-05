@@ -23,6 +23,7 @@ class ChangeProcessGroupTestCase(TestBase):
     @expectedFailureNetBSD
     @skipIftvOS  # fork not available on tvOS.
     @skipIfwatchOS  # fork not available on watchOS.
+    @add_test_categories(["typesystem-clike"])
     def test_setpgid(self):
         self.build()
         exe = self.getBuildArtifact("a.out")
