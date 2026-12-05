@@ -6,6 +6,7 @@ from lldbsuite.test import lldbutil
 
 @requireExpressionEvaluation
 class TestCase(TestBase):
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         self.build()
         self.createTestTarget()
