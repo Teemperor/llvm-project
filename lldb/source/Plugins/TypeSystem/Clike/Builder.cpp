@@ -234,6 +234,14 @@ void Builder::AddField(clike::RecordType &record, clike::Identifier name,
                             bitfield_bit_size, bitfield_bit_offset);
 }
 
+void Builder::AddBaseClass(clike::ClassType &record, clike::Type *type,
+                           uint64_t byte_offset, bool is_virtual,
+                           std::optional<uint64_t> vbase_offset_offset) {
+  if (std::optional<TypeRef> base = ToTypeRef(type))
+    m_ts.m_context.AddBaseClass(record, *base, byte_offset, is_virtual,
+                                vbase_offset_offset);
+}
+
 void Builder::SetRecordPolymorphic(clike::ClassType &record) {
   m_ts.m_context.SetPolymorphic(record);
 }

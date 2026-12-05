@@ -130,3 +130,35 @@ TEST(ClikeTypesTest, ContextCreatedTypes) {
   EXPECT_TRUE(llvm::isa<RecordType>(record));
   EXPECT_FALSE(llvm::isa<ClassType>(record));
 }
+
+// A C++ record is created as a ClassType that can carry base classes, while
+// still being a RecordType (and thus aggregate) like a plain struct.
+TEST(ClikeTypesTest, ClassTypeBaseClasses) {
+  Context context(llvm::cantFail(
+      LanguageOpts::Create(llvm::Triple("x86_64-pc-linux-gnu"))));
+
+  Type *base = context.CreateRecordType(context.GetGlobalScope(), "Base",
+                                        /*byte_size=*/8,
+                                        /*is_cpp_class=*/true);
+  Type *derived = context.CreateRecordType(context.GetGlobalScope(), "Derived",
+                                           /*byte_size=*/16,
+                                           /*is_cpp_class=*/true);
+
+  ASSERT_NE(base, nullptr);
+  ASSERT_NE(derived, nullptr);
+
+  EXPECT_TRUE(llvm::isa<RecordType>(derived));
+  ClassType *as_class = llvm::dyn_cast<ClassType>(derived);
+  ASSERT_NE(as_class, nullptr);
+  EXPECT_FALSE(llvm::isa<StructType>(derived));
+
+  EXPECT_EQ(as_class->GetNumBaseClasses(), 0u);
+  // Base classes are added through the Context (the gated mutation entry
+  // point); ClassType::AddBaseClass itself is private.
+  context.AddBaseClass(*as_class, TypeRef(*base), /*byte_offset=*/0);
+  ASSERT_EQ(as_class->GetNumBaseClasses(), 1u);
+  const BaseClass *b = as_class->GetBaseClassAtIndex(0);
+  ASSERT_NE(b, nullptr);
+  EXPECT_EQ(&b->GetType().Get(), base);
+  EXPECT_EQ(b->GetByteOffset(), 0u);
+}

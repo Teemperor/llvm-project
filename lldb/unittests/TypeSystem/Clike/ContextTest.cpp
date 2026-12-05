@@ -187,9 +187,24 @@ TEST_F(ContextTest, RecordAlignmentFromMembers) {
   EXPECT_EQ(empty->GetAlignmentInBits(), 8u);
 }
 
-// A polymorphic C++ class is at least aligned like its vtable pointer.
+// A C++ class is also at least aligned like its base classes and, if it is
+// polymorphic, like its vtable pointer.
 TEST_F(ContextTest, ClassAlignment) {
   Type *c = context.GetBuiltinType(BuiltinKind::Char);
+  Type *ld = context.GetBuiltinType(BuiltinKind::LongDouble);
+
+  auto *base = llvm::cast<ClassType>(context.CreateRecordType(
+      context.GetGlobalScope(), "Base", /*byte_size=*/16,
+      /*is_cpp_class=*/true));
+  context.AddField(*base, context.GetIdentifier("ld"), TypeRef(*ld), 0);
+  context.SetComplete(*base);
+  auto *derived = llvm::cast<ClassType>(context.CreateRecordType(
+      context.GetGlobalScope(), "Derived", /*byte_size=*/32,
+      /*is_cpp_class=*/true));
+  context.AddBaseClass(*derived, TypeRef(*base), 0);
+  context.AddField(*derived, context.GetIdentifier("c"), TypeRef(*c), 16);
+  context.SetComplete(*derived);
+  EXPECT_EQ(derived->GetAlignmentInBits(), 128u);
 
   auto *dynamic = llvm::cast<ClassType>(context.CreateRecordType(
       context.GetGlobalScope(), "Dynamic", /*byte_size=*/16,
