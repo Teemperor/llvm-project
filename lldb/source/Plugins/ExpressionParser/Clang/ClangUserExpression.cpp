@@ -1064,8 +1064,46 @@ ClangUserExpression::ClangUserExpressionHelper::ASTTransformer(
 }
 
 void ClangUserExpression::ClangUserExpressionHelper::CommitPersistentDecls() {
-  if (m_result_synthesizer_up) {
+  if (!m_result_synthesizer_up)
+    return;
+
+  ExpressionDeclMap *decl_map = m_expr_decl_map_up.get();
+  bool is_clike_decl_map = decl_map && decl_map->IsClikeDeclMap();
+
+  // ClikeExpressionDeclMap never consults deported decls. Each TypeSystemClike
+  // expression gets a fresh clang::ASTContext, so persistent decls are
+  // remembered as context-independent CompilerTypes and regenerated on lookup.
+  if (!is_clike_decl_map) {
     m_result_synthesizer_up->CommitPersistentDecls();
+    return;
+  }
+
+  auto *state =
+      m_target.GetPersistentExpressionStateForLanguage(lldb::eLanguageTypeC);
+  if (!state)
+    return;
+  auto *persistent_vars = llvm::cast<ClangPersistentVariables>(state);
+
+  // Only a `$`-prefixed TypeDecl is recorded as a persistent decl (see
+  // MaybeRecordPersistentType). Round-trip it into a persistent CompilerType,
+  // surfaced later via LookupPersistentType, matching TypeSystemClang's `$foo`
+  // behavior.
+  for (clang::NamedDecl *decl : m_result_synthesizer_up->GetPersistentDecls()) {
+    auto *type_decl = llvm::dyn_cast<clang::TypeDecl>(decl);
+    if (!type_decl)
+      continue;
+    // A bare forward declaration (e.g. `struct $foo;` with no definition) has
+    // nothing usable to convert; only a defined tag or a typedef can round
+    // -trip through ClangTypeConverter.
+    if (const auto *tag_decl = llvm::dyn_cast<clang::TagDecl>(type_decl);
+        tag_decl && !tag_decl->getDefinition())
+      continue;
+    clang::QualType qt =
+        m_result_synthesizer_up->GetASTContext().getTypeDeclType(type_decl);
+    CompilerType clike_type = decl_map->WrapType(qt);
+    if (!clike_type)
+      continue;
+    persistent_vars->RegisterPersistentType(decl->getName(), clike_type);
   }
 }
 
