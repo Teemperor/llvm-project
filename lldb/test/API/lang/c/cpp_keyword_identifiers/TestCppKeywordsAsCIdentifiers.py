@@ -8,6 +8,7 @@ class TestCase(TestBase):
     # FIXME: Clang on Windows somehow thinks static_assert is a C keyword.
     @skipIfWindows
     @no_debug_info_test
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         self.build()
         lldbutil.run_to_source_breakpoint(
