@@ -295,8 +295,23 @@ TypeSP DWARFASTParserClike::ParseUnspecifiedType(const DWARFDIE &die) {
 }
 
 std::string DWARFASTParserClike::GetDIEClassTemplateParams(DWARFDIE die) {
-  // Class templates aren't modeled yet.
-  return {};
+  if (DWARFDIE signature_die = die.GetReferencedDIE(DW_AT_signature))
+    die = signature_die;
+
+  // If the name already carries the template arguments (e.g. "Wrapper<int>"),
+  // don't reconstruct and duplicate them.
+  const char *name = die.GetName();
+  if (name && llvm::StringRef(name).contains('<'))
+    return {};
+
+  // Reconstruct the "<...>" suffix from the DW_TAG_template_{type,value}_-
+  // parameter children. This covers both type parameters (e.g. "int") and
+  // non-type/value parameters (e.g. "3").
+  std::string params;
+  llvm::raw_string_ostream os(params);
+  llvm::DWARFTypePrinter<DWARFDIE>(os).appendAndTerminateTemplateParameters(
+      die);
+  return params;
 }
 
 /// Follow DW_AT_abstract_origin/DW_AT_specification from a DW_TAG_subprogram
@@ -1231,6 +1246,22 @@ static llvm::APSInt ExtractConstValue(const DWARFFormValue &form_value,
   return llvm::APSInt(value, !is_signed);
 }
 
+/// Read the DW_AT_const_value \p form_value with the width and signedness of
+/// \p type (a 64-bit signed value if the type is unknown).
+static llvm::APSInt ExtractConstValue(const DWARFFormValue &form_value,
+                                      const clike::Type *type) {
+  uint64_t bit_width = 64;
+  bool is_signed = true;
+  if (type) {
+    const clike::Type *desugared = type->Desugar();
+    if (std::optional<uint64_t> byte_size = desugared->GetByteSize();
+        byte_size && *byte_size)
+      bit_width = *byte_size * 8;
+    is_signed = desugared->GetEncoding() == lldb::eEncodingSint;
+  }
+  return ExtractConstValue(form_value, bit_width, is_signed);
+}
+
 TypeSP DWARFASTParserClike::ParseEnum(const DWARFDIE &die) {
   // Like a record (see ParseStructureType), an enum that is only declared
   // inside a DW_TAG_module has its enumerators in the module's DWARF.
@@ -1526,7 +1557,14 @@ ExtractVBaseOffsetOffset(const DWARFDIE &die,
 /// A member or nested type of a record DIE, along with the DWARF reference to
 /// its type.
 struct DWARFASTParserClike::RecordMemberInfo {
-  enum class Kind { Field, Base, NestedType } kind;
+  enum class Kind {
+    Field,
+    Base,
+    TemplateType,
+    TemplateValue,
+    TemplateTemplate,
+    NestedType
+  } kind;
   llvm::StringRef name; // Field/nested-type name; else empty.
   uint64_t byte_offset = 0;
   DWARFDIE referencing_die;
@@ -1534,12 +1572,16 @@ struct DWARFASTParserClike::RecordMemberInfo {
   uint32_t bit_size = 0; // DW_AT_bit_size of a bitfield member (0 if none).
   // DW_AT_data_bit_offset of a bitfield member, or UINT64_MAX if absent.
   uint64_t data_bit_offset = UINT64_MAX;
+  // For a template argument: true if it was defaulted (DW_AT_default_value).
+  bool is_default = false;
   // For a base class: true if it is a virtual base (DW_AT_virtuality).
   bool is_virtual = false;
   // For a virtual base: the vtable-pointer-relative byte offset extracted
   // from its DW_AT_data_member_location expression (see BaseClass), if
   // recognized.
   std::optional<uint64_t> vbase_offset_offset = std::nullopt;
+  // For a non-type template argument: its DW_AT_const_value, if present.
+  std::optional<DWARFFormValue> const_value = std::nullopt;
 };
 
 /// The children of a record DIE, as collected by ParseRecordChildren.
@@ -1551,6 +1593,10 @@ struct DWARFASTParserClike::RecordChildren {
   // True if the record has a vtable pointer or a virtual base. Recorded during
   // completion so dynamic-type detection doesn't force member function parsing.
   bool has_vtable = false;
+  // True if any template-parameter DIE was seen. An instantiation over an
+  // empty pack (e.g. `TypePack<>`) has no argument DIEs but must still print
+  // its `<>`.
+  bool is_template = false;
 };
 
 /// Compilers omit unnamed bitfields from DWARF. To make the gaps between
@@ -1661,10 +1707,37 @@ void DWARFASTParserClike::ParseBaseClass(const DWARFDIE &die,
     children.has_vtable = true;
 }
 
-/// Collect the base classes and members of the record \p die in declaration
-/// order, along with the DWARF reference to each one's type. Only the
-/// (heavier) type resolution in ResolveMemberTypes is structured to be spread
-/// out; this DWARF traversal is not.
+/// Add the template argument described by a DW_TAG_template_{type,value}_-
+/// parameter DIE.
+void DWARFASTParserClike::ParseTemplateParameter(
+    const DWARFDIE &param, std::vector<RecordMemberInfo> &members) {
+  if (param.Tag() == DW_TAG_template_type_parameter) {
+    members.push_back({RecordMemberInfo::Kind::TemplateType, param.GetName(),
+                       /*byte_offset=*/0, param,
+                       param.GetAttributeValueAsReferenceDIE(DW_AT_type)});
+  } else if (param.Tag() == DW_TAG_GNU_template_template_param) {
+    // A template-template argument (e.g. the `T1` in `C<float, T1>`). It is
+    // not a modeled type; only its spelling (DW_AT_GNU_template_name) is kept
+    // so the instantiation's name can be reconstructed.
+    const char *template_name =
+        param.GetAttributeValueAsString(DW_AT_GNU_template_name, nullptr);
+    members.push_back({RecordMemberInfo::Kind::TemplateTemplate,
+                       llvm::StringRef(template_name ? template_name : ""),
+                       /*byte_offset=*/0, param, DWARFDIE()});
+  } else {
+    members.push_back({RecordMemberInfo::Kind::TemplateValue, param.GetName(),
+                       /*byte_offset=*/0,
+                       param,
+                       param.GetAttributeValueAsReferenceDIE(DW_AT_type)});
+    members.back().const_value = param.find(DW_AT_const_value);
+  }
+  members.back().is_default =
+      param.GetAttributeValueAsUnsigned(DW_AT_default_value, 0) != 0;
+}
+
+/// Collect the base classes, members and template arguments of the record
+/// \p die in declaration order, along with the DWARF reference to each one's
+/// type.
 DWARFASTParserClike::RecordChildren
 DWARFASTParserClike::ParseRecordChildren(const DWARFDIE &die,
                                          const clike::RecordType &record) {
@@ -1679,6 +1752,20 @@ DWARFASTParserClike::ParseRecordChildren(const DWARFDIE &die,
         ParseBaseClass(child, children);
     } else if (tag == DW_TAG_member) {
       ParseDataMember(child, children);
+    } else if (tag == DW_TAG_template_type_parameter ||
+               tag == DW_TAG_template_value_parameter ||
+               tag == DW_TAG_GNU_template_template_param) {
+      children.is_template = true;
+      ParseTemplateParameter(child, members);
+    } else if (tag == DW_TAG_GNU_template_parameter_pack) {
+      // A variadic parameter pack has one template parameter child per
+      // expanded argument. Even an empty pack marks a template instantiation.
+      children.is_template = true;
+      for (DWARFDIE pack_param : child.children())
+        if (pack_param.Tag() == DW_TAG_template_type_parameter ||
+            pack_param.Tag() == DW_TAG_template_value_parameter ||
+            pack_param.Tag() == DW_TAG_GNU_template_template_param)
+          ParseTemplateParameter(pack_param, members);
     } else if (tag == DW_TAG_typedef || tag == DW_TAG_template_alias ||
                tag == DW_TAG_structure_type || tag == DW_TAG_class_type ||
                tag == DW_TAG_union_type || tag == DW_TAG_enumeration_type) {
@@ -1917,6 +2004,27 @@ void DWARFASTParserClike::AddRecordMember(clike::Builder &ts,
       ts.AddBaseClass(*clike_class, *member_type, member.byte_offset,
                       member.is_virtual, member.vbase_offset_offset);
     break;
+  case RecordMemberInfo::Kind::TemplateType:
+    // Template arguments and template-template arguments are C++-only; they
+    // only ever appear on a ClassType.
+    if (auto *clike_class = llvm::dyn_cast<clike::ClassType>(&record))
+      ts.AddTemplateArgument(*clike_class, lldb::eTemplateArgumentKindType,
+                             member_type, llvm::APSInt(), member.is_default);
+    break;
+  case RecordMemberInfo::Kind::TemplateValue:
+    if (auto *clike_class = llvm::dyn_cast<clike::ClassType>(&record))
+      ts.AddTemplateArgument(
+          *clike_class, lldb::eTemplateArgumentKindIntegral, member_type,
+          member.const_value
+              ? ExtractConstValue(*member.const_value, member_type)
+              : llvm::APSInt::get(0),
+          member.is_default);
+    break;
+  case RecordMemberInfo::Kind::TemplateTemplate:
+    if (auto *clike_class = llvm::dyn_cast<clike::ClassType>(&record))
+      ts.AddTemplateTemplateArgument(*clike_class, member.name,
+                                     member.is_default);
+    break;
   case RecordMemberInfo::Kind::NestedType:
     if (member_type)
       ts.AddNestedType(record, ts.GetIdentifier(member.name), *member_type);
@@ -1989,9 +2097,14 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
   std::vector<RecordMemberInfo> &members = children.members;
   std::vector<clike::Type *> member_types = ResolveMemberTypes(members);
 
-  // Integrate the resolved base classes and members into the record, in
-  // declaration order.
+  // Integrate the resolved base classes, members and template arguments into
+  // the record, in declaration order.
   clike::Builder ts(m_ts);
+
+  // Record whether this is a class-template instantiation (see `is_template`).
+  // Only a C++ class can be one, so this is routed through the ClassType.
+  if (children.is_template && clike_class)
+    ts.SetRecordTemplateInstantiation(*clike_class);
 
   // Recognize an *implicit* vtable pointer shared with a nearly empty primary
   // base (see HasNearlyEmptyPolymorphicBase).
