@@ -108,6 +108,12 @@ private:
   LookupPersistentVariable(const clang::DeclContext *dc, ConstString name,
                            llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
+  /// Fallback for a `$`-prefixed name that isn't a persistent variable: if it
+  /// names a register (e.g. `$pc`), create a VarDecl of a matching builtin
+  /// type bound to it. Mirrors ClangExpressionDeclMap::AddOneRegister.
+  bool LookupRegister(const clang::DeclContext *dc, ConstString name,
+                      llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
   /// Create the synthetic `$__lldb_local_vars` namespace.
   clang::NamedDecl *
   CreateLocalVarsNamespace(const clang::DeclContext *dc,
