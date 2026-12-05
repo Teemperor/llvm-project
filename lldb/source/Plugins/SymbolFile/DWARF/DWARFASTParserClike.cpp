@@ -22,6 +22,7 @@
 #include "Plugins/TypeSystem/Clike/C/EnumType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
 #include "Plugins/TypeSystem/Clike/Cpp/Namespace.h"
+#include "Plugins/TypeSystem/Clike/ObjC/Interface.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
@@ -670,8 +671,8 @@ TypeSP DWARFASTParserClike::ParseStructureType(const DWARFDIE &die) {
       die.GetAttributeValueAsOptionalUnsigned(DW_AT_byte_size);
 
   // An Objective-C class (`@interface`) carries DW_AT_APPLE_runtime_class. It
-  // is modeled by a dedicated ObjCInterfaceType (ivars are added as fields)
-  // rather than a C/C++ record.
+  // is modeled by a dedicated ObjCInterfaceType (ivars are added as fields, the
+  // superclass as its one base class) rather than a C/C++ record.
   const bool is_objc_class =
       die.GetAttributeValueAsOptionalUnsigned(DW_AT_APPLE_runtime_class)
           .has_value();
@@ -1355,11 +1356,14 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
     }
   }
 
-  // Collect the members in declaration order, along with the DWARF reference
-  // to each one's type. Only the (heavier) type resolution below is structured
-  // to be spread out; this DWARF traversal is not.
+  // An Objective-C class stores its (single) superclass separately.
+  auto *objc_interface = llvm::dyn_cast<clike::ObjCInterfaceType>(record);
+
+  // Collect the superclass and members in declaration order, along with the
+  // DWARF reference to each one's type. Only the (heavier) type resolution
+  // below is structured to be spread out; this DWARF traversal is not.
   struct MemberInfo {
-    enum class Kind { Field, NestedType } kind;
+    enum class Kind { Field, Base, NestedType } kind;
     llvm::StringRef name; // Field/nested-type name; else empty.
     uint64_t byte_offset = 0;
     DWARFDIE referencing_die;
@@ -1372,7 +1376,16 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
 
   for (DWARFDIE child : die.children()) {
     const dw_tag_t tag = child.Tag();
-    if (tag == DW_TAG_member) {
+    if (tag == DW_TAG_inheritance) {
+      // An ObjC interface records its single superclass as a
+      // DW_TAG_inheritance (integrated via SetObjCSuperClass).
+      if (!objc_interface)
+        continue;
+      members.push_back(
+          {MemberInfo::Kind::Base, /*name=*/{},
+           child.GetAttributeValueAsUnsigned(DW_AT_data_member_location, 0),
+           child, child.GetAttributeValueAsReferenceDIE(DW_AT_type)});
+    } else if (tag == DW_TAG_member) {
       std::optional<uint64_t> data_member_location =
           child.GetAttributeValueAsOptionalUnsigned(DW_AT_data_member_location);
       std::optional<uint64_t> data_bit_offset =
@@ -1415,7 +1428,8 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
   for (size_t i = 0; i < members.size(); ++i)
     member_types[i] = resolved[i].get();
 
-  // Integrate the resolved members into the record, in declaration order.
+  // Integrate the resolved superclass and members into the record, in
+  // declaration order.
   clike::Builder ts(m_ts);
 
   // Compilers omit unnamed bitfields (padding) from DWARF, but LLDB
@@ -1423,6 +1437,45 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
   // inspecting a value. We track where the previous field ended (in bits) and,
   // whenever a bitfield starts past that point, synthesize a padding member for
   // the hole. This mirrors DWARFASTParserClang's unnamed-bitfield handling.
+  bool have_base = false;
+  for (const MemberInfo &member : members)
+    if (member.kind == MemberInfo::Kind::Base) {
+      have_base = true;
+      break;
+    }
+
+  // The known-occupied leading prefix of the record: every base's own
+  // fully-known real extent, [byte_offset, byte_offset + byte_size). Bails
+  // (leaves the extent unknown) if a base's size can't be determined (an
+  // incomplete/lazily-unresolved record): such a base could in principle
+  // occupy more than is currently visible, and trusting a too-small extent
+  // risks synthesizing padding that overlaps the base's storage.
+  uint64_t bases_extent_bits = 0;
+  bool bases_extent_known = true;
+  for (size_t i = 0; i < members.size(); ++i) {
+    const MemberInfo &member = members[i];
+    if (member.kind != MemberInfo::Kind::Base)
+      continue;
+    clike::Type *base = member_types[i];
+    if (base)
+      m_ts.CompleteTypeAssumingWriteLocked(base);
+    std::optional<uint64_t> base_byte_size =
+        base ? base->GetByteSize() : std::nullopt;
+    if (!base_byte_size) {
+      bases_extent_known = false;
+      break;
+    }
+    bases_extent_bits = std::max(bases_extent_bits,
+                                 member.byte_offset * 8 + *base_byte_size * 8);
+  }
+
+  // Whether it is safe to synthesize padding to fill the gap immediately
+  // before this record's first own field: true when there is no base, or once
+  // every base's real storage is confirmed to lie entirely within the extent
+  // computed above. Otherwise a base's own data could sit anywhere in the
+  // apparent "gap" before the first field.
+  const bool bases_fit_before_first_field = !have_base || bases_extent_known;
+
   // The synthetic padding member is an `int` (matching TypeSystemClang, which
   // uses a signed word-width builtin). Fetch it once.
   constexpr uint64_t word_width = 32;
@@ -1431,7 +1484,11 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
                         lldb::eFormatDecimal)
           .GetOpaqueQualType());
   // State of the previous field, in absolute bits from the start of the record.
-  uint64_t last_field_end = 0;
+  // The bases (if their extent is known) act as the previous (non-bitfield)
+  // field so the space they occupy is not mistaken for a gap that needs a
+  // synthetic unnamed bitfield.
+  uint64_t last_field_end =
+      have_base && bases_extent_known ? bases_extent_bits : 0;
   bool seen_field = false;
   // Whether `last_field_end` is trustworthy. A member whose type has no known
   // size yet (a lazily forward-declared record whose definition lives in
@@ -1446,6 +1503,10 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
     clike::Type *member_type = member_types[i];
     const MemberInfo &member = members[i];
     switch (member.kind) {
+    case MemberInfo::Kind::Base:
+      if (member_type && objc_interface)
+        ts.SetObjCSuperClass(*objc_interface, member_type);
+      break;
     case MemberInfo::Kind::Field:
       if (member_type) {
         // For a bitfield, translate the DWARF bit position into the storage
@@ -1508,7 +1569,16 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
           // `accumulateBitFields`'s "Not at start of char" assert.
           uint64_t gap_start = last_field_end;
 
-          if (abs_bit_offset > gap_start) {
+          const bool this_is_first_field = !seen_field;
+          // Suppress synthesizing padding for the very first field when the
+          // record has a base whose real storage might not be fully accounted
+          // for (see bases_fit_before_first_field above). Once every base's
+          // storage is confirmed to lie entirely within the known extent, the
+          // gap past it is a genuine, computable hole and is filled like any
+          // other.
+          if (abs_bit_offset > gap_start &&
+              !(have_base && this_is_first_field &&
+                !bases_fit_before_first_field)) {
             // Emit the padding one storage unit at a time. A gap can be wider
             // than the padding type (several consecutive unnamed bitfields in
             // the source collapse into a single hole here), and a bitfield

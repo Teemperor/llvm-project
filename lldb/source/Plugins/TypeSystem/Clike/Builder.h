@@ -59,7 +59,7 @@ public:
                                 bool is_class_keyword = false,
                                 Identifier unqualified_name = Identifier());
   /// Create an Objective-C class type (`@interface`). Ivars are added as fields
-  /// (via AddField) during completion.
+  /// (via AddField) and the superclass via SetObjCSuperClass during completion.
   CompilerType
   CreateObjCInterfaceType(const DeclarationContext &decl_context,
                           llvm::StringRef name,
@@ -162,6 +162,8 @@ public:
   void AddField(RecordType &record, Identifier name, Type *type,
                 uint64_t byte_offset, uint32_t bitfield_bit_size = 0,
                 uint32_t bitfield_bit_offset = 0);
+  /// Set \p record's Objective-C superclass (its single base class).
+  void SetObjCSuperClass(ObjCInterfaceType &record, Type *superclass);
   void AddNestedType(RecordType &record, Identifier name, Type *type);
 
 private:
