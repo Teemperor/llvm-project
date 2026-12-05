@@ -40,6 +40,7 @@ add_lldb_library(lldbPluginTypeSystemClike PLUGIN
     lldbSymbol
     lldbTarget
     lldbUtility
+    lldbPluginExpressionParserClang
     lldbPluginObjCRuntime
   CLANG_LIBS
     clangBasic
