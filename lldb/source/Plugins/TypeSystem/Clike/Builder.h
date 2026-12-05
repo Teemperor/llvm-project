@@ -122,6 +122,10 @@ public:
   const Namespace *GetNamespace(llvm::StringRef name, const Namespace *parent,
                                 bool is_inline);
 
+  /// Intern a function scope (see Context::GetFunctionScope).
+  const FunctionScope *GetFunctionScope(llvm::StringRef name,
+                                        const DeclarationContext *parent);
+
   // Structural completion of a record type.
   void SetRecordComplete(RecordType &record);
   /// Record the size of \p record, created from a forward declaration (which
@@ -134,12 +138,6 @@ public:
   /// an unnamed member of its parent; see
   /// RecordType::IsAnonymousStructOrUnion).
   void SetRecordAnonymousStructOrUnion(RecordType &record);
-  /// Like the above, but also records \p parent as the enclosing record (see
-  /// RecordType::GetAnonymousParent), used to recover a display-name scope
-  /// prefix (e.g. `MySock::(anonymous union)`) for a type with no name of its
-  /// own to qualify.
-  void SetRecordAnonymousStructOrUnion(RecordType &record,
-                                       const RecordType &parent);
   /// Record how \p record is passed/returned by value (from DWARF's
   /// DW_AT_calling_convention); see RecordType::ArgPassingKind.
   void SetRecordArgPassingKind(RecordType &record,
