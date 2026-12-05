@@ -231,8 +231,11 @@ private:
     /// must read the size/base offsets from the same record PopulateRecord read
     /// the fields from, or Clang's record layout asserts on a size mismatch.
     clike::RecordType *layout_record = nullptr;
-    /// Bit offset of every field decl we added while populating this record.
-    /// LayoutRecord reports these to Clang.
+    /// Bit offset of every field decl we added while populating this record,
+    /// including the synthetic unnamed bitfields inserted to fill the gaps left
+    /// by DWARF's omitted padding bitfields. LayoutRecord reports these to
+    /// Clang (a plain parallel walk of the cpp fields wouldn't account for the
+    /// synthetic ones).
     llvm::DenseMap<const clang::FieldDecl *, uint64_t> field_bit_offsets;
   };
   // Values are held behind unique_ptr so a RecordInfo& stays valid across the
@@ -242,8 +245,12 @@ private:
       m_records;
 
   // Helpers of PopulateRecord.
+  struct RecordLayoutState;
   clang::FieldDecl *AddField(TypeSystemClike &ts, RecordInfo &info,
-                             const clike::Field &field);
+                             const clike::Field &field,
+                             RecordLayoutState &layout);
+  void AddPaddingBitfield(RecordInfo &info, uint64_t bit_offset,
+                          uint64_t bit_size);
 };
 
 } // namespace lldb_private
