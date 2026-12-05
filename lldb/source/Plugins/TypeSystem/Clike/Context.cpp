@@ -51,8 +51,13 @@ BuiltinType *Context::GetBuiltinType(llvm::StringRef name,
 RecordType *Context::CreateRecordType(const DeclarationContext &decl_context,
                                       llvm::StringRef name,
                                       std::optional<uint64_t> byte_size,
-                                      bool is_union, bool is_class_keyword,
+                                      bool is_cpp_class, bool is_union,
+                                      bool is_class_keyword,
                                       Identifier unqualified_name) {
+  if (is_cpp_class)
+    return Track(std::make_unique<ClassType>(GetIdentifier(name), decl_context,
+                                             unqualified_name, byte_size,
+                                             is_union, is_class_keyword));
   return Track(std::make_unique<StructType>(GetIdentifier(name), decl_context,
                                             unqualified_name, byte_size,
                                             is_union, is_class_keyword));
