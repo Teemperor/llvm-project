@@ -4,4 +4,5 @@ add_lldb_library(lldbPluginTypeSystemCommon
   LINK_LIBS
     lldbSymbol
     lldbPluginTypeSystemClang
+    lldbPluginTypeSystemClike
   )
