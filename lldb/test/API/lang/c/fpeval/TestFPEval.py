@@ -18,6 +18,7 @@ class FPEvalTestCase(TestBase):
         # Find the line number to break inside main().
         self.line = line_number("main.c", "// Set break point at this line.")
 
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         """Test floating point expressions while jitter is disabled."""
         self.build()

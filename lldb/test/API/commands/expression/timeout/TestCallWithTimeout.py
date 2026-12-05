@@ -20,6 +20,7 @@ class ExprCommandWithTimeoutsTestCase(TestBase):
 
     @expectedFlakeyFreeBSD("llvm.org/pr19605")
     @expectedFailureAll(oslist=["windows"], bugnumber="llvm.org/pr21765")
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         """Test calling std::String member function."""
         self.build()
