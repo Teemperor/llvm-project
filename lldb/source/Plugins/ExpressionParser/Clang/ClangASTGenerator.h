@@ -53,7 +53,31 @@ public:
   /// clang::QualType. Returns a null QualType on failure.
   clang::QualType Generate(const CompilerType &clike_type);
 
+  /// True while this generator is actively synthesizing clang decls. Adding a
+  /// named decl to the (external-visible) translation unit makes clang
+  /// reconcile that name against the external source; those reentrant lookups
+  /// are internal bookkeeping, not genuine references from the expression, so
+  /// callers use this to skip expensive global searches while it is set. See
+  /// ClikeExpressionDeclMap::FindExternalVisibleDecls.
+  bool IsGenerating() const { return m_generation_depth != 0; }
+
 private:
+  /// RAII marker for IsGenerating(): held for the duration of each public
+  /// AST-synthesizing entry point (so nested/recursive generation stays
+  /// "generating" until the outermost call returns).
+  class GenerationGuard {
+  public:
+    explicit GenerationGuard(ClangASTGenerator &gen) : m_gen(gen) {
+      ++m_gen.m_generation_depth;
+    }
+    ~GenerationGuard() { --m_gen.m_generation_depth; }
+    GenerationGuard(const GenerationGuard &) = delete;
+    GenerationGuard &operator=(const GenerationGuard &) = delete;
+
+  private:
+    ClangASTGenerator &m_gen;
+  };
+
   /// Generate the clang type for \p clike_type, which is owned by \p ts.
   clang::QualType GenerateType(TypeSystemClike &ts, clike::Type *clike_type);
 
@@ -61,6 +85,10 @@ private:
   clang::QualType GenerateBuiltin(clike::Type *clike_type);
 
   clang::ASTContext &m_ast;
+
+  /// Nonzero while inside a public AST-synthesizing entry point. See
+  /// IsGenerating() / GenerationGuard.
+  unsigned m_generation_depth = 0;
 
   /// clike::Type -> produced clang QualType (opaque pointer).
   llvm::DenseMap<clike::Type *, void *> m_generated;

@@ -10,6 +10,7 @@
 
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
 #include "Plugins/TypeSystem/Clike/C/PointerType.h"
+#include "Plugins/TypeSystem/Clike/C/TypedefType.h"
 #include "Plugins/TypeSystem/Clike/Cpp/ReferenceType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
@@ -18,6 +19,7 @@
 #include "lldb/Utility/Log.h"
 
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/Decl.h"
 #include "llvm/ADT/StringSwitch.h"
 
 using namespace lldb_private;
@@ -53,6 +55,7 @@ static void noteReverse(llvm::DenseMap<void *, ct::Type *> &reverse,
 }
 
 clang::QualType ClangASTGenerator::Generate(const CompilerType &clike_type) {
+  GenerationGuard guard(*this);
   if (!clike_type)
     return {};
   auto ts = clike_type.GetTypeSystem<TypeSystemClike>();
@@ -156,6 +159,14 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
   clang::ASTContext &ast = m_ast;
   clang::QualType result;
 
+  // A named type (typedef) is declared in the translation unit under its
+  // unqualified spelling.
+  clang::DeclContext *decl_ctx = ast.getTranslationUnitDecl();
+  auto unqualified_name = [&](ct::Type *t) -> llvm::StringRef {
+    llvm::StringRef n = t->GetUnqualifiedName().GetName();
+    return n.empty() ? t->GetName().GetName() : n;
+  };
+
   if (auto *ptr = llvm::dyn_cast<ct::PointerType>(clike_type)) {
     // A `void *` pointee is the `void` builtin, which maps to ast.VoidTy like
     // any other.
@@ -167,6 +178,18 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
     if (!pointee.isNull())
       result = ref->IsRValue() ? ast.getRValueReferenceType(pointee)
                                : ast.getLValueReferenceType(pointee);
+  } else if (auto *td = llvm::dyn_cast<ct::TypedefType>(clike_type)) {
+    clang::QualType underlying = GenerateType(ts, td->GetUnderlyingType());
+    if (!underlying.isNull()) {
+      llvm::StringRef name = unqualified_name(td);
+      auto *decl = clang::TypedefDecl::Create(
+          ast, decl_ctx, clang::SourceLocation(), clang::SourceLocation(),
+          &ast.Idents.get(name), ast.getTrivialTypeSourceInfo(underlying));
+      decl->setAccess(clang::AS_public);
+      decl_ctx->addDecl(decl);
+      result = ast.getTypedefType(clang::ElaboratedTypeKeyword::None,
+                                  /*Qualifier=*/std::nullopt, decl);
+    }
   } else if (auto *cv = llvm::dyn_cast<ct::CVQualifiedType>(clike_type)) {
     clang::QualType underlying = GenerateType(ts, cv->GetUnderlyingType());
     if (!underlying.isNull()) {

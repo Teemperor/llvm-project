@@ -86,6 +86,13 @@ public:
   FindExternalVisibleDecls(const clang::DeclContext *dc,
                            clang::DeclarationName name,
                            llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+  /// True while ClangASTGenerator is synthesizing decls. The proxy uses this to
+  /// avoid caching a negative lookup result that was only skipped because we
+  /// were mid-generation (see FindExternalVisibleDecls), which would otherwise
+  /// hide a function that is genuinely referenced later.
+  bool IsGeneratingDecls() const {
+    return m_generator && m_generator->IsGenerating();
+  }
   void StartTranslationUnit();
 
 private:
@@ -101,6 +108,11 @@ private:
   /// VarDecl referencing its storage, mirroring LookupLocalVariable.
   bool LookupGlobalVariable(const clang::DeclContext *dc, ConstString name,
                             llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
+  /// Look up a type named \p name and generate a decl for it so the expression
+  /// can name it (e.g. in a cast, \c sizeof, or \c offsetof).
+  bool LookupType(const clang::DeclContext *dc, ConstString name,
+                  llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
   /// Look up a persistent expression variable (e.g. a prior result \c $0 or a
   /// user variable \c $foo) and create a reference-typed VarDecl for it.
