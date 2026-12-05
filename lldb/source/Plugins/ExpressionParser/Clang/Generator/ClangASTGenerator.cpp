@@ -15,6 +15,7 @@
 #include "lldb/Utility/Log.h"
 
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/Decl.h"
 
 using namespace lldb_private;
 namespace ct = clike;
@@ -33,6 +34,7 @@ static void noteReverse(llvm::DenseMap<void *, ct::Type *> &reverse,
 }
 
 clang::QualType ClangASTGenerator::Generate(const CompilerType &clike_type) {
+  GenerationGuard guard(*this);
   if (!clike_type)
     return {};
   auto ts = clike_type.GetTypeSystem<TypeSystemClike>();
@@ -54,10 +56,16 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
   Log *log = GetLog(LLDBLog::Expressions);
   clang::QualType result;
 
+  // A named type (typedef) is declared in the translation unit under its
+  // unqualified spelling.
+  clang::DeclContext *decl_ctx = m_ast.getTranslationUnitDecl();
+
   if (auto *ptr = llvm::dyn_cast<ct::PointerType>(&clike_type)) {
     result = GeneratePointerType(ts, *ptr);
   } else if (auto *ref = llvm::dyn_cast<ct::ReferenceType>(&clike_type)) {
     result = GenerateReferenceType(ts, *ref);
+  } else if (auto *td = llvm::dyn_cast<ct::TypedefType>(&clike_type)) {
+    result = GenerateTypedefType(ts, *td, decl_ctx);
   } else if (auto *cv = llvm::dyn_cast<ct::CVQualifiedType>(&clike_type)) {
     result = GenerateCVQualifiedType(ts, *cv);
   } else {

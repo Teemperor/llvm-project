@@ -31,6 +31,7 @@ add_lldb_library(lldbPluginExpressionParserClang
   Lookup/ClikeExpressionDeclMap.cpp
   Lookup/Materialization.cpp
   Lookup/SymbolLookup.cpp
+  Lookup/TypeLookup.cpp
   Lookup/VariableLookup.cpp
   NameSearchContext.cpp
 
