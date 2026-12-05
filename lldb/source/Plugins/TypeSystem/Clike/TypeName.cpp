@@ -10,9 +10,13 @@
 
 #include "C/FunctionType.h"
 #include "Cpp/Namespace.h"
+#include "FunctionScope.h"
+#include "RecordType.h"
 #include "Type.h"
 
 #include "llvm/Support/Casting.h"
+
+#include <optional>
 
 namespace lldb_private {
 using namespace lldb_private::clike;
@@ -67,6 +71,92 @@ static void AppendUnnamedTagNamespacePrefix(const clike::Namespace *ns,
   }
 }
 
+// The namespace enclosing all scopes that qualify the name of `t` (e.g. `ns`
+// for `ns::Outer::Inner`). Null for function-local types, which clang prints
+// unqualified.
+static const clike::Namespace *GetNameEnclosingNamespace(const Type &t) {
+  const DeclarationContext &ctx = t.GetDeclContext();
+  if (llvm::isa<FunctionScope>(ctx))
+    return nullptr;
+  return GetEnclosingNamespace(&ctx);
+}
+
+// Append the class and function scopes of `ctx` up to its innermost namespace,
+// outermost first, each followed by "::" (e.g. `func()::Local::`), spelled as
+// in DWARF qualified names.
+static void AppendClassAndFunctionScopes(const DeclarationContext *ctx,
+                                         std::string &out) {
+  if (!ctx || llvm::isa<Namespace, GlobalScope>(ctx))
+    return;
+  AppendClassAndFunctionScopes(ctx->GetParent(), out);
+  if (const auto *record = llvm::dyn_cast<RecordType>(ctx)) {
+    llvm::StringRef name = record->GetUnqualifiedName().GetName();
+    if (!name.empty())
+      out += name.str();
+    else if (record->IsUnion())
+      out += "(unnamed union)";
+    else if (record->IsClassKeyword())
+      out += "(unnamed class)";
+    else
+      out += "(unnamed struct)";
+  } else if (const auto *function = llvm::dyn_cast<FunctionScope>(ctx)) {
+    out += function->GetName().GetName().str();
+  }
+  out += "::";
+}
+
+// Count the enclosing namespaces of `ns` (including inline ones), i.e. how many
+// leading scope components of a qualified name are namespaces rather than
+// enclosing classes.
+static unsigned CountNamespaceDepth(const clike::Namespace *ns) {
+  unsigned depth = 0;
+  for (; ns; ns = ns->GetParent())
+    ++depth;
+  return depth;
+}
+
+// Drop the leading components of `name` for `ns` and its parents (and any
+// leading "::"), as the caller emits those itself. Namespace names never
+// contain "::". Returns std::nullopt if `name` has fewer components.
+static std::optional<llvm::StringRef>
+DropNamespaceScopes(llvm::StringRef name, const clike::Namespace *ns) {
+  name.consume_front("::");
+  for (unsigned ns_depth = CountNamespaceDepth(ns); ns_depth; --ns_depth) {
+    size_t sep = name.find("::");
+    if (sep == llvm::StringRef::npos)
+      return std::nullopt;
+    name = name.drop_front(sep + 2);
+  }
+  return name;
+}
+
+// Append the class/function scopes of a nested type (e.g. `Foo<int>::` for
+// `Foo<int>::Nested<char>`) verbatim from its DWARF qualified name. The
+// namespaces are rendered separately from the Namespace chain.
+static void AppendClassScopePrefix(llvm::StringRef qualified_name,
+                                   const clike::Namespace *ns,
+                                   std::string &out) {
+  std::optional<llvm::StringRef> name = DropNamespaceScopes(qualified_name, ns);
+  if (!name)
+    return;
+  // Split off the base name at the last "::" that is not nested in template
+  // arguments or a parameter list (e.g. the one in `Tmpl<ns::X>` or
+  // `method(ns::X)`). Scanning backwards keeps this robust against scopes
+  // that contain operator names such as `operator<`.
+  unsigned depth = 0;
+  for (size_t i = name->size(); i-- > 1;) {
+    char c = (*name)[i];
+    if (c == '>' || c == ')')
+      ++depth;
+    else if ((c == '<' || c == '(') && depth)
+      --depth;
+    else if (c == ':' && (*name)[i - 1] == ':' && depth == 0) {
+      out += name->take_front(i + 1).str();
+      return;
+    }
+  }
+}
+
 // Append a pointer/reference declarator `sigil` to the name of the type it
 // applies to.
 static std::string AppendDeclaratorSigil(std::string name,
@@ -104,25 +194,32 @@ std::string clike::BuildCanonicalName(Type *t, bool base_only) {
 std::string clike::BuildScopePrefix(const Type &t,
                                     bool keep_inline_namespaces) {
   std::string result;
-  const clike::Namespace *ns = GetEnclosingNamespace(&t.GetDeclContext());
+  const clike::Namespace *ns = GetNameEnclosingNamespace(t);
   if (keep_inline_namespaces)
     AppendQualifiedNamespacePrefix(ns, result);
   else
     AppendNamespacePrefix(ns, result);
+  AppendClassScopePrefix(t.GetName().GetName(), ns, result);
   return result;
 }
 
 std::string clike::BuildUnnamedTagScopePrefix(const Type &t,
                                               bool keep_inline_namespaces) {
   std::string result;
-  AppendUnnamedTagNamespacePrefix(GetEnclosingNamespace(&t.GetDeclContext()),
-                                  result, keep_inline_namespaces);
+  // A type declared directly in a function has no scopes in its name (see
+  // GetNameEnclosingNamespace).
+  const DeclarationContext &ctx = t.GetDeclContext();
+  if (llvm::isa<FunctionScope>(ctx))
+    return result;
+  AppendUnnamedTagNamespacePrefix(GetNameEnclosingNamespace(t), result,
+                                  keep_inline_namespaces);
+  AppendClassAndFunctionScopes(&ctx, result);
   return result;
 }
 
 std::string clike::Type::GetDisplayName(const DisplayNameOptions &opts) const {
-  // A named type, qualified with its enclosing scopes. Builtins carry no
-  // unqualified name; fall back to their stored name.
+  // A named type (e.g. a typedef), qualified with its enclosing scopes.
+  // Builtins carry no unqualified name; fall back to their stored name.
   llvm::StringRef unqualified = GetUnqualifiedName().GetName();
   if (unqualified.empty())
     return GetName().GetName().str();
@@ -131,12 +228,10 @@ std::string clike::Type::GetDisplayName(const DisplayNameOptions &opts) const {
 }
 
 std::string clike::Type::GetCanonicalName(bool base_only) const {
-  // A named type. `base_only` asks for the unqualified spelling (no enclosing
-  // scopes), matching clang's GetTypeNameForDecl(qualified=false). Builtins
-  // carry no unqualified name, so fall back to the full name for them.
-  //
-  // The name comes verbatim from the debug info -- data formatters match
-  // against exactly that spelling, so it must be preserved.
+  // `base_only` asks for the unqualified spelling, like clang's
+  // GetTypeNameForDecl(qualified=false), which SymbolFileDWARF::FindTypes
+  // matches against. Builtins have no unqualified name. Names come verbatim
+  // from the debug info, as formatters match against that spelling.
   if (base_only) {
     llvm::StringRef unqualified = GetUnqualifiedName().GetName();
     if (!unqualified.empty())
