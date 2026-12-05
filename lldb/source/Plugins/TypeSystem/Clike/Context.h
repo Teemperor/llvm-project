@@ -111,7 +111,7 @@ public:
                                Identifier unqualified_name = Identifier());
 
   /// Create an Objective-C class type (`@interface`). Its ivars are added as
-  /// fields during completion.
+  /// fields and its superclass via SetSuperClass during completion.
   ObjCInterfaceType *
   CreateObjCInterfaceType(const DeclarationContext &decl_context,
                           llvm::StringRef name,
@@ -210,6 +210,10 @@ public:
     AssertOwnsType(record);
     record.AddField(name, type, byte_offset, bitfield_bit_size,
                     bitfield_bit_offset);
+  }
+  void SetObjCSuperClass(ObjCInterfaceType &record, TypeRef superclass) {
+    AssertOwnsType(record);
+    record.SetSuperClass(superclass);
   }
   void AddNestedType(RecordType &record, Identifier name, TypeRef type) {
     AssertOwnsType(record);
