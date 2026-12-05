@@ -33,7 +33,7 @@ struct TypeSystemClikeChildrenTest : public testing::Test {
   /// offset 4.
   CompilerType MakeSimpleRecord() {
     CompilerType record =
-        builder.CreateRecordType(builder.GetGlobalScope(), "Pair", 8);
+        builder.CreateRecordType(builder.GetGlobalScope(), "Pair", 8, false);
     auto *r = llvm::cast<RecordType>(
         static_cast<clike::Type *>(record.GetOpaqueQualType()));
     builder.AddField(*r, builder.GetIdentifier("a"),
