@@ -32,6 +32,8 @@ class NamedDecl;
 
 namespace lldb_private {
 
+class PersistentExpressionState;
+
 /// The TypeSystemClike counterpart of ClangExpressionDeclMap. Acts as the
 /// parser's clang::ExternalASTSource, generates the Clang decls it needs from
 /// TypeSystemClike types via ClangASTGenerator, and maps the result type back
@@ -100,6 +102,12 @@ private:
   bool LookupGlobalVariable(const clang::DeclContext *dc, ConstString name,
                             llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
+  /// Look up a persistent expression variable (e.g. a prior result \c $0 or a
+  /// user variable \c $foo) and create a reference-typed VarDecl for it.
+  bool
+  LookupPersistentVariable(const clang::DeclContext *dc, ConstString name,
+                           llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
   /// Create the synthetic `$__lldb_local_vars` namespace.
   clang::NamedDecl *
   CreateLocalVarsNamespace(const clang::DeclContext *dc,
@@ -120,6 +128,7 @@ private:
   Materializer *m_materializer = nullptr;
   clang::ASTConsumer *m_code_gen = nullptr;
   DiagnosticManager *m_diagnostics = nullptr;
+  PersistentExpressionState *m_persistent_vars = nullptr;
   lldb::ByteOrder m_byte_order = lldb::eByteOrderInvalid;
   uint32_t m_addr_byte_size = 0;
 
