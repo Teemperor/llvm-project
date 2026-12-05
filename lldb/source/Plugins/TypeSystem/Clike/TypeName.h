@@ -6,22 +6,10 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Rendering a clike type back to its source spelling. Two names are
-// produced, mirroring the CompilerType API:
-//
-//   Type::GetName -- the raw DWARF spelling, keeping inline namespaces.
-//     Data formatters match against exactly this, so it must reproduce what
-//     the compiler emitted.
-//
-//   BuildDisplayName -- the user-facing spelling: inline namespaces are
-//     dropped.
-//
-// Each type kind renders itself by overriding Type::GetDisplayName and
-// Type::GetName. This file holds the entry points and the kind-independent
-// helpers the overrides share.
-//
-// This is a pure function of the type model -- nothing here needs the
-// TypeSystem.
+// Renders a clike type back to its source spelling. Type::GetName is the DWARF
+// spelling. The display name drops
+// defaulted template arguments and inline namespaces (`std::vector<int>`).
+// Each type kind implements Type::GetDisplayName and Type::GetName.
 //
 //===----------------------------------------------------------------------===//
 
@@ -37,10 +25,12 @@ namespace clike {
 
 class Type;
 
-/// The type's display name: like Type::GetName but dropping inline
-/// namespaces. Also the form used for the C-declarator spellings
-/// (`int (*)(const char *)`), which have no "raw DWARF name" to preserve.
-std::string BuildDisplayName(Type *t, bool keep_inline_namespaces = false);
+/// The type's display name: like Type::GetName but dropping defaulted
+/// template arguments and inline namespaces. Also the form used for the
+/// C-declarator spellings (`int (*)(const char *)`), which have no "raw DWARF
+/// name" to preserve.
+std::string BuildDisplayName(Type *t, bool hide_default_args = true,
+                             bool keep_inline_namespaces = false);
 
 /// Render function type \p fn in C declarator form with \p decl (e.g. "(*)")
 /// between the return type and parameters: `int (*)(const char *)`.
