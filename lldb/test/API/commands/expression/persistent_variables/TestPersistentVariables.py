@@ -4,10 +4,12 @@ Test that lldb persistent variables works correctly.
 
 
 import lldb
+from lldbsuite.test.decorators import *
 from lldbsuite.test.lldbtest import *
 
 
 class PersistentVariablesTestCase(TestBase):
+    @add_test_categories(["typesystem-clike"])
     def test_persistent_variables(self):
         """Test that lldb persistent variables works correctly."""
         self.build()

@@ -4,11 +4,13 @@ Test that we can have persistent pointer variables
 
 
 import lldb
+from lldbsuite.test.decorators import *
 import lldbsuite.test.lldbutil as lldbutil
 from lldbsuite.test.lldbtest import *
 
 
 class PersistentPtrUpdateTestCase(TestBase):
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         """Test that we can have persistent pointer variables"""
         self.build()
