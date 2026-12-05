@@ -15,12 +15,14 @@ class TestAllowJIT(TestBase):
     # each debug info format.
     NO_DEBUG_INFO_TESTCASE = True
 
+    @add_test_categories(["typesystem-clike"])
     def test_allow_jit_expr_command(self):
         """Test the --allow-jit command line flag"""
         self.build()
         self.main_source_file = lldb.SBFileSpec("main.c")
         self.expr_cmd_test()
 
+    @add_test_categories(["typesystem-clike"])
     def test_allow_jit_options(self):
         """Test the SetAllowJIT SBExpressionOption setting"""
         self.build()
@@ -84,6 +86,7 @@ class TestAllowJIT(TestBase):
         self.assertSuccess(result.GetError())
         self.assertEqual(result.GetValueAsSigned(), 18, "got the right value.")
 
+    @add_test_categories(["typesystem-clike"])
     def test_allow_jit_with_top_level(self):
         """Test combined --allow-jit and --top-level flags"""
         # Can't force interpreting for top-level expressions which are always
