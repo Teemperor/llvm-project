@@ -55,6 +55,13 @@ CompilerType Builder::CreateRecordType(const DeclarationContext &decl_context,
                                       is_class_keyword, unqualified_name));
 }
 
+CompilerType Builder::CreateObjCInterfaceType(
+    const DeclarationContext &decl_context, llvm::StringRef name,
+    std::optional<uint64_t> byte_size, Identifier unqualified_name) {
+  return m_ts.GetCompilerType(m_ts.m_context.CreateObjCInterfaceType(
+      decl_context, name, byte_size, unqualified_name));
+}
+
 CompilerType Builder::CreateArrayType(CompilerType element_type,
                                       std::optional<uint64_t> num_elements,
                                       bool is_vector, uint64_t die_uid) {

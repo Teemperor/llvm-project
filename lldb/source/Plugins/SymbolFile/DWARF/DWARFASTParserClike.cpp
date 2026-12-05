@@ -14,6 +14,7 @@
 #include "DWARFDefines.h"
 #include "DWARFUnit.h"
 #include "SymbolFileDWARF.h"
+#include "SymbolFileDWARFDebugMap.h"
 
 #include "Plugins/TypeSystem/Clike/Builder.h"
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
@@ -667,6 +668,49 @@ TypeSP DWARFASTParserClike::ParseStructureType(const DWARFDIE &die) {
   ConstString name(GetDIEQualifiedName(die));
   std::optional<uint64_t> byte_size =
       die.GetAttributeValueAsOptionalUnsigned(DW_AT_byte_size);
+
+  // An Objective-C class (`@interface`) carries DW_AT_APPLE_runtime_class. It
+  // is modeled by a dedicated ObjCInterfaceType (ivars are added as fields)
+  // rather than a C/C++ record.
+  const bool is_objc_class =
+      die.GetAttributeValueAsOptionalUnsigned(DW_AT_APPLE_runtime_class)
+          .has_value();
+  if (is_objc_class) {
+    // A CU that merely *uses* an ObjC class emits an incomplete stub for it
+    // (no ivars, and no DW_AT_APPLE_objc_complete_type); the real definition
+    // with ivars lives in the CU that implements the class. When this DIE is
+    // such a stub, find and return the complete definition instead (mirroring
+    // DWARFASTParserClang).
+    const bool is_complete_objc_class =
+        die.GetAttributeValueAsUnsigned(DW_AT_APPLE_objc_complete_type, 0) != 0;
+    if (!is_complete_objc_class && name) {
+      TypeSP complete =
+          dwarf->FindCompleteObjCDefinitionTypeForDIE(die, name, true);
+      if (!complete)
+        if (SymbolFileDWARFDebugMap *debug_map = dwarf->GetDebugMapSymfile())
+          complete =
+              debug_map->FindCompleteObjCDefinitionTypeForDIE(die, name, true);
+      if (complete)
+        return complete;
+    }
+
+    CompilerType compiler_type;
+    {
+      clike::Builder builder(m_ts);
+      compiler_type = builder.CreateObjCInterfaceType(
+          BuildTypeDeclContext(die, builder), name.GetStringRef(), byte_size,
+          GetTypeUnqualifiedName(die, builder));
+    }
+
+    Declaration decl = GetDIEDeclaration(die);
+    TypeSP type_sp = dwarf->MakeType(
+        die.GetID(), name, byte_size, /*context=*/nullptr, LLDB_INVALID_UID,
+        Type::eEncodingIsUID, decl, compiler_type, Type::ResolveState::Forward);
+    if (std::optional<DIERef> die_ref = die.GetDIERef())
+      dwarf->GetForwardDeclCompilerTypeToDIE().insert_or_assign(
+          compiler_type.GetOpaqueQualType(), *die_ref);
+    return type_sp;
+  }
 
   bool is_union = die.Tag() == DW_TAG_union_type;
   // Both `struct` and `class` are modeled by the same record type, so remember
