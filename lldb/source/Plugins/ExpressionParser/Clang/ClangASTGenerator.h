@@ -14,8 +14,10 @@
 
 #include "clang/AST/CharUnits.h"
 #include "clang/AST/Type.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/TargetParser/Triple.h"
 
 #include <memory>
 
@@ -61,6 +63,15 @@ public:
   /// only forward-declared in the module it was parsed from. Without a target
   /// such records stay forward declarations.
   void SetTarget(const lldb::TargetSP &target) { m_target = target; }
+
+  /// Dump a Clang AST of \p records (owned by \p ts) to \p output, keeping only
+  /// records whose name contains \p filter if it is non-empty. The AST is
+  /// synthesized into a throwaway clang::ASTContext for \p triple. Backs
+  /// `target modules dump ast`.
+  static void DumpRecords(TypeSystemClike &ts, const llvm::Triple &triple,
+                          llvm::ArrayRef<CompilerType> records,
+                          llvm::raw_ostream &output, llvm::StringRef filter,
+                          bool show_color);
 
   /// Translate \p clike_type (a CompilerType owned by a TypeSystemClike) into a
   /// clang::QualType. Returns a null QualType on failure.
