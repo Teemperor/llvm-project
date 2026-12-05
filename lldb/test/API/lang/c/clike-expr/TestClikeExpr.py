@@ -53,3 +53,12 @@ class TestCase(TestBase):
         )
         self.expect_expr("(enum Color)6", result_value="Blue")
         self.expect_expr("sizeof(enum Color)", result_value="4")
+
+    @add_test_categories(["typesystem-clike"])
+    def test_dump_ast(self):
+        self.build_and_run()
+        self.expect("frame variable local_point", substrs=["x = 1", "y = 2"])
+        self.expect(
+            "target modules dump ast --filter Point a.out",
+            substrs=["struct Point definition", "x 'int'", "y 'int'"],
+        )
