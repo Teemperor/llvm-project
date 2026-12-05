@@ -26,6 +26,7 @@ add_lldb_library(lldbPluginExpressionParserClang
   Generator/ClangASTGenerator.cpp
   Generator/ClangASTGeneratorFunctions.cpp
   Generator/ClangASTGeneratorRecord.cpp
+  Generator/ClangASTGeneratorStandaloneAST.cpp
   Generator/ClangASTGeneratorTypes.cpp
   IRDynamicChecks.cpp
   IRForTarget.cpp
