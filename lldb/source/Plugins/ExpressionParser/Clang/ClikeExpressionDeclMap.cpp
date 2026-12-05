@@ -341,6 +341,19 @@ bool ClikeExpressionDeclMap::FindExternalVisibleDecls(
       // returning, so `D::i` resolves the class even though `void *D` shadows
       // it for `D` alone.
       found |= LookupType(dc, ConstString(sname), decls);
+      // Last resort: a call to a code symbol that has no debug info (e.g. a
+      // libc function like `strlen`). Only when nothing with debug info
+      // matched, so a real function / variable / type / namespace is never
+      // shadowed by a bare symbol (which regressed same-named debug-info
+      // lookups before). The expression must cast the call to a concrete type.
+      if (!found)
+        found = LookupSymbolFunction(dc, ConstString(sname), decls);
+      // Last resort for a data reference: a global variable that has no debug
+      // info, present only as a data symbol (e.g. a hidden global in a stripped
+      // translation unit). Only when nothing with debug info matched, so a real
+      // variable / function / type is never shadowed by a bare symbol.
+      if (!found)
+        found = LookupGlobalDataSymbol(dc, ConstString(sname), decls);
       return found;
     }
   }
@@ -483,6 +496,146 @@ bool ClikeExpressionDeclMap::LookupFunctions(
     }
   }
   return added;
+}
+
+bool ClikeExpressionDeclMap::LookupSymbolFunction(
+    const clang::DeclContext *dc, ConstString name,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  const Symbol *symbol = FindCallableSymbol(name);
+  if (!symbol)
+    return false;
+
+  clang::FunctionDecl *fd =
+      GetGenerator().GenerateGenericFunction(name.GetStringRef());
+  if (!fd)
+    return false;
+  BindFunctionDeclToSymbol(fd, symbol);
+  decls.push_back(fd);
+  return true;
+}
+
+const Symbol *ClikeExpressionDeclMap::FindCallableSymbol(ConstString name) {
+  Target *target = m_exe_ctx.GetTargetPtr();
+  if (!target)
+    return nullptr;
+
+  // Search for a function by name including symbol-table entries; we only care
+  // about matches that are symbol-only (no debug-info Function), since a
+  // debug-info function was already tried and failed by the caller.
+  SymbolContextList sc_list;
+  ModuleFunctionSearchOptions options;
+  options.include_inlines = false;
+  options.include_symbols = true;
+  target->GetImages().FindFunctions(
+      name, lldb::eFunctionNameTypeFull | lldb::eFunctionNameTypeBase, options,
+      sc_list);
+
+  // Prefer an external symbol over a file-local one, matching the legacy
+  // ClangExpressionDeclMap. Resolve re-exported symbols to their target.
+  const Symbol *extern_symbol = nullptr;
+  const Symbol *non_extern_symbol = nullptr;
+  for (const SymbolContext &sc : sc_list) {
+    // Skip anything backed by debug info: that path is handled by
+    // LookupFunctions and must not be shadowed by a bare symbol here.
+    if (sc.function)
+      continue;
+    Symbol *symbol = sc.symbol;
+    if (!symbol)
+      continue;
+    if (symbol->GetType() == eSymbolTypeReExported) {
+      symbol = symbol->ResolveReExportedSymbol(*target);
+      if (!symbol)
+        continue;
+    }
+    // Only code (or indirect/resolver) symbols are callable.
+    switch (symbol->GetType()) {
+    case eSymbolTypeCode:
+    case eSymbolTypeResolver:
+    case eSymbolTypeReExported:
+      break;
+    default:
+      continue;
+    }
+    if (symbol->IsExternal())
+      extern_symbol = symbol;
+    else
+      non_extern_symbol = symbol;
+  }
+
+  return extern_symbol ? extern_symbol : non_extern_symbol;
+}
+
+void ClikeExpressionDeclMap::BindFunctionDeclToSymbol(clang::FunctionDecl *fd,
+                                                      const Symbol *symbol) {
+  // Bind the decl to the symbol so the materializer resolves the callee to the
+  // symbol's load address (the decl carries no asm label).
+  auto *entity = new ClangExpressionVariable(
+      m_exe_ctx.GetBestExecutionContextScope(), m_byte_order, m_addr_byte_size);
+  m_found_entities.AddNewlyConstructedVariable(entity);
+  entity->EnableParserVars(GetParserID());
+  ClangExpressionVariable::ParserVars *pv =
+      entity->GetParserVars(GetParserID());
+  pv->m_named_decl = fd;
+  pv->m_llvm_value = nullptr;
+  pv->m_lldb_sym = symbol;
+}
+
+bool ClikeExpressionDeclMap::LookupGlobalDataSymbol(
+    const clang::DeclContext *dc, ConstString name,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  Target *target = m_exe_ctx.GetTargetPtr();
+  if (!target)
+    return false;
+
+  // Build the symbol context used to pick the best data symbol. Seeding it with
+  // the frame's module makes a symbol in the currently-executing module win
+  // over an identically-named one in another module (the "conflicting symbol"
+  // case), matching the legacy ClangExpressionDeclMap, which searches from the
+  // expression's own symbol context.
+  SymbolContext sym_ctx;
+  sym_ctx.target_sp = target->shared_from_this();
+  if (StackFrame *frame = m_exe_ctx.GetFramePtr()) {
+    SymbolContext frame_sc =
+        frame->GetSymbolContext(lldb::eSymbolContextModule);
+    sym_ctx.module_sp = frame_sc.module_sp;
+  }
+
+  Status error;
+  const Symbol *symbol = sym_ctx.FindBestGlobalDataSymbol(name, error);
+  // FindBestGlobalDataSymbol reports an ambiguity (e.g. "Multiple internal
+  // symbols found") through `error`; surface it as a parser diagnostic so the
+  // expression fails with that message rather than an "undeclared identifier".
+  if (!error.Success() && m_diagnostics)
+    m_diagnostics->AddDiagnostic(error.AsCString(), lldb::eSeverityError,
+                                 DiagnosticOrigin::eDiagnosticOriginLLDB);
+  if (!symbol)
+    return false;
+
+  // A bare data symbol has no debug type; model it as `void *&` (a reference to
+  // pointer-sized storage) so the materializer can bind the decl to the
+  // symbol's load address, mirroring the legacy AddOneGenericVariable path.
+  clang::QualType void_ptr_ref = m_ast_context->getLValueReferenceType(
+      m_ast_context->getPointerType(m_ast_context->VoidTy));
+
+  auto *vd = clang::VarDecl::Create(
+      *m_ast_context, const_cast<clang::DeclContext *>(dc),
+      clang::SourceLocation(), clang::SourceLocation(),
+      &m_ast_context->Idents.get(name.GetStringRef()), void_ptr_ref, nullptr,
+      clang::SC_Static);
+  decls.push_back(vd);
+
+  auto *entity = new ClangExpressionVariable(
+      m_exe_ctx.GetBestExecutionContextScope(), m_byte_order, m_addr_byte_size);
+  m_found_entities.AddNewlyConstructedVariable(entity);
+  entity->EnableParserVars(GetParserID());
+  ClangExpressionVariable::ParserVars *pv =
+      entity->GetParserVars(GetParserID());
+  pv->m_named_decl = vd;
+  pv->m_llvm_value = nullptr;
+  pv->m_lldb_sym = symbol;
+  // The decl is a reference type, so its value is the storage's address.
+  entity->m_flags |= ClangExpressionVariable::EVTypeIsReference;
+  return true;
 }
 
 bool ClikeExpressionDeclMap::LookupGlobalVariable(

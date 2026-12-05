@@ -27,6 +27,7 @@ namespace clang {
 class ASTContext;
 class DeclContext;
 class DeclarationName;
+class FunctionDecl;
 class NamedDecl;
 class RecordDecl;
 class TagDecl;
@@ -119,6 +120,41 @@ private:
   /// placed in \p dc.
   bool LookupFunctions(const clang::DeclContext *dc, ConstString name,
                        llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
+  /// Fallback for a call to a code symbol with no debug info (e.g. a libc
+  /// function like `strlen`): find a code/resolver symbol named \p name and
+  /// synthesize a generic variadic `__unknown_anytype ()` FunctionDecl bound to
+  /// the symbol's load address (materialized via Materializer::AddSymbol). The
+  /// expression must cast the call to a concrete type. Only used at
+  /// translation-unit scope after every debug-info candidate (function,
+  /// variable, type, namespace) failed, so a debug-info entity is never
+  /// shadowed by a bare symbol.
+  bool LookupSymbolFunction(const clang::DeclContext *dc, ConstString name,
+                            llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
+  /// Find the preferred callable code/resolver symbol named \p name in the
+  /// target (an external symbol wins over a file-local one; a re-exported
+  /// symbol is resolved to its target). Returns null when no callable symbol
+  /// exists. Shared by LookupSymbolFunction and the module-vendor function
+  /// path, both of which need the symbol's load address to lower a call.
+  const Symbol *FindCallableSymbol(ConstString name);
+
+  /// Bind a generated FunctionDecl to a target symbol so the materializer
+  /// resolves the callee to the symbol's load address (used when the decl
+  /// carries no FunctionCallLabel asm label of its own).
+  void BindFunctionDeclToSymbol(clang::FunctionDecl *fd, const Symbol *symbol);
+
+  /// Look up a data symbol named \p name that has no debug info (e.g. a global
+  /// variable in a stripped/hidden translation unit) and create a VarDecl of
+  /// type `void *&` bound to the symbol's load address (materialized via
+  /// Materializer::AddSymbol). Only used at translation-unit scope after every
+  /// debug-info candidate (variable, function, type, namespace) failed, so a
+  /// debug-info entity is never shadowed by a bare symbol. Mirrors the legacy
+  /// ClangExpressionDeclMap::AddOneGenericVariable path. Any ambiguity/error
+  /// from choosing among conflicting symbols is reported as a parser
+  /// diagnostic.
+  bool LookupGlobalDataSymbol(const clang::DeclContext *dc, ConstString name,
+                              llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
   /// Look up a global (or file-static) variable named \p name and create a
   /// VarDecl referencing its storage, mirroring LookupLocalVariable.
