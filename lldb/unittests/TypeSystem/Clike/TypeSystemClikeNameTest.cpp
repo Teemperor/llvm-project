@@ -36,15 +36,21 @@ TEST_F(TypeSystemClikeNameTest, BuiltinName) {
   EXPECT_EQ(GetInt().GetTypeName().GetStringRef(), "int");
 }
 
-// A pointer has no name of its own; it's built from the pointee's name plus
-// the sigil, mirroring C declarator syntax.
-TEST_F(TypeSystemClikeNameTest, PointerNames) {
+// A pointer/reference has no name of its own; it's built from the pointee's
+// name plus the sigil, mirroring C declarator syntax.
+TEST_F(TypeSystemClikeNameTest, PointerAndReferenceNames) {
   CompilerType ptr = builder.CreatePointerType(GetInt());
   EXPECT_EQ(ptr.GetTypeName().GetStringRef(), "int *");
 
   CompilerType ptr_ptr = builder.CreatePointerType(ptr);
   // No space between two pointer sigils.
   EXPECT_EQ(ptr_ptr.GetTypeName().GetStringRef(), "int **");
+
+  CompilerType lref = builder.CreateReferenceType(GetInt(), false);
+  EXPECT_EQ(lref.GetTypeName().GetStringRef(), "int &");
+
+  CompilerType rref = builder.CreateReferenceType(GetInt(), true);
+  EXPECT_EQ(rref.GetTypeName().GetStringRef(), "int &&");
 }
 
 // An array's name is "<element>[<count>]"; an array of unknown bound omits
