@@ -1,0 +1,152 @@
+//===----------------------------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "ClangASTGenerator.h"
+
+#include "Plugins/TypeSystem/Clike/BuiltinTypes.h"
+#include "Plugins/TypeSystem/Clike/Type.h"
+#include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
+
+#include "lldb/Utility/LLDBLog.h"
+#include "lldb/Utility/Log.h"
+
+#include "clang/AST/ASTContext.h"
+#include "llvm/ADT/StringSwitch.h"
+
+using namespace lldb_private;
+using namespace lldb;
+namespace ct = clike;
+
+/// Record the clang type -> clike type mapping, keyed by the opaque QualType so
+/// cv-qualified variants stay distinct and sugared types (e.g. `int32_t`) don't
+/// claim their canonical type. Also record \p clike_type's owning \p ts.
+static void noteReverse(llvm::DenseMap<void *, ct::Type *> &reverse,
+                        llvm::DenseMap<ct::Type *, TypeSystemClike *> &owner,
+                        TypeSystemClike &ts, clang::QualType qt,
+                        ct::Type *clike_type) {
+  if (qt.isNull())
+    return;
+  reverse[qt.getAsOpaquePtr()] = clike_type;
+  owner[clike_type] = &ts;
+}
+
+clang::QualType ClangASTGenerator::Generate(const CompilerType &clike_type) {
+  if (!clike_type)
+    return {};
+  auto ts = clike_type.GetTypeSystem<TypeSystemClike>();
+  if (!ts)
+    return {};
+  auto *type = static_cast<ct::Type *>(clike_type.GetOpaqueQualType());
+  if (!type)
+    return {};
+  return GenerateType(*ts, type);
+}
+
+clang::QualType ClangASTGenerator::GenerateBuiltin(ct::Type *clike_type) {
+  clang::ASTContext &ast = m_ast;
+  llvm::StringRef name = clike_type->GetName().GetName();
+
+  // Match well-known spellings first so that same-sized types (e.g. `long` vs
+  // `long long`) map to the right Clang builtin.
+  clang::QualType by_name =
+      llvm::StringSwitch<clang::QualType>(name)
+          .Case("void", ast.VoidTy)
+          .Case("bool", ast.BoolTy)
+          .Case("char", ast.CharTy)
+          .Case("signed char", ast.SignedCharTy)
+          .Case("unsigned char", ast.UnsignedCharTy)
+          .Case("wchar_t", ast.WCharTy)
+          .Case("char8_t", ast.Char8Ty)
+          .Case("char16_t", ast.Char16Ty)
+          .Case("char32_t", ast.Char32Ty)
+          .Case("short", ast.ShortTy)
+          .Case("short int", ast.ShortTy)
+          .Case("unsigned short", ast.UnsignedShortTy)
+          .Case("short unsigned int", ast.UnsignedShortTy)
+          .Case("int", ast.IntTy)
+          .Case("unsigned int", ast.UnsignedIntTy)
+          .Case("unsigned", ast.UnsignedIntTy)
+          .Case("long", ast.LongTy)
+          .Case("long int", ast.LongTy)
+          .Case("unsigned long", ast.UnsignedLongTy)
+          .Case("long unsigned int", ast.UnsignedLongTy)
+          .Case("long long", ast.LongLongTy)
+          .Case("long long int", ast.LongLongTy)
+          .Case("unsigned long long", ast.UnsignedLongLongTy)
+          .Case("long long unsigned int", ast.UnsignedLongLongTy)
+          .Case("float", ast.FloatTy)
+          .Case("double", ast.DoubleTy)
+          .Case("long double", ast.LongDoubleTy)
+          .Case("__int128", ast.Int128Ty)
+          .Case("unsigned __int128", ast.UnsignedInt128Ty)
+          .Default(clang::QualType());
+  if (!by_name.isNull())
+    return by_name;
+
+  // Fall back to the encoding + byte size.
+  uint64_t bytes = clike_type->GetByteSize().value_or(0);
+  switch (clike_type->GetEncoding()) {
+  case eEncodingSint:
+    if (bytes == 1)
+      return ast.SignedCharTy;
+    if (bytes == 2)
+      return ast.ShortTy;
+    if (bytes == 4)
+      return ast.IntTy;
+    if (bytes == 8)
+      return ast.LongLongTy;
+    break;
+  case eEncodingUint:
+    if (bytes == 1)
+      return ast.UnsignedCharTy;
+    if (bytes == 2)
+      return ast.UnsignedShortTy;
+    if (bytes == 4)
+      return ast.UnsignedIntTy;
+    if (bytes == 8)
+      return ast.UnsignedLongLongTy;
+    break;
+  case eEncodingIEEE754:
+    if (bytes == 4)
+      return ast.FloatTy;
+    if (bytes == 8)
+      return ast.DoubleTy;
+    if (bytes == 16)
+      return ast.LongDoubleTy;
+    break;
+  default:
+    break;
+  }
+  return {};
+}
+
+clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
+                                                ct::Type *clike_type) {
+  if (!clike_type)
+    return {};
+
+  // Return the cached translation if we already generated this type.
+  auto cached = m_generated.find(clike_type);
+  if (cached != m_generated.end())
+    return clang::QualType::getFromOpaquePtr(cached->second);
+
+  Log *log = GetLog(LLDBLog::Expressions);
+  clang::QualType result;
+  if (llvm::isa<ct::BuiltinType>(clike_type))
+    result = GenerateBuiltin(clike_type);
+
+  if (result.isNull()) {
+    LLDB_LOG(log, "ClangASTGenerator: failed to translate cpp type '{0}'",
+             clike_type->GetName().GetName());
+    return {};
+  }
+
+  m_generated[clike_type] = result.getAsOpaquePtr();
+  noteReverse(m_reverse, m_type_owner, ts, result, clike_type);
+  return result;
+}
