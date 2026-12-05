@@ -53,6 +53,7 @@ class AnonymousTestCase(TestBase):
             "expression g.child.b", VARIABLES_DISPLAYED_CORRECTLY, substrs=["= 2"]
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test_expr_parent(self):
         self.build()
         if "clang" in self.getCompiler() and "3.4" in self.getCompilerVersion():

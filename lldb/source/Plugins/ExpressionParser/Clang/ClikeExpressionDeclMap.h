@@ -28,6 +28,8 @@ class ASTContext;
 class DeclContext;
 class DeclarationName;
 class NamedDecl;
+class RecordDecl;
+class TagDecl;
 } // namespace clang
 
 namespace lldb_private {
@@ -87,6 +89,14 @@ public:
   bool IsGeneratingDecls() const {
     return m_generator && m_generator->IsGenerating();
   }
+  void CompleteType(clang::TagDecl *tag_decl);
+  bool LayoutRecordType(
+      const clang::RecordDecl *record, uint64_t &size, uint64_t &alignment,
+      llvm::DenseMap<const clang::FieldDecl *, uint64_t> &field_offsets,
+      llvm::DenseMap<const clang::CXXRecordDecl *, clang::CharUnits>
+          &base_offsets,
+      llvm::DenseMap<const clang::CXXRecordDecl *, clang::CharUnits>
+          &vbase_offsets);
   void StartTranslationUnit();
 
 private:
