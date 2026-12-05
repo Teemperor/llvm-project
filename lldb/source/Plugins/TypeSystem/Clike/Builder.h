@@ -115,6 +115,10 @@ public:
   const Namespace &GetNamespace(llvm::StringRef name, const Namespace *parent,
                                 bool is_inline);
 
+  /// Intern a function scope (see Context::GetFunctionScope).
+  const FunctionScope &GetFunctionScope(llvm::StringRef name,
+                                        const DeclarationContext *parent);
+
   // Structural completion of a record type.
   void SetRecordComplete(RecordType &record);
   /// Record the size of \p record, created from a forward declaration (which
@@ -123,9 +127,6 @@ public:
   /// Record an alignment for \p record that the debug info specified
   /// explicitly (see RecordType::GetExplicitAlignmentInBits).
   void SetRecordExplicitAlignmentInBits(RecordType &record, uint64_t align);
-  /// Record \p parent as the record that contains the anonymous struct/union
-  /// \p record (see RecordType::GetAnonymousParent).
-  void SetRecordAnonymousParent(RecordType &record, const RecordType &parent);
   /// Record how \p record is passed/returned by value (from DWARF's
   /// DW_AT_calling_convention); see RecordType::ArgPassingKind.
   void SetRecordArgPassingKind(RecordType &record,
