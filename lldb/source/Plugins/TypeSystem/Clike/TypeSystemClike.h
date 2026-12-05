@@ -32,6 +32,8 @@ class DWARFASTParserClike;
 
 namespace lldb_private {
 
+class ObjCLanguageRuntime;
+
 /// A TypeSystem for C-like languages such as C, C++ and Objective-C.
 class TypeSystemClike : public TypeSystem {
   // LLVM RTTI support
@@ -471,7 +473,8 @@ private:
                   bool transparent_pointers, bool omit_empty_base_classes,
                   bool ignore_array_bounds, ValueObject *valobj);
   ChildTypeInfo GetBaseClassChild(const clike::BaseClass &base);
-  ChildTypeInfo GetFieldChild(const clike::Field &field);
+  ChildTypeInfo GetFieldChild(clike::Type *t, const clike::Field &field,
+                              ExecutionContext *exe_ctx);
 
   llvm::Expected<uint32_t>
   GetIndexOfChildWithNameImpl(clike::Type *type, llvm::StringRef name,

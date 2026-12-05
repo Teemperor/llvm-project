@@ -17,6 +17,8 @@
 
 #include "TypeName.h"
 
+#include "Plugins/LanguageRuntime/ObjC/ObjCLanguageRuntime.h"
+
 #include "lldb/Core/DumpDataExtractor.h"
 #include "lldb/Core/PluginManager.h"
 #include "lldb/Expression/UtilityFunction.h"
@@ -991,6 +993,39 @@ TypeSystemClike::GetFloatTypeSemantics(size_t byte_size, Format format) {
   return m_context.GetLanguageOpts().GetFloatTypeSemantics(byte_size, format);
 }
 
+// An Objective-C class's DWARF-recorded byte size is a compile-time constant
+// baked into whichever module's debug info produced it (and may be entirely
+// absent, e.g. for a class -- like a tagged-pointer class such as NSIndexSet
+// -- whose implementation lives in another image and was never given a
+// DW_AT_byte_size in this module). It can also be smaller than the class's
+// true instance size when ivars are added downstream of that module -- e.g. a
+// class extension in a different image adds a hidden ivar to a superclass
+// (see the hidden-ivars test): the subclass's own DW_AT_byte_size, emitted by
+// a compile that only saw the superclass's public ivars, doesn't leave room
+// for the hidden one. So the ObjC runtime's authoritative instance size is
+// queried first, mirroring the ivar-offset override in
+// GetChildAtIndex -- getting this wrong silently undersizes the
+// buffer used to materialize a whole-object expression result (e.g. `*k`),
+// truncating trailing ivars, or (for a runtime-only-sized class with no
+// DW_AT_byte_size at all) makes the class look incomplete.
+static std::optional<uint64_t>
+GetObjCRuntimeInstanceByteSize(const clike::Type *t, Process *process) {
+  if (!process)
+    return std::nullopt;
+  ObjCLanguageRuntime *objc_runtime = ObjCLanguageRuntime::Get(*process);
+  if (!objc_runtime)
+    return std::nullopt;
+  ConstString class_name(t->GetName().GetName());
+  ObjCLanguageRuntime::ClassDescriptorSP descriptor =
+      objc_runtime->GetClassDescriptorFromClassName(class_name);
+  if (!descriptor)
+    return std::nullopt;
+  uint64_t instance_size = descriptor->GetInstanceSize();
+  if (instance_size == 0)
+    return std::nullopt;
+  return instance_size;
+}
+
 llvm::Expected<uint64_t>
 TypeSystemClike::GetBitSize(opaque_compiler_type_t type,
                             ExecutionContextScope *exe_scope) {
@@ -998,6 +1033,13 @@ TypeSystemClike::GetBitSize(opaque_compiler_type_t type,
   if (!tt)
     return llvm::createStringError("invalid type");
   const clike::Type *t = Desugar(tt.get());
+  if (t->IsObjCInterface() && exe_scope) {
+    if (lldb::ProcessSP process_sp = exe_scope->CalculateProcess()) {
+      if (std::optional<uint64_t> instance_size =
+              GetObjCRuntimeInstanceByteSize(t, process_sp.get()))
+        return *instance_size * 8;
+    }
+  }
   if (std::optional<uint64_t> byte_size = t->GetByteSize())
     return *byte_size * 8;
   // Function types have no storage of their own. Matching TypeSystemClang
@@ -1365,7 +1407,7 @@ llvm::Expected<ChildTypeInfo> TypeSystemClike::GetChildAtIndexImpl(
   const Field *field = t->GetFieldAtIndex(idx - visible_base_idx);
   if (!field)
     return ChildTypeInfo();
-  return GetFieldChild(*field);
+  return GetFieldChild(t, *field, exe_ctx);
 }
 
 ChildTypeInfo TypeSystemClike::GetBaseClassChild(const clike::BaseClass &base) {
@@ -1388,10 +1430,27 @@ ChildTypeInfo TypeSystemClike::GetBaseClassChild(const clike::BaseClass &base) {
   return child;
 }
 
-ChildTypeInfo TypeSystemClike::GetFieldChild(const Field &field) {
+ChildTypeInfo TypeSystemClike::GetFieldChild(clike::Type *t, const Field &field,
+                                             ExecutionContext *exe_ctx) {
   ChildTypeInfo child;
   child.name = field.GetName().GetName().str();
   child.byte_offset = field.GetByteOffset();
+  // An Objective-C ivar's byte offset is not reliably encoded in DWARF (the
+  // compiler emits 0 for every ivar); the authoritative offset lives in the
+  // ObjC runtime's `OBJC_IVAR_$_Class.ivar` symbols. Resolve it against the
+  // live process when possible, falling back to the DWARF offset otherwise.
+  if (t->IsObjCInterface() && exe_ctx) {
+    if (Process *process = exe_ctx->GetProcessPtr()) {
+      if (ObjCLanguageRuntime *objc_runtime =
+              ObjCLanguageRuntime::Get(*process)) {
+        CompilerType parent_type = GetCompilerType(t);
+        size_t ivar_offset = objc_runtime->GetByteOffsetForIvar(
+            parent_type, field.GetName().GetName().str().c_str());
+        if (ivar_offset != static_cast<size_t>(LLDB_INVALID_IVAR_OFFSET))
+          child.byte_offset = ivar_offset;
+      }
+    }
+  }
   if (std::optional<uint64_t> byte_size = field.GetType().Get().GetByteSize())
     child.byte_size = *byte_size;
   if (field.IsBitfield()) {
@@ -1451,7 +1510,19 @@ llvm::Expected<ChildTypeInfo> TypeSystemClike::GetPointerChild(
   // (this is the explicit access that is allowed to force completion of an
   // otherwise-lazy pointee).
   CompleteTypeAssumingWriteLocked(pointee);
-  std::optional<uint64_t> byte_size = pointee->GetByteSize();
+  clike::Type *desugared_pointee = Desugar(pointee);
+  // As in GetBitSize, an ObjC class's size may only be known to the
+  // runtime (e.g. a tagged-pointer class like NSIndexSet has no
+  // DW_AT_byte_size at all), so try that before falling back to the
+  // DWARF-recorded size -- otherwise dereferencing such a pointer (e.g. via
+  // a synthetic child provider that wants a dereferenced backend object)
+  // spuriously reports the pointee as incomplete.
+  std::optional<uint64_t> byte_size;
+  if (desugared_pointee->IsObjCInterface() && exe_ctx)
+    byte_size = GetObjCRuntimeInstanceByteSize(desugared_pointee,
+                                               exe_ctx->GetProcessPtr());
+  if (!byte_size)
+    byte_size = pointee->GetByteSize();
   if (!byte_size)
     return llvm::createStringError(
         "incomplete type \"" +
@@ -1925,7 +1996,10 @@ void TypeSystemClike::Dump(llvm::raw_ostream &output, llvm::StringRef filter,
 }
 
 bool TypeSystemClike::IsRuntimeGeneratedType(opaque_compiler_type_t type) {
-  return false;
+  // An Objective-C class's layout (ivar offsets) is provided by the ObjC
+  // runtime rather than being fixed by the debug info.
+  SharedLockedType t = GetTypeForRead(type);
+  return t && Desugar(t.get())->IsObjCInterface();
 }
 
 bool TypeSystemClike::IsPointerOrReferenceType(opaque_compiler_type_t type,
