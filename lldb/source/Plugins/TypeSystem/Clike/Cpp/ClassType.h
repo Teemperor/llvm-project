@@ -27,6 +27,27 @@
 namespace lldb_private {
 namespace clike {
 
+/// A static data member of a record type (`static int s;`). Unlike a Field it
+/// occupies no storage inside the object; at runtime it is a global whose
+/// address is resolved through its mangled/linkage name. An integral
+/// `static const`/`constexpr` member may instead (or additionally) carry a
+/// compile-time constant value and have no storage at all.
+struct StaticDataMember {
+  Identifier name;
+  /// The type of this member.
+  TypeRef type;
+  /// The mangled (linkage) name of the member's definition, used to resolve
+  /// its runtime address from an expression. Empty when the member has no
+  /// storage (a constant-only `static const`/`constexpr` member).
+  Identifier mangled_name;
+  /// The compile-time constant value for an integral `static const`/`constexpr`
+  /// member (DWARF's DW_AT_const_value), as raw bits; std::nullopt when the
+  /// member has no such constant.
+  std::optional<uint64_t> const_value;
+
+  bool HasConstValue() const { return const_value.has_value(); }
+};
+
 /// A template argument of a class template instantiation (e.g. the `int` and
 /// `std::allocator<int>` of `std::vector<int, std::allocator<int>>`). Data
 /// formatters rely on these to recover, for instance, a container's element
@@ -92,9 +113,9 @@ public:
     return IsPolymorphic();
   }
 
-  // Template arguments are C++-only, so their storage lives here (not on
-  // RecordType, where a plain C struct or an Objective-C interface would
-  // needlessly reserve it).
+  // Template arguments and static data members are C++-only, so their storage
+  // lives here (not on RecordType, where a plain C struct or an Objective-C
+  // interface would needlessly reserve it).
   bool IsTemplateInstantiation() const override { return m_is_template; }
 
   uint32_t GetNumTemplateArguments() const override {
@@ -104,6 +125,16 @@ public:
   GetTemplateArgumentAtIndex(uint32_t idx) const override {
     if (idx < m_template_args.size())
       return &m_template_args[idx];
+    return nullptr;
+  }
+
+  uint32_t GetNumStaticDataMembers() const override {
+    return m_static_data_members.size();
+  }
+  const StaticDataMember *
+  GetStaticDataMemberAtIndex(uint32_t idx) const override {
+    if (idx < m_static_data_members.size())
+      return &m_static_data_members[idx];
     return nullptr;
   }
 
@@ -133,9 +164,13 @@ private:
   void AddTemplateArgument(TemplateArgument arg) {
     m_template_args.push_back(arg);
   }
+  void AddStaticDataMember(StaticDataMember member) {
+    m_static_data_members.push_back(member);
+  }
 
   std::vector<BaseClass> m_bases;
   std::vector<TemplateArgument> m_template_args;
+  std::vector<StaticDataMember> m_static_data_members;
   bool m_is_polymorphic : 1;
   bool m_is_template : 1;
 };

@@ -1716,9 +1716,10 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
       TemplateType,
       TemplateValue,
       TemplateTemplate,
-      NestedType
+      NestedType,
+      StaticDataMember
     } kind;
-    llvm::StringRef name; // Field/nested-type name; else empty.
+    llvm::StringRef name; // Field/nested-type/static-member name; else empty.
     uint64_t byte_offset = 0;
     uint64_t value = 0; // Value of a non-type template argument.
     DWARFDIE referencing_die;
@@ -1734,6 +1735,8 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
     // from its DW_AT_data_member_location expression (see BaseClass), if
     // recognized.
     std::optional<uint64_t> vbase_offset_offset = std::nullopt;
+    // For a static data member: its DW_AT_const_value, if present.
+    std::optional<uint64_t> const_value = std::nullopt;
   };
   std::vector<MemberInfo> members;
 
@@ -1843,6 +1846,28 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
           child.GetAttributeValueAsOptionalUnsigned(DW_AT_data_member_location);
       std::optional<uint64_t> data_bit_offset =
           child.GetAttributeValueAsOptionalUnsigned(DW_AT_data_bit_offset);
+      // A static data member occupies no storage in the object, so it has
+      // neither a DW_AT_data_member_location nor a DW_AT_data_bit_offset and
+      // (pre-DWARFv5) is marked DW_AT_declaration. Model it as a static data
+      // member rather than a field (a field would get a bogus offset of 0 and
+      // overlap the real members). DWARFv5 emits static data members as
+      // DW_TAG_variable, handled below.
+      if (!data_member_location && !data_bit_offset &&
+          child.GetAttributeValueAsUnsigned(DW_AT_declaration, 0)) {
+        const char *member_name = child.GetName();
+        if (member_name && member_name[0]) {
+          MemberInfo info{MemberInfo::Kind::StaticDataMember,
+                          member_name,
+                          /*byte_offset=*/0,
+                          /*value=*/0,
+                          child,
+                          child.GetAttributeValueAsReferenceDIE(DW_AT_type)};
+          info.const_value =
+              child.GetAttributeValueAsOptionalUnsigned(DW_AT_const_value);
+          members.push_back(info);
+        }
+        continue;
+      }
       members.push_back(
           {MemberInfo::Kind::Field, child.GetName(),
            data_member_location.value_or(0),
@@ -1879,6 +1904,22 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
       if (nested_name && nested_name[0])
         members.push_back({MemberInfo::Kind::NestedType, nested_name,
                            /*byte_offset=*/0, /*value=*/0, die, child});
+    } else if (tag == DW_TAG_variable) {
+      // A DW_TAG_variable child of a record is a static data member (DWARFv5;
+      // pre-DWARFv5 they appear as declaration-only DW_TAG_member, handled
+      // above). It occupies no storage in the object.
+      const char *member_name = child.GetName();
+      if (member_name && member_name[0]) {
+        MemberInfo info{MemberInfo::Kind::StaticDataMember,
+                        member_name,
+                        /*byte_offset=*/0,
+                        /*value=*/0,
+                        child,
+                        child.GetAttributeValueAsReferenceDIE(DW_AT_type)};
+        info.const_value =
+            child.GetAttributeValueAsOptionalUnsigned(DW_AT_const_value);
+        members.push_back(info);
+      }
     }
   }
 
@@ -2265,8 +2306,8 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
       }
       break;
     case MemberInfo::Kind::TemplateType:
-      // Template arguments and template-template arguments are C++-only; they
-      // only ever appear on a ClassType.
+      // Template arguments, template-template arguments and static data
+      // members are C++-only; they only ever appear on a ClassType.
       if (clike_class)
         ts.AddTemplateArgument(*clike_class, lldb::eTemplateArgumentKindType,
                                member_type, /*integral_value=*/0,
@@ -2286,6 +2327,35 @@ bool DWARFASTParserClike::CompleteTypeFromDWARF(
     case MemberInfo::Kind::NestedType:
       if (member_type)
         ts.AddNestedType(*record, ts.GetIdentifier(member.name), member_type);
+      break;
+    case MemberInfo::Kind::StaticDataMember:
+      if (member_type && clike_class) {
+        // The linkage name used to resolve the member's runtime address. The
+        // declaration DIE usually carries none (the definition, a separate
+        // CU-scope DW_TAG_variable, does), in which case clang's mangler
+        // reconstructs it from the record's qualified name when building the
+        // VarDecl. Pass through any DW_AT_linkage_name the declaration does
+        // have.
+        const char *mangled = member.referencing_die.GetMangledName(
+            /*substitute_name_allowed=*/false);
+        // A constant is only folded when it actually fits what the model can
+        // hold (see StaticDataMember::const_value, a uint64_t). A wider one --
+        // an `__int128` member's DW_AT_const_value, emitted as a 16-byte block
+        // -- would otherwise be read as a meaningless 64-bit number and
+        // reported as the member's value. Dropping it instead leaves the member
+        // with no constant, so it resolves through its runtime address like any
+        // other and reports an honest error when there isn't one. Matches
+        // TypeSystemClang, which also declines to fold these.
+        std::optional<uint64_t> const_value = member.const_value;
+        if (const_value) {
+          std::optional<uint64_t> byte_size =
+              member_type->Desugar()->GetByteSize();
+          if (!byte_size || *byte_size > sizeof(uint64_t))
+            const_value = std::nullopt;
+        }
+        ts.AddStaticDataMember(*clike_class, member.name, member_type,
+                               mangled ? mangled : "", const_value);
+      }
       break;
     }
   }
