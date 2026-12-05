@@ -267,8 +267,18 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
   if (sname.starts_with("$") && !sname.starts_with("$__lldb")) {
     if (LookupPersistentVariable(dc, ConstString(sname), decls))
       return true;
-    // Not a persistent variable: fall back to treating it as a register
-    // name (e.g. `$arg1`, `$pc`, `$sp`), mirroring ClangExpressionDeclMap.
+    // Don't service internal lookups during generation (see
+    // FindVisibleDeclsInNamespace).
+    if (IsGeneratingDecls())
+      return false;
+    // Not a persistent variable: maybe it's a persistent TYPE (`struct
+    // $foo`, a persistent typedef `$bar`) declared by an earlier
+    // expression.
+    if (LookupPersistentType(dc, ConstString(sname), decls))
+      return true;
+    // Not a persistent variable or type: fall back to treating it as a
+    // register name (e.g. `$arg1`, `$pc`, `$sp`), mirroring
+    // ClangExpressionDeclMap.
     return LookupRegister(dc, ConstString(sname), decls);
   }
   // A variable or type referenced by the expression (e.g. `x`, `g_global`
@@ -534,6 +544,48 @@ bool ClikeExpressionDeclMap::LookupPersistentVariable(
   parser_vars->m_llvm_value = nullptr;
   parser_vars->m_lldb_value.Clear();
   return true;
+}
+
+bool ClikeExpressionDeclMap::LookupPersistentType(
+    const clang::DeclContext *dc, ConstString name,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  Log *log = GetLog(LLDBLog::Expressions);
+  if (!m_persistent_vars)
+    return false;
+
+  std::optional<CompilerType> pvar_type =
+      m_persistent_vars->GetCompilerTypeFromPersistentDecl(name);
+  if (!pvar_type || !*pvar_type || !pvar_type->GetTypeSystem<TypeSystemClike>())
+    return false;
+
+  // Regenerate a fresh clang type for the current expression's ASTContext --
+  // the type was registered by a previous, now-destroyed expression's parse,
+  // so any clang type it was originally converted from is long gone. Only the
+  // clike CompilerType (which is context-independent) survived.
+  clang::QualType qt = GetGenerator().Generate(*pvar_type);
+  if (qt.isNull()) {
+    LLDB_LOG(log,
+             "ClikeEDM: couldn't generate a parser type for persistent "
+             "type {0}",
+             name);
+    return false;
+  }
+
+  // A persistent typedef (`$bar`) must surface its own TypedefDecl (whose
+  // name is the alias, e.g. `$bar`), not the decl of the type it aliases --
+  // mirrors LookupType's handling of a debug-info typedef.
+  if (const auto *tdt = qt->getAs<clang::TypedefType>()) {
+    decls.push_back(tdt->getDecl());
+    return true;
+  }
+  if (clang::TagDecl *tag = qt->getAsTagDecl()) {
+    // Make sure the members are available (e.g. for `$my_foo.a` or sizeof).
+    if (auto *record = llvm::dyn_cast<clang::RecordDecl>(tag))
+      GetGenerator().CompleteRecord(record);
+    decls.push_back(tag);
+    return true;
+  }
+  return false;
 }
 
 bool ClikeExpressionDeclMap::LookupRegister(
