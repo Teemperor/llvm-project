@@ -15,6 +15,7 @@ class ThreadStepInAvoidRegexTestCase(TestBase):
         self.line2 = line_number("main.c", "// assignment to B2")
 
     @skipIfWindows
+    @add_test_categories(["typesystem-clike"])
     def test_step_out_avoid_regexp(self):
         """Exercise thread step-in -r"""
         self.build()
