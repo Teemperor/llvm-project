@@ -174,6 +174,18 @@ private:
                        llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
   CompilerType GetLldbClassType();
 
+  /// Resolve free overloaded operators for the operator name \p name. If
+  /// \p scope_ns is set the lookup is qualified (`A::operator<`) and only
+  /// operators in that namespace are found and placed there.
+  bool LookupOperatorFunctions(const clang::DeclContext *dc,
+                               clang::DeclarationName name,
+                               llvm::SmallVectorImpl<clang::NamedDecl *> &decls,
+                               const clang::NamespaceDecl *scope_ns = nullptr);
+
+  /// The NamespaceDecl for the namespace of operator \p function, so ADL finds
+  /// it for `a < b`. Null for a global operator.
+  clang::DeclContext *GetOperatorDeclContext(Function *function);
+
   /// Generate FunctionDecls in \p dc for free functions named \p name, in
   /// \p scope if valid, otherwise target-wide. \p shared_seen dedups by
   /// signature across calls. A non-empty \p require_ns_name matches any
@@ -312,6 +324,11 @@ private:
   /// ClangUtilityFunctionHelper::ResetDeclMap for self-contained utility
   /// functions (see FindExternalVisibleDecls).
   bool m_lookups_enabled = true;
+  /// Set while LookupOperatorFunctions is running. Adding a generated operator
+  /// decl into its (external-visible) namespace makes clang reconcile that
+  /// name, which routes an operator lookup back here; this guard stops that
+  /// reentrant lookup from recursively resolving the same operators.
+  bool m_resolving_operators = false;
   /// Names whose resolution is in flight, so a reentrant lookup for them is
   /// not serviced twice. Keyed on the identifier only, not (context, name).
   /// Mirrors ClangASTSource::m_active_lookups.

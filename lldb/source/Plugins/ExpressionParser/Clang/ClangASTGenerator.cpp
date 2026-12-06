@@ -39,6 +39,7 @@
 #include "clang/AST/CXXInheritance.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
+#include "clang/AST/DeclarationName.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/RecordLayout.h"
@@ -48,10 +49,12 @@
 #include "clang/Basic/FileManager.h"
 #include "clang/Basic/IdentifierTable.h"
 #include "clang/Basic/LangOptions.h"
+#include "clang/Basic/OperatorKinds.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Basic/TargetInfo.h"
 #include "clang/Basic/TargetOptions.h"
 #include "clang/Frontend/ASTConsumers.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
 
 #include <algorithm>
@@ -59,6 +62,59 @@
 using namespace lldb_private;
 using namespace lldb;
 namespace ct = clike;
+
+/// Map the spelling after `operator` (e.g. `==`) to its
+/// clang::OverloadedOperatorKind, or OO_None if \p spelling is not an
+/// overloadable operator token (e.g. a conversion operator).
+static clang::OverloadedOperatorKind
+GetOverloadedOperatorKind(llvm::StringRef spelling) {
+  return llvm::StringSwitch<clang::OverloadedOperatorKind>(spelling)
+      .Case("new", clang::OO_New)
+      .Case("delete", clang::OO_Delete)
+      .Case("new[]", clang::OO_Array_New)
+      .Case("delete[]", clang::OO_Array_Delete)
+      .Case("+", clang::OO_Plus)
+      .Case("-", clang::OO_Minus)
+      .Case("*", clang::OO_Star)
+      .Case("/", clang::OO_Slash)
+      .Case("%", clang::OO_Percent)
+      .Case("^", clang::OO_Caret)
+      .Case("&", clang::OO_Amp)
+      .Case("|", clang::OO_Pipe)
+      .Case("~", clang::OO_Tilde)
+      .Case("!", clang::OO_Exclaim)
+      .Case("=", clang::OO_Equal)
+      .Case("<", clang::OO_Less)
+      .Case(">", clang::OO_Greater)
+      .Case("+=", clang::OO_PlusEqual)
+      .Case("-=", clang::OO_MinusEqual)
+      .Case("*=", clang::OO_StarEqual)
+      .Case("/=", clang::OO_SlashEqual)
+      .Case("%=", clang::OO_PercentEqual)
+      .Case("^=", clang::OO_CaretEqual)
+      .Case("&=", clang::OO_AmpEqual)
+      .Case("|=", clang::OO_PipeEqual)
+      .Case("<<", clang::OO_LessLess)
+      .Case(">>", clang::OO_GreaterGreater)
+      .Case("<<=", clang::OO_LessLessEqual)
+      .Case(">>=", clang::OO_GreaterGreaterEqual)
+      .Case("==", clang::OO_EqualEqual)
+      .Case("!=", clang::OO_ExclaimEqual)
+      .Case("<=", clang::OO_LessEqual)
+      .Case(">=", clang::OO_GreaterEqual)
+      .Case("<=>", clang::OO_Spaceship)
+      .Case("&&", clang::OO_AmpAmp)
+      .Case("||", clang::OO_PipePipe)
+      .Case("++", clang::OO_PlusPlus)
+      .Case("--", clang::OO_MinusMinus)
+      .Case(",", clang::OO_Comma)
+      .Case("->*", clang::OO_ArrowStar)
+      .Case("->", clang::OO_Arrow)
+      .Case("()", clang::OO_Call)
+      .Case("[]", clang::OO_Subscript)
+      .Case("co_await", clang::OO_Coawait)
+      .Default(clang::OO_None);
+}
 
 /// Checks whether \p m1 is an overload of \p m2 (as opposed to an override).
 /// Two virtual methods that merely share a name but differ in signature are
@@ -1206,12 +1262,48 @@ static clang::QualType GetQualifiedMethodType(clang::ASTContext &ast,
                              epi);
 }
 
+/// The operator the method named \p name declares, or OO_None if it is not an
+/// operator. Sets \p is_conversion if it is a conversion operator instead.
+static clang::OverloadedOperatorKind ParseOperatorName(llvm::StringRef name,
+                                                       bool &is_conversion) {
+  is_conversion = false;
+  llvm::StringRef rest = name;
+  if (!rest.consume_front("operator"))
+    return clang::OO_None;
+  // clang spells single-token operators without a space
+  // (`operator==`), but `new`/`delete` and conversion operators with
+  // one (`operator new`, `operator int`).
+  llvm::StringRef token = rest.ltrim();
+  bool had_space = rest.size() != token.size();
+  clang::OverloadedOperatorKind oo = GetOverloadedOperatorKind(token);
+  // In DWARF, an explicitly instantiated templated operator has its template
+  // arguments right after the token (`operator*<int *, 0>`), so strip them and
+  // retry.
+  if (oo == clang::OO_None) {
+    if (size_t lt = token.find('<'); lt != llvm::StringRef::npos && lt != 0)
+      oo = GetOverloadedOperatorKind(token.substr(0, lt));
+  }
+  // A word-spelled operator (`operator new`, `operator co_await`) is
+  // only an operator when spelled with a space; without one it is an
+  // ordinary method whose name happens to start with "operator" (e.g.
+  // `operatornew`).
+  bool token_is_word = !token.empty() && llvm::isAlpha(token.front());
+  if (oo != clang::OO_None && token_is_word && !had_space)
+    oo = clang::OO_None;
+  // A conversion operator: the name after `operator` is a type spelling
+  // (`int`, `long`, ...) rather than an operator token.
+  if (oo == clang::OO_None && had_space && !token.empty())
+    is_conversion = true;
+  return oo;
+}
+
 /// Create the unattached declaration of the member function \p mf of \p decl.
 /// Constructors and destructors need their special declaration names, or clang
 /// won't treat e.g. `Foo(2)` as a constructor call.
 static clang::CXXMethodDecl *CreateMethodDecl(clang::ASTContext &ast,
                                               clang::CXXRecordDecl *decl,
-                                              const ct::MemberFunction &mf) {
+                                              const ct::MemberFunction &mf,
+                                              clang::QualType method_qt) {
   switch (mf.kind) {
   case ct::MemberFunctionKind::Constructor: {
     auto *ctor = clang::CXXConstructorDecl::CreateDeserialized(
@@ -1231,9 +1323,32 @@ static clang::CXXMethodDecl *CreateMethodDecl(clang::ASTContext &ast,
     return dtor;
   }
   case ct::MemberFunctionKind::Method: {
+    // Operators and conversion operators need their special declaration names
+    // (and conversions a CXXConversionDecl) so operator syntax and casts
+    // resolve to them. Names merely starting with "operator" (e.g.
+    // `operatorint`) stay identifiers.
+    bool is_conversion;
+    clang::OverloadedOperatorKind oo =
+        ParseOperatorName(mf.name.GetName(), is_conversion);
+
+    if (is_conversion) {
+      auto *conv = clang::CXXConversionDecl::CreateDeserialized(
+          ast, clang::GlobalDeclID());
+      const auto *proto = method_qt->getAs<clang::FunctionProtoType>();
+      clang::QualType conv_ty =
+          proto ? proto->getReturnType() : clang::QualType();
+      conv->setDeclName(ast.DeclarationNames.getCXXConversionFunctionName(
+          ast.getCanonicalType(conv_ty)));
+      conv->setExplicitSpecifier(clang::ExplicitSpecifier(
+          nullptr, clang::ExplicitSpecKind::ResolvedFalse));
+      return conv;
+    }
     auto *method =
         clang::CXXMethodDecl::CreateDeserialized(ast, clang::GlobalDeclID());
-    method->setDeclName(&ast.Idents.get(mf.name.GetName()));
+    if (oo != clang::OO_None)
+      method->setDeclName(ast.DeclarationNames.getCXXOperatorName(oo));
+    else
+      method->setDeclName(&ast.Idents.get(mf.name.GetName()));
     return method;
   }
   }
@@ -1248,7 +1363,7 @@ void ClangASTGenerator::AddMemberFunction(TypeSystemClike &ts,
   if (method_qt.isNull())
     return;
   method_qt = GetQualifiedMethodType(ast, method_qt, mf);
-  clang::CXXMethodDecl *method = CreateMethodDecl(ast, decl, mf);
+  clang::CXXMethodDecl *method = CreateMethodDecl(ast, decl, mf, method_qt);
   method->setDeclContext(decl);
   method->setType(method_qt);
   method->setStorageClass(mf.is_static ? clang::SC_Static : clang::SC_None);
@@ -1464,6 +1579,19 @@ ClangASTGenerator::GenerateFunction(llvm::StringRef name,
       TypeSystemClike::GetClikeType(function_clike_type.GetOpaqueQualType())));
   return BuildFunction(clang::DeclarationName(&ast.Idents.get(name)),
                        function_qt, asm_label, clike_fn);
+}
+
+clang::FunctionDecl *
+ClangASTGenerator::GenerateFunction(clang::DeclarationName name,
+                                    const CompilerType &function_clike_type,
+                                    llvm::StringRef asm_label) {
+  GenerationGuard guard(*this);
+  clang::QualType function_qt = Generate(function_clike_type);
+  if (function_qt.isNull() || !function_qt->getAs<clang::FunctionProtoType>())
+    return nullptr;
+  auto *clike_fn = llvm::dyn_cast_or_null<ct::FunctionType>(Desugar(
+      TypeSystemClike::GetClikeType(function_clike_type.GetOpaqueQualType())));
+  return BuildFunction(name, function_qt, asm_label, clike_fn);
 }
 
 clang::FunctionDecl *
