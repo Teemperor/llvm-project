@@ -748,6 +748,10 @@ bool ClikeExpressionDeclMap::LookupGlobalVariable(
     // An unqualified global lookup must not let a namespace-scoped `NN::a`
     // shadow `::a`, but FindGlobalVariables doesn't filter by scope.
     if (!scope.IsValid()) {
+      // A static class member like `A::a` reports a global decl context but
+      // isn't reachable as `a` or `::a`.
+      if (var->IsStaticMember())
+        continue;
       CompilerDeclContext var_ctx = var->GetDeclContext();
       if (var_ctx.IsValid()) {
         bool global_reachable = true;
