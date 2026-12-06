@@ -33,6 +33,34 @@ CompilerType ClangTypeConverter::Convert(clang::QualType qt) {
   if (qt.isNull())
     return {};
 
+  // A deduced `auto`/`decltype(auto)` type (once deduction has run) wraps the
+  // real deduced type. We never generate `AutoType`/`DeducedType` nodes, so
+  // they aren't in the reverse map; peel to the deduced type so the result can
+  // be sized. Unlike `typeof`/`decltype` below we don't preserve `auto` as
+  // display sugar -- the deduced type (e.g. `int`, `long`, a record) is the
+  // result type.
+  qt = Desugar(qt);
+  if (qt.isNull())
+    return {};
+
+  // `typeof`/`decltype` sugar (`typeof (i)`, `__typeof__(i)`, `decltype(i)`)
+  // wraps a resolved underlying type. None of these sugar nodes are in the
+  // reverse map (we never generate them), so map the underlying type and wrap
+  // it in display sugar preserving the source spelling -- mirroring
+  // TypeSystemClang, whose display name for `decltype(i) j` stays `decltype(i)`
+  // while the canonical type desugars to `int`.
+  if (llvm::isa<clang::TypeOfExprType, clang::TypeOfType, clang::DecltypeType>(
+          qt.getTypePtr())) {
+    if (CompilerType inner = Convert(qt.getCanonicalType())) {
+      std::string spelling = qt.getAsString(m_ast.getPrintingPolicy());
+      if (!spelling.empty()) {
+        return clike::Builder(m_target).CreateElaboratedType(spelling, inner);
+      }
+      return inner;
+    }
+    return {};
+  }
+
   // Types we generated (including cv-qualified variants) map back directly.
   bool found = false;
   if (CompilerType mapped = ConvertViaReverseMap(qt, found); found)
@@ -81,6 +109,12 @@ CompilerType ClangTypeConverter::Convert(clang::QualType qt) {
   // e.g. the `T &` VarDecls we synthesize for locals or the result
   // synthesizer's pointer wrappers) aren't in the map. Reconstruct them.
   return ConvertDerived(qt);
+}
+
+clang::QualType ClangTypeConverter::Desugar(clang::QualType qt) {
+  if (const auto *deduced = qt->getContainedDeducedType())
+    return deduced->getDeducedType();
+  return qt;
 }
 
 CompilerType ClangTypeConverter::ConvertViaReverseMap(clang::QualType qt,
