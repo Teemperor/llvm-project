@@ -18,11 +18,13 @@
 #include "lldb/Expression/DiagnosticManager.h"
 #include "lldb/Expression/Expression.h"
 #include "lldb/Expression/ExpressionVariable.h"
+#include "lldb/Symbol/Block.h"
 #include "lldb/Symbol/CompileUnit.h"
 #include "lldb/Symbol/Function.h"
 #include "lldb/Symbol/ObjectFile.h"
 #include "lldb/Symbol/Symbol.h"
 #include "lldb/Symbol/SymbolContext.h"
+#include "lldb/Symbol/SymbolFile.h"
 #include "lldb/Symbol/Type.h"
 #include "lldb/Symbol/Variable.h"
 #include "lldb/Symbol/VariableList.h"
@@ -39,8 +41,12 @@
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclarationName.h"
 #include "clang/Sema/ExternalSemaSource.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/FormatVariadic.h"
+
+#include <algorithm>
+#include <functional>
 
 using namespace lldb_private;
 using namespace lldb;
@@ -88,6 +94,14 @@ public:
 
   void StartTranslationUnit(clang::ASTConsumer *) override {
     m_map.StartTranslationUnit();
+  }
+
+  void StartedQualifiedLookup(const clang::DeclContext *dc) override {
+    m_map.StartedQualifiedLookup(dc);
+  }
+
+  void FinishedQualifiedLookup(const clang::DeclContext *dc) override {
+    m_map.FinishedQualifiedLookup(dc);
   }
 
 private:
@@ -205,21 +219,6 @@ void ClikeExpressionDeclMap::StartTranslationUnit() {
   m_ast_context->getTranslationUnitDecl()->setHasExternalLexicalStorage();
 }
 
-clang::NamedDecl *ClikeExpressionDeclMap::CreateLocalVarsNamespace(
-    const clang::DeclContext *dc,
-    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
-  clang::ASTContext &ast = *m_ast_context;
-  auto *tu = ast.getTranslationUnitDecl();
-  auto *nsd = clang::NamespaceDecl::Create(
-      ast, tu, /*Inline=*/false, clang::SourceLocation(),
-      clang::SourceLocation(), &ast.Idents.get("$__lldb_local_vars"),
-      /*PrevDecl=*/nullptr, /*Nested=*/false);
-  // Members (the local variables) are provided on demand.
-  clang::Decl::castToDeclContext(nsd)->setHasExternalVisibleStorage(true);
-  decls.push_back(nsd);
-  return nsd;
-}
-
 void ClikeExpressionDeclMap::CompleteType(clang::TagDecl *tag_decl) {
   if (m_ast_context)
     GetGenerator().CompleteRecord(tag_decl);
@@ -238,6 +237,21 @@ bool ClikeExpressionDeclMap::LayoutRecordType(
                                      base_offsets, vbase_offsets);
 }
 
+clang::NamedDecl *ClikeExpressionDeclMap::CreateLocalVarsNamespace(
+    const clang::DeclContext *dc,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  clang::ASTContext &ast = *m_ast_context;
+  auto *tu = ast.getTranslationUnitDecl();
+  auto *nsd = clang::NamespaceDecl::Create(
+      ast, tu, /*Inline=*/false, clang::SourceLocation(),
+      clang::SourceLocation(), &ast.Idents.get("$__lldb_local_vars"),
+      /*PrevDecl=*/nullptr, /*Nested=*/false);
+  // Members (the local variables) are provided on demand.
+  clang::Decl::castToDeclContext(nsd)->setHasExternalVisibleStorage(true);
+  decls.push_back(nsd);
+  return nsd;
+}
+
 bool ClikeExpressionDeclMap::FindExternalVisibleDecls(
     const clang::DeclContext *dc, clang::DeclarationName name,
     llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
@@ -249,14 +263,39 @@ bool ClikeExpressionDeclMap::FindExternalVisibleDecls(
     return false;
   llvm::StringRef sname = ii->getName();
 
-  if (const auto *nsd = llvm::dyn_cast<clang::NamespaceDecl>(dc)) {
-    if (nsd->getName() == "$__lldb_local_vars")
-      return LookupLocalVariable(dc, ConstString(sname), decls);
+  // Placing a generated decl into an external-visible context makes clang look
+  // the name up again here. Key on the name only, like
+  // ClangASTSource::m_active_lookups, because e.g. placing into an inline
+  // namespace calls back for the parent namespace instead.
+  if (!m_active_lookups.insert(ii).second)
     return false;
-  }
+  llvm::scope_exit end_lookup([&] { m_active_lookups.erase(ii); });
+
+  if (const auto *nsd = llvm::dyn_cast<clang::NamespaceDecl>(dc))
+    return FindVisibleDeclsInNamespace(nsd, sname, decls);
 
   if (llvm::isa<clang::TranslationUnitDecl>(dc))
     return FindVisibleDeclsInTranslationUnit(dc, sname, decls);
+  return false;
+}
+
+bool ClikeExpressionDeclMap::FindVisibleDeclsInNamespace(
+    const clang::NamespaceDecl *nsd, llvm::StringRef sname,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  if (nsd->getName() == "$__lldb_local_vars")
+    return LookupLocalVariable(nsd, ConstString(sname), decls);
+  // A member lookup inside a real C++ namespace. The decl may be one we
+  // created for an identifier reference (already registered) or one the
+  // generator created while placing a namespace-scoped type; build the
+  // routing map on demand for the latter.
+  if (m_namespace_maps.count(nsd) || EnsureGeneratorNamespaceMap(nsd)) {
+    // Placing a generated record into the namespace makes clang look its name
+    // up here. Servicing such internal lookups would recurse, and genuine
+    // references are resolved outside generation.
+    if (IsGeneratingDecls())
+      return false;
+    return LookupInNamespace(nsd, ConstString(sname), decls);
+  }
   return false;
 }
 
@@ -286,8 +325,8 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     // ClangExpressionDeclMap.
     return LookupRegister(dc, ConstString(sname), decls);
   }
-  // A variable, function or type referenced by the expression (e.g. `x`,
-  // `globalFuncCall()` or `myint`).
+  // A free function or global variable referenced by the expression
+  // (e.g. `globalFuncCall()` or `g_global`).
   if (!sname.starts_with("$")) {
     // Disabled only for self-contained utility functions. Otherwise Sema
     // probing e.g. `dlopen` while parsing the function's own declaration of it
@@ -311,16 +350,26 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     // for unqualified names before falling back to globals.
     if (LookupLocalVariable(dc, ConstString(sname), decls))
       return true;
+    // Unqualified name: first honor the frame's enclosing namespace scope
+    // (an expression in `A::B::f` should see names in `A::B`, then `A`), then
+    // fall through to a global-scope search.
+    if (LookupInFrameNamespaces(dc, ConstString(sname), decls))
+      return true;
     // A name at file scope can refer to a global variable or a function.
     // Prefer the variable (an object shadows a function of the same name in
     // C/C++ unqualified lookup), then fall back to functions.
-    bool found = LookupGlobalVariable(dc, ConstString(sname), decls);
+    bool found =
+        LookupGlobalVariable(dc, ConstString(sname),
+                             /*module=*/nullptr, CompilerDeclContext(), decls);
     if (!found)
-      found = LookupFunctions(dc, ConstString(sname), decls);
+      found = LookupFunctions(dc, ConstString(sname), /*module=*/nullptr,
+                              CompilerDeclContext(), decls);
     // Also return a type or namespace of the same name: a variable hides it for
     // a bare `D`, but `D::i` must still find the class. Clang picks the right
     // one for the context.
-    found |= LookupType(dc, ConstString(sname), decls);
+    found |= LookupType(dc, ConstString(sname), /*module=*/nullptr,
+                        CompilerDeclContext(), decls);
+    found |= LookupNamespace(dc, ConstString(sname), decls);
     // Persistent types aren't backed by debug info. Only tried after all
     // debug-info candidates missed so they never shadow a real type.
     if (!found)
@@ -401,8 +450,10 @@ bool ClikeExpressionDeclMap::LookupLocalVariable(
 }
 
 bool ClikeExpressionDeclMap::LookupFunctions(
-    const clang::DeclContext *dc, ConstString name,
-    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+    const clang::DeclContext *dc, ConstString name, lldb::ModuleSP module,
+    const CompilerDeclContext &scope,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls,
+    llvm::StringSet<> *shared_seen, llvm::StringRef require_ns_name) {
   Target *target = m_exe_ctx.GetTargetPtr();
   if (!target)
     return false;
@@ -411,42 +462,54 @@ bool ClikeExpressionDeclMap::LookupFunctions(
   ModuleFunctionSearchOptions options;
   options.include_inlines = false;
   options.include_symbols = true;
-  target->GetImages().FindFunctions(
-      name, lldb::eFunctionNameTypeFull | lldb::eFunctionNameTypeBase, options,
-      sc_list);
-
-  // A target-wide search can return, alongside a global `::func()`, a
-  // file-local `static func()` from another translation unit that has the same
-  // signature. In C++ a file-static function in the current translation unit
-  // hides the global one, so when the frame's own compile unit declares a
-  // matching function, prefer it: order those candidates first so the signature
-  // dedup below keeps the frame-CU-local one rather than an arbitrary
-  // same-signature duplicate.
-  std::vector<SymbolContext> ordered(sc_list.begin(), sc_list.end());
-  if (StackFrame *frame = m_exe_ctx.GetFramePtr()) {
-    SymbolContext frame_sc =
-        frame->GetSymbolContext(lldb::eSymbolContextCompUnit);
-    if (CompileUnit *frame_cu = frame_sc.comp_unit)
-      std::stable_sort(
-          ordered.begin(), ordered.end(),
-          [frame_cu](const SymbolContext &a, const SymbolContext &b) {
-            return (a.comp_unit == frame_cu) && (b.comp_unit != frame_cu);
-          });
+  if (scope.IsValid() && module && require_ns_name.empty()) {
+    // A namespace-scoped lookup: restrict to functions declared in that
+    // namespace, matching only the basename.
+    module->FindFunctions(name, scope, lldb::eFunctionNameTypeBase, options,
+                          sc_list);
+  } else {
+    target->GetImages().FindFunctions(
+        name, lldb::eFunctionNameTypeFull | lldb::eFunctionNameTypeBase,
+        options, sc_list);
   }
 
+  // A file-local `static` function in the frame's CU hides same-signature
+  // functions from other CUs, so order those first for the signature dedup
+  // below.
+  std::vector<SymbolContext> ordered(sc_list.begin(), sc_list.end());
+  if (!scope.IsValid()) {
+    if (StackFrame *frame = m_exe_ctx.GetFramePtr()) {
+      SymbolContext frame_sc =
+          frame->GetSymbolContext(lldb::eSymbolContextCompUnit);
+      if (CompileUnit *frame_cu = frame_sc.comp_unit)
+        std::stable_sort(
+            ordered.begin(), ordered.end(),
+            [frame_cu](const SymbolContext &a, const SymbolContext &b) {
+              return (a.comp_unit == frame_cu) && (b.comp_unit != frame_cu);
+            });
+    }
+  }
+
+  clang::ASTContext &ast = *m_ast_context;
   bool added = false;
-  // FindFunctions can return the same underlying function more than once (e.g.
-  // matched both by base and full name, or once per module), and a name can
-  // resolve to several distinct functions that share an identical signature
-  // (e.g. a file-local `static` function defined in several translation units).
-  // Both cases would synthesize identical-signature FunctionDecls, which clang
-  // then reports as an ambiguous call. Genuine overloads differ in signature
-  // and must remain distinct, so dedup by the function's type signature.
-  llvm::StringSet<> seen_signatures;
+  // FindFunctions can return the same function several times, and distinct
+  // functions can share a signature (e.g. a `static` function in several CUs).
+  // Identical FunctionDecls would make the call ambiguous, so dedup by
+  // signature. A shared set lets an inner scope's overload hide an outer one.
+  llvm::StringSet<> local_seen;
+  llvm::StringSet<> &seen_signatures = shared_seen ? *shared_seen : local_seen;
   for (const SymbolContext &sc : ordered) {
     Function *function = sc.function;
     if (!function)
       continue;
+    // When restricting to a named namespace (the lumping fallback), keep only
+    // functions whose immediate enclosing namespace has that basename, e.g.
+    // `A::B::func` for `require_ns_name == "B"`.
+    if (!require_ns_name.empty()) {
+      CompilerDeclContext fn_ctx = function->GetDeclContext();
+      if (!fn_ctx || fn_ctx.GetName().GetStringRef() != require_ns_name)
+        continue;
+    }
     Type *func_type = function->GetType();
     if (!func_type)
       continue;
@@ -457,6 +520,17 @@ bool ClikeExpressionDeclMap::LookupFunctions(
     if (!seen_signatures.insert(func_clike_type.GetTypeName().GetStringRef())
              .second)
       continue;
+
+    // The same target function can be reached by more than one lookup for a
+    // single call (ordinary unqualified lookup plus argument-dependent lookup);
+    // reuse the FunctionDecl generated the first time so the two lookups do not
+    // produce two identical-signature decls (which clang reports as ambiguous).
+    if (clang::FunctionDecl *cached =
+            m_generated_functions.lookup(function->GetID())) {
+      decls.push_back(cached);
+      added = true;
+      continue;
+    }
 
     // Build the asm label the JIT resolves the call through.
     ConstString mangled = function->GetMangled().GetMangledName();
@@ -471,6 +545,16 @@ bool ClikeExpressionDeclMap::LookupFunctions(
 
     if (clang::FunctionDecl *fd = GetGenerator().GenerateFunction(
             name.GetStringRef(), func_clike_type, label)) {
+      // Register the decl before placing it: placing it makes clang look the
+      // name up again, and that reentrant lookup must reuse this decl rather
+      // than create an identical one.
+      m_generated_functions[function->GetID()] = fd;
+      // A namespace-scoped function must live in the namespace decl so its
+      // (mangled) qualified name is correct and clang finds it there.
+      if (dc && dc != ast.getTranslationUnitDecl()) {
+        fd->setDeclContext(const_cast<clang::DeclContext *>(dc));
+        const_cast<clang::DeclContext *>(dc)->addDecl(fd);
+      }
       decls.push_back(fd);
       added = true;
     }
@@ -616,20 +700,49 @@ bool ClikeExpressionDeclMap::LookupGlobalDataSymbol(
 }
 
 bool ClikeExpressionDeclMap::LookupGlobalVariable(
-    const clang::DeclContext *dc, ConstString name,
+    const clang::DeclContext *dc, ConstString name, lldb::ModuleSP module,
+    const CompilerDeclContext &scope,
     llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
   Log *log = GetLog(LLDBLog::Expressions);
   Target *target = m_exe_ctx.GetTargetPtr();
   if (!target)
     return false;
 
+  // Search for a global (or file-static) variable by name, either restricted to
+  // a namespace (in one module) or across the whole target.
   VariableList vars;
-  target->GetImages().FindGlobalVariables(name, -1, vars);
+  if (scope.IsValid() && module)
+    module->FindGlobalVariables(name, scope, -1, vars);
+  else
+    target->GetImages().FindGlobalVariables(name, -1, vars);
 
   for (size_t i = 0, e = vars.GetSize(); i != e; ++i) {
     VariableSP var = vars.GetVariableAtIndex(i);
-    if (!var || var->GetName() != name)
+    // A namespace-scoped variable reports its fully-qualified name (e.g.
+    // "A::B::j") from GetName(); compare the unqualified spelling.
+    if (!var || (var->GetName() != name && var->GetUnqualifiedName() != name))
       continue;
+
+    // An unqualified global lookup must not let a namespace-scoped `NN::a`
+    // shadow `::a`, but FindGlobalVariables doesn't filter by scope.
+    if (!scope.IsValid()) {
+      CompilerDeclContext var_ctx = var->GetDeclContext();
+      if (var_ctx.IsValid()) {
+        bool global_reachable = true;
+        for (const clike::DeclarationContext *ctx =
+                 TypeSystemClike::GetDeclarationContext(
+                     var_ctx.GetOpaqueDeclContext());
+             ctx; ctx = ctx->GetParent()) {
+          const auto *ns = llvm::dyn_cast<clike::Namespace>(ctx);
+          if (!ns || (!ns->IsInline() && !ns->IsAnonymous())) {
+            global_reachable = false;
+            break;
+          }
+        }
+        if (!global_reachable)
+          continue;
+      }
+    }
 
     Type *var_type = var->GetType();
     if (!var_type)
@@ -678,7 +791,8 @@ bool ClikeExpressionDeclMap::LookupGlobalVariable(
 }
 
 bool ClikeExpressionDeclMap::LookupType(
-    const clang::DeclContext *dc, ConstString name,
+    const clang::DeclContext *dc, ConstString name, lldb::ModuleSP module,
+    const CompilerDeclContext &scope,
     llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
   Log *log = GetLog(LLDBLog::Expressions);
   Target *target = m_exe_ctx.GetTargetPtr();
@@ -687,11 +801,17 @@ bool ClikeExpressionDeclMap::LookupType(
 
   // Search for a type with this (unqualified) name. The legacy
   // ClangExpressionDeclMap gets type lookups from ClangASTSource; the
-  // TypeSystemClike path has no such helper, so do it here.
+  // TypeSystemClike path has no such helper, so do it here. A namespace-scoped
+  // lookup restricts the query to the namespace (in one module).
   TypeResults results;
-  TypeQuery query(name.GetStringRef(), TypeQueryOptions::e_exact_match |
-                                           TypeQueryOptions::e_find_one);
-  target->GetImages().FindTypes(nullptr, query, results);
+  if (scope.IsValid() && module) {
+    TypeQuery query(scope, name, TypeQueryOptions::e_find_one);
+    module->FindTypes(query, results);
+  } else {
+    TypeQuery query(name.GetStringRef(), TypeQueryOptions::e_exact_match |
+                                             TypeQueryOptions::e_find_one);
+    target->GetImages().FindTypes(nullptr, query, results);
+  }
   lldb::TypeSP type_sp = results.GetFirstType();
   if (!type_sp)
     return false;
@@ -735,6 +855,311 @@ bool ClikeExpressionDeclMap::LookupType(
     return true;
   }
   return false;
+}
+
+bool ClikeExpressionDeclMap::LookupNamespace(
+    const clang::DeclContext *parent_dc, ConstString name,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  Target *target = m_exe_ctx.GetTargetPtr();
+  if (!target || !m_ast_context)
+    return false;
+
+  // Find the namespace `name` in each module, in the global namespace for a
+  // top-level lookup or in each entry of the parent's NamespaceMap.
+  NamespaceMap map;
+
+  // A global-qualified `::B` must only find a direct child of the global
+  // namespace, never a nested `A::B`. Mirrors ClangASTSource::FillNamespaceMap.
+  const bool qualified_lookup = IsInQualifiedLookup(parent_dc);
+
+  auto add_from_module = [&](const lldb::ModuleSP &module_sp,
+                             const CompilerDeclContext &parent_ctx,
+                             bool top_level) {
+    if (!module_sp)
+      return;
+    SymbolFile *sf = module_sp->GetSymbolFile();
+    if (!sf)
+      return;
+    CompilerDeclContext found;
+    if (top_level) {
+      // Always prefer a root (directly top-level) namespace, so an
+      // unqualified `NS2` doesn't spuriously pick up a nested `NS1::NS2` when
+      // a root `NS2` also exists (TestNamespace).
+      found = sf->FindNamespace(name, CompilerDeclContext(),
+                                /*only_root_namespaces=*/true);
+      // A global-qualified `::B` stops here: no root namespace named `B`
+      // means `::B` doesn't exist, full stop.
+      if (!found.IsValid() && !qualified_lookup) {
+        // Otherwise accept the first namespace with this name anywhere, as LLDB
+        // always has (e.g. `B::other_var` resolving to `A::B`).
+        found = sf->FindNamespace(name, CompilerDeclContext());
+      }
+    } else {
+      found = sf->FindNamespace(name, parent_ctx);
+    }
+    // Only namespaces owned by a TypeSystemClike participate in this path.
+    if (found.IsValid() &&
+        llvm::isa_and_nonnull<TypeSystemClike>(found.GetTypeSystem()))
+      map.emplace_back(module_sp, found);
+  };
+
+  const NamespaceMap *parent_map = nullptr;
+  const auto *parent_nsd = llvm::dyn_cast<clang::NamespaceDecl>(parent_dc);
+  if (parent_nsd) {
+    auto it = m_namespace_maps.find(parent_nsd);
+    if (it == m_namespace_maps.end())
+      return false;
+    parent_map = &it->second;
+  }
+
+  if (parent_map) {
+    // Nested: look for `name` in each module's copy of the parent namespace.
+    for (const auto &entry : *parent_map)
+      add_from_module(entry.first, entry.second, /*top_level=*/false);
+  } else {
+    // Top level (parent is the global namespace): search every module.
+    for (const lldb::ModuleSP &module_sp : target->GetImages().Modules())
+      add_from_module(module_sp, CompilerDeclContext(), /*top_level=*/true);
+  }
+
+  if (map.empty())
+    return false;
+
+  return MaterializeNamespaceMap(name, std::move(map), decls);
+}
+
+bool ClikeExpressionDeclMap::MaterializeNamespaceMap(
+    ConstString name, NamespaceMap map,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  if (map.empty() || !m_ast_context)
+    return false;
+
+  // The representative cpp namespace (first module's decl context) this clang
+  // NamespaceDecl stands for. Used both to reuse a decl the generator already
+  // made and to register the mapping for future type generation.
+  const auto *clike_ns = llvm::cast_or_null<clike::Namespace>(
+      TypeSystemClike::GetDeclarationContext(
+          map.front().second.GetOpaqueDeclContext()));
+
+  // Reuse the generator's NamespaceDecl if it has one. A second decl would form
+  // a redeclaration chain whose primary context lacks external visible storage,
+  // so lookups (e.g. `A::operator<`) wouldn't reach us.
+  clang::ASTContext &ast = *m_ast_context;
+  if (clang::NamespaceDecl *nsd =
+          GetGenerator().GetRegisteredNamespace(clike_ns)) {
+    clang::Decl::castToDeclContext(nsd)->setHasExternalVisibleStorage(true);
+    m_namespace_maps.try_emplace(nsd, std::move(map));
+    decls.push_back(nsd);
+    return true;
+  }
+
+  // Register the decl before adding it to its parent, which triggers a
+  // reentrant lookup. Use its actual parent rather than `parent_dc`: an
+  // unqualified `B` can resolve to `A::B`, which must not become reachable as
+  // `::B`.
+  clang::DeclContext *real_parent =
+      GetGenerator().GetDeclContextForNamespace(clike_ns->GetParent());
+
+  auto *nsd = clang::NamespaceDecl::Create(
+      ast, real_parent, /*Inline=*/false, clang::SourceLocation(),
+      clang::SourceLocation(), &ast.Idents.get(name.GetStringRef()),
+      /*PrevDecl=*/nullptr,
+      /*Nested=*/false);
+  clang::Decl::castToDeclContext(nsd)->setHasExternalVisibleStorage(true);
+  GetGenerator().RegisterNamespace(clike_ns, nsd);
+  m_namespace_maps.insert({nsd, std::move(map)});
+  real_parent->addDecl(nsd);
+
+  decls.push_back(nsd);
+  return true;
+}
+
+bool ClikeExpressionDeclMap::EnsureGeneratorNamespaceMap(
+    const clang::NamespaceDecl *nsd) {
+  if (m_namespace_maps.count(nsd))
+    return true;
+
+  // Only a namespace decl the generator materialized itself (while placing a
+  // namespace-scoped type) can be recovered this way; a decl the identifier
+  // path created is already registered.
+  const clike::Namespace *clike_ns = GetGenerator().GetNamespaceForDecl(nsd);
+  if (!clike_ns)
+    return false;
+
+  Target *target = m_exe_ctx.GetTargetPtr();
+  if (!target)
+    return false;
+
+  // Resolve, per module, the CompilerDeclContext whose cpp namespace is exactly
+  // `clike_ns`. FindNamespace matches by name within a parent scope, so walk
+  // the parent chain (outermost-first) to build that scope, and confirm
+  // identity by comparing the opaque cpp namespace pointer.
+  std::function<CompilerDeclContext(SymbolFile *, const clike::Namespace *)>
+      resolve = [&](SymbolFile *sf,
+                    const clike::Namespace *ns) -> CompilerDeclContext {
+    if (!ns)
+      return CompilerDeclContext();
+    CompilerDeclContext parent = resolve(sf, ns->GetParent());
+    // A parent that exists but couldn't be resolved means this chain isn't in
+    // this module.
+    if (ns->GetParent() && !parent.IsValid())
+      return CompilerDeclContext();
+    ConstString name(ns->GetName().GetName());
+    CompilerDeclContext found = sf->FindNamespace(name, parent);
+    if (found.IsValid() &&
+        llvm::isa_and_nonnull<TypeSystemClike>(found.GetTypeSystem()) &&
+        TypeSystemClike::GetDeclarationContext(
+            found.GetOpaqueDeclContext()) == ns)
+      return found;
+    return CompilerDeclContext();
+  };
+
+  NamespaceMap map;
+  for (const lldb::ModuleSP &module_sp : target->GetImages().Modules()) {
+    if (!module_sp)
+      continue;
+    SymbolFile *sf = module_sp->GetSymbolFile();
+    if (!sf)
+      continue;
+    CompilerDeclContext found = resolve(sf, clike_ns);
+    if (found.IsValid())
+      map.emplace_back(module_sp, found);
+  }
+
+  if (map.empty())
+    return false;
+
+  m_namespace_maps.insert({nsd, std::move(map)});
+  return true;
+}
+
+bool ClikeExpressionDeclMap::LookupInNamespace(
+    const clang::NamespaceDecl *nsd, ConstString name,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  auto it = m_namespace_maps.find(nsd);
+  if (it == m_namespace_maps.end())
+    return false;
+  const NamespaceMap &map = it->second;
+  auto *dc = const_cast<clang::NamespaceDecl *>(nsd);
+
+  // A name inside a namespace can be a nested namespace, a type, a variable or
+  // a function. Try a nested namespace first (so a qualified `A::B::x` keeps
+  // descending), then the value/type entities. Fan the search out over every
+  // module that has this namespace.
+  if (LookupNamespace(dc, name, decls))
+    return true;
+
+  bool added = false;
+  for (const auto &entry : map) {
+    const lldb::ModuleSP &module_sp = entry.first;
+    const CompilerDeclContext &scope = entry.second;
+    // Prefer a variable, then a function, then a type (matching the TU-scope
+    // ordering), but collect across modules.
+    if (LookupGlobalVariable(dc, name, module_sp, scope, decls)) {
+      added = true;
+      break;
+    }
+    if (LookupFunctions(dc, name, module_sp, scope, decls))
+      added = true;
+    if (!added && LookupType(dc, name, module_sp, scope, decls)) {
+      added = true;
+      break;
+    }
+  }
+
+  // TypeSystemClang merges same-named namespaces, so `B::func()` can find
+  // `A::B::func` even if the resolved `B` has no `func`. Emulate that on a
+  // miss.
+  if (!added)
+    added = LookupFunctions(dc, name, /*module=*/nullptr, CompilerDeclContext(),
+                            decls, /*shared_seen=*/nullptr,
+                            /*require_ns_name=*/nsd->getName());
+  return added;
+}
+
+bool ClikeExpressionDeclMap::LookupInFrameNamespaces(
+    const clang::DeclContext *dc, ConstString name,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  StackFrame *frame = m_exe_ctx.GetFramePtr();
+  if (!frame)
+    return false;
+
+  SymbolContext sc = frame->GetSymbolContext(lldb::eSymbolContextFunction |
+                                             lldb::eSymbolContextBlock);
+  Block *function_block = sc.GetFunctionBlock();
+  if (!function_block || !sc.module_sp)
+    return false;
+  lldb::ModuleSP module = sc.module_sp;
+
+  // The frame's TypeSystemClike (owns the namespaces of the module the frame is
+  // in). Used both to resolve the frame's own namespace scope and its active
+  // using-directives.
+  auto ts_or_err =
+      module->GetTypeSystemForLanguage(lldb::eLanguageTypeC_plus_plus);
+  if (!ts_or_err) {
+    llvm::consumeError(ts_or_err.takeError());
+    return false;
+  }
+  auto *ts = llvm::dyn_cast_or_null<TypeSystemClike>(ts_or_err->get());
+  if (!ts)
+    return false;
+
+  // A `using` declaration in scope at the PC takes precedence over
+  // using-directives.
+  Block *pc_block = sc.block ? sc.block : function_block;
+  for (const auto &decl : ts->GetUsingDeclarations(*pc_block)) {
+    if (decl.first != name || !decl.second.IsValid())
+      continue;
+    if (LookupGlobalVariable(dc, name, module, decl.second, decls))
+      return true;
+    if (LookupFunctions(dc, name, module, decl.second, decls))
+      return true;
+    if (LookupType(dc, name, module, decl.second, decls))
+      return true;
+  }
+
+  // Then honor the `using namespace` directives lexically in scope at the
+  // current PC: a `using namespace ns2;` makes an unqualified `value` resolve
+  // to `ns2::value`. Search the innermost block containing the PC (falling back
+  // to the function block).
+  for (const CompilerDeclContext &used :
+       ts->GetUsingDirectiveNamespaces(*pc_block)) {
+    if (!used.IsValid())
+      continue;
+    if (LookupGlobalVariable(dc, name, module, used, decls))
+      return true;
+    if (LookupFunctions(dc, name, module, used, decls))
+      return true;
+    if (LookupType(dc, name, module, used, decls))
+      return true;
+  }
+
+  // Then honor the frame's enclosing namespace scope: walk the namespaces the
+  // frame function is declared in, innermost-first, doing a scoped lookup in
+  // each. Members of the frame's own namespace shadow those of its parents. A
+  // global-scope function has no enclosing namespace (an invalid context).
+  CompilerDeclContext frame_ctx = function_block->GetDeclContext();
+  if (!frame_ctx ||
+      !llvm::isa_and_nonnull<TypeSystemClike>(frame_ctx.GetTypeSystem()))
+    return false;
+  // Collect functions from every enclosing scope, deviating from C++ name
+  // hiding and deduping only identical signatures. Variables and types are
+  // hidden by the innermost declaration.
+  llvm::StringSet<> fn_seen;
+  bool found_function = false;
+  for (const auto *ns = llvm::dyn_cast_or_null<clike::Namespace>(
+           TypeSystemClike::GetDeclarationContext(
+               frame_ctx.GetOpaqueDeclContext()));
+       ns; ns = ns->GetParent()) {
+    CompilerDeclContext scope = ts->GetCompilerDeclContext(ns);
+    if (!found_function && LookupGlobalVariable(dc, name, module, scope, decls))
+      return true;
+    if (LookupFunctions(dc, name, module, scope, decls, &fn_seen))
+      found_function = true;
+    if (!found_function && LookupType(dc, name, module, scope, decls))
+      return true;
+  }
+  return found_function;
 }
 
 bool ClikeExpressionDeclMap::LookupPersistentVariable(
