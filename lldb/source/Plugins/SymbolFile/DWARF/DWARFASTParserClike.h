@@ -128,6 +128,13 @@ public:
       std::vector<std::pair<lldb_private::ConstString,
                             lldb_private::CompilerDeclContext>> &decls);
 
+  /// If \p function_die is a C++ member function (its semantic parent is a
+  /// class/struct/union), return the owning class' CompilerType; otherwise an
+  /// invalid CompilerType. Works for static member functions too, which have no
+  /// `this` pointer to derive the class from.
+  lldb_private::CompilerType GetOwningClassForFunctionFromDWARF(
+      const lldb_private::plugin::dwarf::DWARFDIE &function_die);
+
   void EnsureAllDIEsInDeclContextHaveBeenParsed(
       lldb_private::CompilerDeclContext decl_context) override {}
 
