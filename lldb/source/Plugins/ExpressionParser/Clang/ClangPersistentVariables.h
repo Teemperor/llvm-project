@@ -47,6 +47,13 @@ public:
   std::shared_ptr<ClangASTImporter> GetClangASTImporter();
   std::shared_ptr<ClangModulesDeclVendor> GetClangModulesDeclVendor();
 
+  /// Return the ClangModulesDeclVendor only if a module was already imported
+  /// this session. Avoids creating the expensive vendor just to resolve an
+  /// ordinary symbol-only function.
+  std::shared_ptr<ClangModulesDeclVendor> GetExistingClangModulesDeclVendor() {
+    return m_modules_decl_vendor_sp;
+  }
+
   lldb::ExpressionVariableSP
   CreatePersistentVariable(const lldb::ValueObjectSP &valobj_sp) override;
 
