@@ -840,6 +840,18 @@ TypeSystemClike::GetUsingDeclarations(Block &block) {
   return decls;
 }
 
+CompilerType TypeSystemClike::GetOwningClassForFunction(Block &function_block) {
+  auto *parser = llvm::dyn_cast_or_null<DWARFASTParserClike>(
+      GetSymbolFileParser<plugin::dwarf::DWARFASTParser>());
+  if (!parser)
+    return CompilerType();
+  plugin::dwarf::DWARFDIE block_die =
+      DWARFASTParserClike::GetDIEForBlock(function_block);
+  if (!block_die)
+    return CompilerType();
+  return parser->GetOwningClassForFunctionFromDWARF(block_die);
+}
+
 uint32_t TypeSystemClike::GetPointerByteSize() {
   return m_context.GetLanguageOpts().GetBuiltinSizes().pointer_size;
 }
