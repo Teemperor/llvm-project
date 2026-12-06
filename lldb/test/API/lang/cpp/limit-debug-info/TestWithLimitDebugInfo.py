@@ -32,10 +32,12 @@ class TestWithLimitDebugInfo(TestBase):
         self.expect_expr("this->x", result_type="int", result_value="23456")
 
     @add_test_categories(["dwarf", "dwo"])
+    @add_test_categories(["typesystem-clike"])
     def test_default(self):
         self._run_test(dict(CFLAGS_EXTRAS="$(LIMIT_DEBUG_INFO_FLAGS)"))
 
     @add_test_categories(["dwarf", "dwo"])
+    @add_test_categories(["typesystem-clike"])
     def test_debug_names(self):
         self._run_test(
             dict(CFLAGS_EXTRAS="$(LIMIT_DEBUG_INFO_FLAGS) -gdwarf-5 -gpubnames")
