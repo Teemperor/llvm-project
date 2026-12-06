@@ -528,6 +528,24 @@ PromoteAnonymousMembers(clang::ASTContext &ast, clang::CXXRecordDecl *decl,
   }
 }
 
+/// Reproduce the record's argument-passing ABI from DW_AT_calling_convention,
+/// or calls passing or returning e.g. a non-trivially-copyable struct by value
+/// are miscompiled. Mirrors DWARFASTParserClang's setArgPassingRestrictions.
+static void SetArgPassingKind(clang::CXXRecordDecl &cxx,
+                              ct::RecordType::ArgPassingKind kind) {
+  switch (kind) {
+  case ct::RecordType::ArgPassingKind::PassByValue:
+    cxx.setHasTrivialSpecialMemberForCall();
+    break;
+  case ct::RecordType::ArgPassingKind::CannotPassInRegs:
+    cxx.setArgPassingRestrictions(
+        clang::RecordArgPassingKind::CannotPassInRegs);
+    break;
+  case ct::RecordType::ArgPassingKind::Unspecified:
+    break;
+  }
+}
+
 void ClangASTGenerator::PopulateRecord(clang::RecordDecl *record_decl) {
   auto it = m_records.find(record_decl);
   if (it == m_records.end())
@@ -605,6 +623,14 @@ void ClangASTGenerator::PopulateRecord(clang::RecordDecl *record_decl) {
 
   PromoteAnonymousMembers(m_ast, decl, anon_fields);
 
+  // Member functions. Declaring them (with the asm label the JIT resolves)
+  // lets an expression call `obj.method()` / `this->method()`. They are parsed
+  // lazily -- separately from the record's fields/bases -- so make sure they've
+  // been filled in now that we're building the clang decl.
+  ts->CompleteMemberFunctions(*rec);
+  for (uint32_t i = 0; i < rec->GetNumMemberFunctions(); ++i)
+    AddMemberFunction(*ts, decl, *rec->GetMemberFunctionAtIndex(i));
+
   // Static data members become static VarDecls in the record. Constant integral
   // members get an initializer so they fold; others are resolved at runtime by
   // their mangled name or asm label.
@@ -614,6 +640,8 @@ void ClangASTGenerator::PopulateRecord(clang::RecordDecl *record_decl) {
   if (!decl->isCompleteDefinition())
     decl->completeDefinition();
 
+  SetArgPassingKind(*decl, rec->GetArgPassingKind());
+
   // The members were added directly, so clear external lexical storage;
   // iterating them would otherwise consult an external source, which e.g.
   // `target modules dump ast` doesn't have.
@@ -622,6 +650,15 @@ void ClangASTGenerator::PopulateRecord(clang::RecordDecl *record_decl) {
   // Keep external visible storage if the record has nested types, so lookups
   // like `Record::Nested` reach LookupNestedType.
   decl->setHasExternalVisibleStorage(rec->GetNumNestedTypes() != 0);
+
+  // Wire up virtual-method overrides now that the class (and its bases) are
+  // complete. Clang derives the vtable layout from these override links; an
+  // overriding method must share its base method's slot, otherwise a virtual
+  // call dispatches through a wrong/out-of-range slot and crashes.
+  for (clang::CXXMethodDecl *method : decl->methods())
+    AddOverridesForMethod(method);
+
+  MarkImplicitCopyOpsDeletedByUserMove(decl);
 }
 
 bool ClangASTGenerator::CompleteRecord(clang::TagDecl *tag_decl) {
