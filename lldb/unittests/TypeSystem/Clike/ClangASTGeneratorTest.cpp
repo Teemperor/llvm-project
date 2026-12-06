@@ -106,6 +106,59 @@ TEST_F(ClangASTGeneratorTest, RecordsUnifiedByName) {
   EXPECT_EQ(qa, qb);
 }
 
+// A record nested in a record is generated into the clang decl of the
+// enclosing record, not the translation unit (where an unqualified lookup of
+// its name would find it). Before the enclosing record has a definition, the
+// nested decl only becomes a member of it once the record is completed.
+TEST_F(ClangASTGeneratorTest, NestedRecordInParentRecord) {
+  ClangASTGenerator generator(ast);
+  CompilerType outer =
+      builder.CreateRecordType(builder.GetGlobalScope(), "Outer", 4, true);
+  auto *outer_record = llvm::cast<RecordType>(
+      static_cast<clike::Type *>(outer.GetOpaqueQualType()));
+  builder.SetRecordComplete(*outer_record);
+  CompilerType inner = builder.CreateRecordType(
+      *outer_record, "Outer::Inner", 4, true, /*is_union=*/false,
+      /*is_class_keyword=*/false, builder.GetIdentifier("Inner"));
+
+  clang::CXXRecordDecl *inner_decl =
+      generator.Generate(inner)->getAsCXXRecordDecl();
+  clang::CXXRecordDecl *outer_decl =
+      generator.Generate(outer)->getAsCXXRecordDecl();
+  ASSERT_NE(inner_decl, nullptr);
+  ASSERT_NE(outer_decl, nullptr);
+  EXPECT_EQ(inner_decl->getDeclContext(), outer_decl);
+  EXPECT_EQ(inner_decl->getQualifiedNameAsString(), "Outer::Inner");
+  EXPECT_FALSE(ast.getTranslationUnitDecl()->containsDecl(inner_decl));
+  EXPECT_FALSE(outer_decl->containsDecl(inner_decl));
+
+  ASSERT_TRUE(generator.CompleteRecord(outer_decl));
+  EXPECT_TRUE(outer_decl->containsDecl(inner_decl));
+}
+
+// A type nested in a record that already has a definition becomes a member of
+// it right away.
+TEST_F(ClangASTGeneratorTest, NestedTypedefInCompletedRecord) {
+  ClangASTGenerator generator(ast);
+  CompilerType outer =
+      builder.CreateRecordType(builder.GetGlobalScope(), "Outer", 4, true);
+  auto *outer_record = llvm::cast<RecordType>(
+      static_cast<clike::Type *>(outer.GetOpaqueQualType()));
+  builder.SetRecordComplete(*outer_record);
+  clang::CXXRecordDecl *outer_decl =
+      generator.Generate(outer)->getAsCXXRecordDecl();
+  ASSERT_TRUE(generator.CompleteRecord(outer_decl));
+
+  CompilerType td =
+      builder.CreateTypedefType(*outer_record, "Outer::value_type", GetInt(),
+                                builder.GetIdentifier("value_type"));
+  clang::QualType td_qt = generator.Generate(td);
+  const auto *tdt = td_qt->getAs<clang::TypedefType>();
+  ASSERT_NE(tdt, nullptr);
+  EXPECT_EQ(tdt->getDecl()->getDeclContext(), outer_decl);
+  EXPECT_TRUE(outer_decl->containsDecl(tdt->getDecl()));
+}
+
 // A pointer/reference cpp type generates the matching clang pointer/reference
 // type over the recursively-generated pointee.
 TEST_F(ClangASTGeneratorTest, GeneratePointerAndReference) {

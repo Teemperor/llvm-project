@@ -135,7 +135,44 @@ ClangASTGenerator::GetDeclContextFor(TypeSystemClike &ts,
     return m_ast.getTranslationUnitDecl();
   if (const auto *ns = llvm::dyn_cast<ct::Namespace>(clike_ctx))
     return GetDeclContextForNamespace(ns);
+  if (const auto *record = llvm::dyn_cast<ct::RecordType>(clike_ctx)) {
+    // Generating the record only forward-declares it, so this doesn't complete
+    // the record (and can't recurse through a self-referential nested type).
+    clang::QualType record_qt =
+        GenerateType(ts, const_cast<ct::RecordType *>(record));
+    // Only nest the type in a record decl we generated (and thus complete),
+    // not e.g. in a record decl of an imported C++ module.
+    if (const auto *rt = record_qt.isNull()
+                             ? nullptr
+                             : record_qt->getAs<clang::RecordType>())
+      if (auto *rd = llvm::dyn_cast<clang::CXXRecordDecl>(rt->getDecl());
+          rd && m_records.count(rd))
+        return rd;
+  }
   return m_ast.getTranslationUnitDecl();
+}
+
+void ClangASTGenerator::AddDeclToContext(clang::DeclContext *decl_ctx,
+                                         clang::Decl *decl) {
+  auto *record = llvm::dyn_cast<clang::CXXRecordDecl>(decl_ctx);
+  if (!record) {
+    decl_ctx->addDecl(decl);
+    return;
+  }
+  if (!record->hasDefinition()) {
+    m_pending_nested_decls[record].push_back(decl);
+    return;
+  }
+  AddNestedDecl(record, decl);
+}
+
+void ClangASTGenerator::AddNestedDecl(clang::CXXRecordDecl *record,
+                                      clang::Decl *decl) {
+  // A generated record has external visible storage (see PopulateRecord), and
+  // addDecl would query the external source for the name of \p decl, which
+  // resolves nested types via LookupNestedType -- and thus would generate the
+  // type \p decl is being generated for a second time (it is not cached yet).
+  record->addDeclInternal(decl);
 }
 
 clang::QualType ClangASTGenerator::Generate(const CompilerType &clike_type) {
@@ -207,25 +244,13 @@ void ClangASTGenerator::DumpRecords(TypeSystemClike &ts,
       generator.EnsureComplete(qt);
   }
 
-  // Completing a record only forward-declares the records it points to (a
-  // pointer/reference member needs no definition). Those still-incomplete
-  // decls kept the external-storage flag set in GenerateType, but this
-  // standalone context has no external source to satisfy it -- the AST
-  // dumper would assert when it tried to load their lexical decls. Clear it on
-  // every completed record so the dumper treats each as fully self-contained.
-  //
-  // A record left as a forward declaration (info.completed == false: never
-  // populated because its cpp record is still incomplete -- e.g. it is only
-  // reachable through a pointer/reference and lazy completion never touched it)
-  // is a different case. It has no fields/bases and no lookups, so the dumper
-  // will not deserialize anything for it; keeping HasExternalLexicalStorage set
-  // makes the dumper print it with a "<undeserialized declarations>" marker
-  // instead of as a bare (and thus apparently "completed") empty struct. This
-  // mirrors how TypeSystemClang renders its lazily-loaded forward declarations
-  // and is what the lazy-loading test uses to distinguish a loaded-but-not-
-  // completed decl from a fully completed one.
+  // There is no external source here, so clear the external storage flags or
+  // the dumper asserts. Uncompleted forward declarations keep external lexical
+  // storage so they print as undeserialized like in TypeSystemClang, which the
+  // lazy-loading test relies on.
   for (auto &entry : generator.m_records) {
     clang::CXXRecordDecl *decl = entry.second->clang_decl;
+    decl->setHasExternalVisibleStorage(false);
     if (entry.second->completed)
       decl->setHasExternalLexicalStorage(false);
   }
@@ -328,11 +353,9 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
   Log *log = GetLog(LLDBLog::Expressions);
   clang::QualType result;
 
-  // A named type (record/enum/typedef) is placed inside the clang
-  // NamespaceDecl matching its clike declaration context, so its qualified
-  // name mangles correctly for the JIT and qualified lookups (`A::B::Bar`)
-  // resolve. The declared name is the *unqualified* spelling (the record's
-  // GetName() is the fully-qualified one).
+  // Place named types in the NamespaceDecl or CXXRecordDecl matching their
+  // clike declaration context, so they mangle correctly and qualified lookups
+  // resolve. They are declared under their unqualified name.
   clang::DeclContext *decl_ctx =
       GetDeclContextFor(ts, &clike_type->GetDeclContext());
 
@@ -406,10 +429,11 @@ ClangASTGenerator::GenerateRecordType(TypeSystemClike &ts, ct::RecordType *rec,
   if (!name.empty())
     decl->setDeclName(&ast.Idents.get(name));
   decl->setAccess(clang::AS_public);
-  decl_ctx->addDecl(decl);
+  AddDeclToContext(decl_ctx, decl);
   // Ask Clang to call back into us (CompleteType) before it needs the
   // definition.
   decl->setHasExternalLexicalStorage(true);
+  decl->setHasExternalVisibleStorage(true);
 
   result = ast.getCanonicalTagType(decl);
   auto info = std::make_unique<RecordInfo>();
@@ -479,7 +503,7 @@ ClangASTGenerator::GenerateTypedefType(TypeSystemClike &ts, ct::TypedefType *td,
       ast, decl_ctx, clang::SourceLocation(), clang::SourceLocation(),
       &ast.Idents.get(name), ast.getTrivialTypeSourceInfo(underlying));
   decl->setAccess(clang::AS_public);
-  decl_ctx->addDecl(decl);
+  AddDeclToContext(decl_ctx, decl);
   return ast.getTypedefType(clang::ElaboratedTypeKeyword::None,
                             /*Qualifier=*/std::nullopt, decl);
 }
@@ -516,7 +540,7 @@ ClangASTGenerator::GenerateEnumType(TypeSystemClike &ts, ct::EnumType *en,
   decl->setScopedUsingClassTag(en->IsScoped());
   decl->setFixed(false);
   decl->setAccess(clang::AS_public);
-  decl_ctx->addDecl(decl);
+  AddDeclToContext(decl_ctx, decl);
   decl->startDefinition();
   decl->setIntegerType(integer);
 
@@ -786,15 +810,12 @@ void ClangASTGenerator::PopulateRecord(clang::RecordDecl *record_decl) {
   if (!rec->IsComplete())
     RedirectToCrossModuleDefinition(ts, rec);
 
-  // The record was only ever forward-declared in the debug info (no definition
-  // exists in any module). Leave the clang decl as an incomplete forward
-  // declaration -- do NOT startDefinition()/completeDefinition() it, or Clang
-  // would treat it as a complete empty struct and, e.g., diagnose `fwd->i` as
-  // "no member named 'i'" instead of the correct "member access into incomplete
-  // type 'Forward'". Clear the external-storage flag so Clang does not keep
-  // asking us to complete a record we cannot complete.
+  // No definition exists anywhere. Leave the decl incomplete so e.g. `fwd->i`
+  // is diagnosed as access into an incomplete type rather than a missing
+  // member, and stop Clang from asking us to complete it.
   if (!rec->IsComplete()) {
     decl->setHasExternalLexicalStorage(false);
+    decl->setHasExternalVisibleStorage(false);
     return;
   }
 
@@ -804,6 +825,19 @@ void ClangASTGenerator::PopulateRecord(clang::RecordDecl *record_decl) {
   info.layout_record = rec;
 
   decl->startDefinition();
+
+  // Add the nested types that were generated before the record had a
+  // definition (see AddDeclToContext), unless LookupNestedType has moved them
+  // to another record since.
+  if (auto pending = m_pending_nested_decls.find(decl);
+      pending != m_pending_nested_decls.end()) {
+    llvm::SmallVector<clang::Decl *, 1> nested = std::move(pending->second);
+    m_pending_nested_decls.erase(pending);
+    for (clang::Decl *nested_decl : nested)
+      if (nested_decl->getLexicalDeclContext() == decl &&
+          !decl->containsDecl(nested_decl))
+        AddNestedDecl(decl, nested_decl);
+  }
 
   RecordLayoutState layout;
 
@@ -829,6 +863,9 @@ void ClangASTGenerator::PopulateRecord(clang::RecordDecl *record_decl) {
   // needed to enumerate them.
   decl->setHasLoadedFieldsFromExternalStorage(true);
   decl->setHasExternalLexicalStorage(false);
+  // Keep external visible storage if the record has nested types, so lookups
+  // like `Record::Nested` reach LookupNestedType.
+  decl->setHasExternalVisibleStorage(rec->GetNumNestedTypes() != 0);
 }
 
 void ClangASTGenerator::BuildParams(clang::FunctionDecl *func,
@@ -933,6 +970,7 @@ void ClangASTGenerator::EnsureComplete(clang::QualType qt) {
       mrd->startDefinition();
       mrd->completeDefinition();
       mrd->setHasExternalLexicalStorage(false);
+      mrd->setHasExternalVisibleStorage(false);
     }
   }
 }
@@ -946,6 +984,60 @@ bool ClangASTGenerator::CompleteRecord(clang::TagDecl *tag_decl) {
     return false;
   PopulateRecord(record_decl);
   return true;
+}
+
+clang::NamedDecl *
+ClangASTGenerator::LookupNestedType(const clang::RecordDecl *record_decl,
+                                    llvm::StringRef name) {
+  GenerationGuard guard(*this);
+  auto it = m_records.find(record_decl);
+  if (it == m_records.end())
+    return nullptr;
+  RecordInfo &info = *it->second;
+
+  // Reuse a nested type we already resolved and parented into this record.
+  if (auto cached = info.nested_types.find(name);
+      cached != info.nested_types.end())
+    return cached->second;
+
+  ct::RecordType *rec = info.clike_record;
+  TypeSystemClike &ts = *info.ts;
+  // Make sure the record's members (including nested types) have been parsed
+  // from debug info.
+  ts.GetCompilerType(rec).GetCompleteType();
+
+  ct::Type *nested = rec->GetNestedTypeWithName(name);
+  if (!nested)
+    return nullptr;
+
+  // The nested decl is normally already in this record, but not if it was
+  // generated via a same-named record (see m_records_by_name), so re-parent it.
+  // Generation only creates a forward declaration, so this can't recurse.
+  clang::QualType nested_qt = GenerateType(ts, nested);
+  if (nested_qt.isNull())
+    return nullptr;
+  clang::NamedDecl *nested_decl = nullptr;
+  // Check for a typedef first, as getAs<TagType>() sees through a typedef
+  // aliasing a record and the lookup must return the TypedefDecl.
+  if (const auto *tdt = nested_qt->getAs<clang::TypedefType>())
+    nested_decl = tdt->getDecl();
+  else if (const auto *tt = nested_qt->getAs<clang::TagType>())
+    nested_decl = tt->getDecl();
+  if (!nested_decl)
+    return nullptr;
+
+  auto *decl = const_cast<clang::CXXRecordDecl *>(info.clang_decl);
+  if (!decl->containsDecl(nested_decl)) {
+    if (auto *old_ctx = nested_decl->getLexicalDeclContext();
+        old_ctx && old_ctx->containsDecl(nested_decl))
+      old_ctx->removeDecl(nested_decl);
+    nested_decl->setDeclContext(decl);
+    nested_decl->setLexicalDeclContext(decl);
+    nested_decl->setAccess(clang::AS_public);
+    decl->addDecl(nested_decl);
+  }
+  info.nested_types[name] = nested_decl;
+  return nested_decl;
 }
 
 bool ClangASTGenerator::LayoutRecord(

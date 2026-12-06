@@ -274,6 +274,9 @@ bool ClikeExpressionDeclMap::FindExternalVisibleDecls(
   if (const auto *nsd = llvm::dyn_cast<clang::NamespaceDecl>(dc))
     return FindVisibleDeclsInNamespace(nsd, sname, decls);
 
+  if (const auto *rd = llvm::dyn_cast<clang::RecordDecl>(dc))
+    return FindVisibleDeclsInRecord(rd, name, sname, decls);
+
   if (llvm::isa<clang::TranslationUnitDecl>(dc))
     return FindVisibleDeclsInTranslationUnit(dc, sname, decls);
   return false;
@@ -297,6 +300,25 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInNamespace(
     return LookupInNamespace(nsd, ConstString(sname), decls);
   }
   return false;
+}
+
+bool ClikeExpressionDeclMap::FindVisibleDeclsInRecord(
+    const clang::RecordDecl *rd, clang::DeclarationName name,
+    llvm::StringRef sname, llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  // Records keep external visible storage so nested types can be generated
+  // lazily (eagerly emitting them would recurse for libc++ containers). That
+  // routes all of the record's lookups here, so also return its ordinary
+  // members.
+  if (clang::NamedDecl *nested = GetGenerator().LookupNestedType(rd, sname)) {
+    decls.push_back(nested);
+    return true;
+  }
+  for (clang::Decl *d : rd->decls()) {
+    auto *nd = llvm::dyn_cast<clang::NamedDecl>(d);
+    if (nd && nd->getDeclName() == name)
+      decls.push_back(nd);
+  }
+  return !decls.empty();
 }
 
 bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
