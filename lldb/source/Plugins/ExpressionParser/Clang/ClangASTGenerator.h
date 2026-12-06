@@ -32,6 +32,7 @@ class FieldDecl;
 class FunctionDecl;
 class TagDecl;
 class ObjCInterfaceDecl;
+class LinkageSpecDecl;
 class ClassTemplateSpecializationDecl;
 } // namespace clang
 
@@ -161,10 +162,15 @@ public:
 
   /// Build a clang::FunctionDecl (in the translation unit) for a free function
   /// with the given signature and asm label; the JIT resolves the call through
-  /// the label. Returns null on failure.
+  /// the label. Returns null on failure. When \p is_extern_c is set the decl is
+  /// given C language linkage (placed in an `extern "C"` context), matching a
+  /// function transported from a Clang C module (e.g. `printf`, `getpid`) so it
+  /// merges with -- rather than conflicts against -- the same `extern "C"`
+  /// declaration in the expression's wrapper prefix.
   clang::FunctionDecl *GenerateFunction(llvm::StringRef name,
                                         const CompilerType &function_clike_type,
-                                        llvm::StringRef asm_label);
+                                        llvm::StringRef asm_label,
+                                        bool is_extern_c = false);
 
   /// As above, but names the function with an explicit clang::DeclarationName
   /// (e.g. a CXXOperatorName for a free `operator==`) so operator syntax /
@@ -357,6 +363,17 @@ private:
   RedirectObjCInterfaceToRuntimeDefinition(TypeSystemClike *&ts,
                                            clike::ObjCInterfaceType *&iface);
 
+  /// If a Clang module was imported this session (`@import Foundation`), find
+  /// the interface named \p class_name in the ClangModulesDeclVendor and
+  /// transport it into a fully-populated TypeSystemClike ObjCInterfaceType
+  /// (owned by the returned-through \p ts scratch TypeSystemClike) via
+  /// ClangTypeConverter. Used to complete an interface's methods with their
+  /// real typedef'd signatures (`-(NSUInteger)length`), which the ObjC
+  /// runtime's type-encoding path can't recover. Returns null when no module
+  /// was imported or the class isn't in any imported module.
+  clike::ObjCInterfaceType *GetModuleObjCInterface(llvm::StringRef class_name,
+                                                   TypeSystemClike *&ts);
+
   /// Build a clang::ClassTemplateSpecializationDecl (backed by a synthesized
   /// ClassTemplateDecl) for the class-template instantiation \p rec, so a
   /// template-id such as `TestObj<int>` written in an expression resolves: the
@@ -384,13 +401,22 @@ private:
   void BuildParams(clang::FunctionDecl *func, clang::QualType function_qt,
                    const clike::FunctionType *clike_fn = nullptr);
 
-  /// Build a clang::FunctionDecl in the translation unit with the given name,
-  /// signature and (optional) asm label. \p clike_fn (if non-null) supplies
-  /// the parameter names for the ParmVarDecls.
+  /// Shared implementation for the GenerateFunction overloads: build a
+  /// clang::FunctionDecl in the translation unit with the given name, signature
+  /// and (optional) asm label. When \p is_extern_c is set the decl is placed in
+  /// a shared `extern "C"` LinkageSpecDecl so it has C language linkage.
+  /// \p clike_fn (if non-null) supplies the parameter names for the
+  /// ParmVarDecls.
   clang::FunctionDecl *
   BuildFunction(clang::DeclarationName name, clang::QualType function_qt,
-                llvm::StringRef asm_label,
+                llvm::StringRef asm_label, bool is_extern_c = false,
                 const clike::FunctionType *clike_fn = nullptr);
+
+  /// The shared `extern "C"` LinkageSpecDecl in the translation unit (created
+  /// on first use), used to give transported C-module functions C language
+  /// linkage.
+  clang::DeclContext *GetOrCreateExternCContext();
+  clang::LinkageSpecDecl *m_extern_c_decl = nullptr;
 
   clang::ASTContext &m_ast;
 
