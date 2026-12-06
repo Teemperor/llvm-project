@@ -23,6 +23,7 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
+#include "clang/Basic/Specifiers.h"
 #include "llvm/ADT/StringSwitch.h"
 
 using namespace lldb_private;
