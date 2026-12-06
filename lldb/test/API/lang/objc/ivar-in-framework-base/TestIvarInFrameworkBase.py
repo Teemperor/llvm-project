@@ -15,11 +15,13 @@ class TestIvarInFrameworkBase(TestBase):
     necessary information.
     """
 
+    @add_test_categories(["typesystem-clike"])
     def test_frame_var(self):
         self.build()
         lldbutil.run_to_source_breakpoint(self, "break here", lldb.SBFileSpec("main.m"))
         self.expect("frame variable *bar", substrs=["_fooProp = 10", "_barProp = 15"])
 
+    @add_test_categories(["typesystem-clike"])
     def test_expr(self):
         self.build()
         lldbutil.run_to_source_breakpoint(self, "break here", lldb.SBFileSpec("main.m"))
