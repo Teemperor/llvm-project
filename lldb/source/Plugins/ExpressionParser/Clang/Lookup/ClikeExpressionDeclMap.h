@@ -235,6 +235,11 @@ private:
                   lldb::ModuleSP module, const CompilerDeclContext &scope,
                   llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
+  /// Ask the Objective-C runtime for a class named \p name that no debug info
+  /// defines (e.g. one built with -g0).
+  CompilerType FindObjCRuntimeClass(Target &target, ConstString name,
+                                    const CompilerDeclContext &scope);
+
   /// A C++ namespace named \p name can live in several modules; this is the
   /// per-module (module, namespace decl context) list the legacy path calls a
   /// "namespace map".
