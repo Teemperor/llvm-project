@@ -17,6 +17,8 @@
 #include "llvm/ADT/DenseMap.h"
 
 #include <mutex>
+#include <utility>
+#include <vector>
 
 namespace lldb_private {
 class TypeSystemClike;
@@ -96,6 +98,35 @@ public:
 
   lldb_private::CompilerDeclContext GetDeclContextContainingUIDFromDWARF(
       const lldb_private::plugin::dwarf::DWARFDIE &die) override;
+
+  /// The DIE backing \p block. If the module uses a debug map (e.g. an
+  /// executable linked from object files without a dSYM), this looks through
+  /// it to the object file's SymbolFileDWARF that owns the DIE. Returns an
+  /// invalid DIE if \p block isn't backed by DWARF.
+  static lldb_private::plugin::dwarf::DWARFDIE
+  GetDIEForBlock(lldb_private::Block &block);
+
+  /// Collect the target namespaces of the `using namespace` directives
+  /// (DW_TAG_imported_module) lexically in scope at \p block_die and its
+  /// enclosing scopes (up to and including the compile unit),
+  /// innermost-first. Used so an expression evaluated in a
+  /// block with an active using-directive resolves unqualified names through
+  /// the imported namespace.
+  void CollectUsingDirectiveNamespaces(
+      const lldb_private::plugin::dwarf::DWARFDIE &block_die,
+      std::vector<lldb_private::CompilerDeclContext> &namespaces);
+
+  /// Collect the `using` *declarations* (DW_TAG_imported_declaration, e.g.
+  /// `using Single::single;`) lexically in scope at \p block_die and its
+  /// enclosing scopes (up to and including the compile unit),
+  /// innermost-first. Each is reported as the imported
+  /// unqualified name paired with the namespace it names the entity in, so an
+  /// expression evaluated in that scope resolves the imported name through that
+  /// namespace.
+  void CollectUsingDeclarations(
+      const lldb_private::plugin::dwarf::DWARFDIE &block_die,
+      std::vector<std::pair<lldb_private::ConstString,
+                            lldb_private::CompilerDeclContext>> &decls);
 
   void EnsureAllDIEsInDeclContextHaveBeenParsed(
       lldb_private::CompilerDeclContext decl_context) override {}

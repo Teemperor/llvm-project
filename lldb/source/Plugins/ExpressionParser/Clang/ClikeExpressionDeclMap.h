@@ -15,13 +15,20 @@
 
 #include "lldb/Core/Value.h"
 #include "lldb/Expression/Materializer.h"
+#include "lldb/Symbol/CompilerDeclContext.h"
 #include "lldb/Target/ExecutionContext.h"
 #include "lldb/lldb-public.h"
 
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringSet.h"
 
 #include <memory>
 #include <optional>
+#include <utility>
+#include <vector>
 
 namespace clang {
 class ASTContext;
@@ -29,6 +36,7 @@ class DeclContext;
 class DeclarationName;
 class FunctionDecl;
 class NamedDecl;
+class NamespaceDecl;
 class RecordDecl;
 class TagDecl;
 } // namespace clang
@@ -106,7 +114,30 @@ public:
           &vbase_offsets);
   void StartTranslationUnit();
 
+  /// Called by Sema when it starts a qualified name lookup into \p dc.
+  void StartedQualifiedLookup(const clang::DeclContext *dc) {
+    m_qualified_lookup_contexts.push_back(dc);
+  }
+
+  /// Called by Sema when it finishes a qualified name lookup into \p dc.
+  void FinishedQualifiedLookup(const clang::DeclContext *dc) {
+    assert(!m_qualified_lookup_contexts.empty() &&
+           m_qualified_lookup_contexts.back() == dc &&
+           "Unbalanced qualified lookup notifications");
+    m_qualified_lookup_contexts.pop_back();
+  }
+
+  /// Returns true if Sema is currently performing a qualified name lookup
+  /// into \p dc.
+  bool IsInQualifiedLookup(const clang::DeclContext *dc) const {
+    return llvm::is_contained(m_qualified_lookup_contexts, dc);
+  }
+
 private:
+  /// The DeclContexts Sema is currently performing a qualified lookup into
+  /// (see StartedQualifiedLookup).
+  llvm::SmallVector<const clang::DeclContext *, 2> m_qualified_lookup_contexts;
+
   ClangASTGenerator &GetGenerator();
   uint64_t GetParserID() const { return (uint64_t)this; }
 
@@ -115,11 +146,32 @@ private:
   bool LookupLocalVariable(const clang::DeclContext *dc, ConstString name,
                            llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
+  /// Create the synthetic `$__lldb_local_vars` namespace.
+  clang::NamedDecl *
+  CreateLocalVarsNamespace(const clang::DeclContext *dc,
+                           llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
   /// Resolve free functions named \p name and generate FunctionDecls (with asm
-  /// labels) for them so an expression can call them. Generated decls are
-  /// placed in \p dc.
+  /// labels) for them so an expression can call them. When \p scope is a valid
+  /// namespace CompilerDeclContext the search is restricted to that namespace
+  /// (in \p module); otherwise the whole target is searched. Generated decls
+  /// are placed in \p dc. When \p shared_seen is non-null it is used (instead
+  /// of a call-local set) to dedup functions by signature, so repeated calls
+  /// across several enclosing scopes collect the union of the differently-typed
+  /// overloads while dropping identical-signature duplicates (an inner scope's
+  /// overload hides an outer scope's same-signature one).
+  ///
+  /// When \p require_ns_name is non-empty the search is done target-wide and
+  /// restricted to functions whose immediate enclosing namespace has that
+  /// (basename) name, regardless of where that namespace is nested. This
+  /// mirrors TypeSystemClang's namespace lumping: a qualified `B::func()` finds
+  /// `A::B::func` even when the `B` clang resolved (e.g. a global `::B`) has no
+  /// such member.
   bool LookupFunctions(const clang::DeclContext *dc, ConstString name,
-                       llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+                       lldb::ModuleSP module, const CompilerDeclContext &scope,
+                       llvm::SmallVectorImpl<clang::NamedDecl *> &decls,
+                       llvm::StringSet<> *shared_seen = nullptr,
+                       llvm::StringRef require_ns_name = {});
 
   /// Fallback for a call to a code symbol with no debug info (e.g. a libc
   /// function like `strlen`): find a code/resolver symbol named \p name and
@@ -157,14 +209,71 @@ private:
                               llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
   /// Look up a global (or file-static) variable named \p name and create a
-  /// VarDecl referencing its storage, mirroring LookupLocalVariable.
+  /// VarDecl referencing its storage, mirroring LookupLocalVariable. When
+  /// \p scope is a valid namespace the search is restricted to it (in
+  /// \p module); otherwise the whole target is searched.
   bool LookupGlobalVariable(const clang::DeclContext *dc, ConstString name,
+                            lldb::ModuleSP module,
+                            const CompilerDeclContext &scope,
                             llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
   /// Look up a type named \p name and generate a decl for it so the expression
-  /// can name it (e.g. in a cast, \c sizeof, or \c offsetof).
+  /// can name it (e.g. in a cast, \c sizeof, or \c offsetof). When \p scope is
+  /// a valid namespace the search is restricted to it (in \p module);
+  /// otherwise the whole target is searched.
   bool LookupType(const clang::DeclContext *dc, ConstString name,
+                  lldb::ModuleSP module, const CompilerDeclContext &scope,
                   llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
+  /// A C++ namespace named \p name can live in several modules; this is the
+  /// per-module (module, namespace decl context) list the legacy path calls a
+  /// "namespace map".
+  using NamespaceMap =
+      std::vector<std::pair<lldb::ModuleSP, CompilerDeclContext>>;
+
+  /// If \p name names a C++ namespace visible in \p parent_dc (the translation
+  /// unit for a top-level namespace, or a previously created namespace decl for
+  /// a nested one), create a clang::NamespaceDecl for it in \p parent_dc (with
+  /// external visible storage so member lookups call back here), cache its
+  /// NamespaceMap, and push it into \p decls.
+  bool LookupNamespace(const clang::DeclContext *parent_dc, ConstString name,
+                       llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
+  /// Materialize (or reuse) a clang::NamespaceDecl for the namespace
+  /// described by \p map (its representative cpp namespace is the first
+  /// entry's decl context), parented under the generator's decl context for
+  /// its actual cpp parent namespace (NOT necessarily the DeclContext the
+  /// lookup that found it started from -- see the comment in the .cpp file),
+  /// give it external visible storage, cache its NamespaceMap, and push it
+  /// into \p decls. Shared by the top-level, nested and frame-scope namespace
+  /// lookups.
+  bool
+  MaterializeNamespaceMap(ConstString name, NamespaceMap map,
+                          llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
+  /// Resolve a name looked up inside a namespace decl \p nsd we created: fan
+  /// the lookup out over the namespace's NamespaceMap (nested namespaces,
+  /// types, variables, functions).
+  bool LookupInNamespace(const clang::NamespaceDecl *nsd, ConstString name,
+                         llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
+  /// Ensure the routing map for a clang::NamespaceDecl the ClangASTGenerator
+  /// created on its own (while placing a namespace-scoped type) is present in
+  /// \c m_namespace_maps, so member lookups (types, functions, operators)
+  /// inside it route back here. Returns false if \p nsd is not a
+  /// generator-owned namespace decl or its cpp namespace can't be resolved to
+  /// any module.
+  bool EnsureGeneratorNamespaceMap(const clang::NamespaceDecl *nsd);
+
+  /// Honor the current frame's enclosing C++ namespace scope for an unqualified
+  /// lookup: search the frame function's namespace and its parents
+  /// (innermost-first) for \p name, so an expression evaluated in `A::B::f`
+  /// resolves an unqualified `x` to `A::B::x` (then `A::x`) before falling back
+  /// to a global-scope search. Decls are created in \p dc (the translation
+  /// unit).
+  bool
+  LookupInFrameNamespaces(const clang::DeclContext *dc, ConstString name,
+                          llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
   /// Look up a persistent expression variable (e.g. a prior result \c $0 or a
   /// user variable \c $foo) and create a reference-typed VarDecl for it.
@@ -204,17 +313,26 @@ private:
   bool LookupRegister(const clang::DeclContext *dc, ConstString name,
                       llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
-  /// Create the synthetic `$__lldb_local_vars` namespace.
-  clang::NamedDecl *
-  CreateLocalVarsNamespace(const clang::DeclContext *dc,
-                           llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
-
   const lldb::TargetSP m_target;
   Materializer::PersistentVariableDelegate *m_result_delegate;
   bool m_keep_result_in_memory;
 
   clang::ASTContext *m_ast_context = nullptr;
   std::optional<ClangASTGenerator> m_generator;
+
+  /// The NamespaceMap (per-module namespace decl contexts) for each
+  /// clang::NamespaceDecl we synthesized, so a member lookup inside it can be
+  /// fanned out to the right modules/namespaces. Also serves as the cache that
+  /// keeps a namespace decl unique per name/scope.
+  llvm::DenseMap<const clang::NamespaceDecl *, NamespaceMap> m_namespace_maps;
+
+  /// FunctionDecls generated for target functions this parse, keyed by the
+  /// function's user id. A single target function can be reached by several
+  /// lookups (ordinary unqualified lookup and argument-dependent lookup for the
+  /// same call); returning the same FunctionDecl for each avoids synthesizing
+  /// two identical-signature decls that clang would then treat as an ambiguous
+  /// overload set.
+  llvm::DenseMap<lldb::user_id_t, clang::FunctionDecl *> m_generated_functions;
 
   /// Whether a free function/variable/type/namespace lookup at TU scope is
   /// serviced at all (see the `!m_lookups_enabled` check in
@@ -226,6 +344,13 @@ private:
   /// this off for its self-contained utility-function decl maps, the one
   /// case that actually needs the gate.
   bool m_lookups_enabled = true;
+  /// The names whose resolution is currently in flight, so that a lookup clang
+  /// routes back here while a generated decl is being placed into an
+  /// external-visible decl context is not serviced a second time. See the
+  /// reentrancy guard in FindExternalVisibleDecls; mirrors
+  /// ClangASTSource::m_active_lookups. Keyed on the (ASTContext-uniqued)
+  /// identifier, i.e. name-only, deliberately not on (context, name).
+  llvm::DenseSet<const clang::IdentifierInfo *> m_active_lookups;
   ExecutionContext m_exe_ctx;
   Materializer *m_materializer = nullptr;
   clang::ASTConsumer *m_code_gen = nullptr;
