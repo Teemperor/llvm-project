@@ -20,6 +20,7 @@ class ObjCCheckerTestCase(TestBase):
         self.source_name = "main.m"
 
     @add_test_categories(["pyapi"])
+    @add_test_categories(["typesystem-clike"])
     def test_objc_checker(self):
         """Test that checkers catch unrecognized selectors"""
         if self.getArchitecture() == "i386":
