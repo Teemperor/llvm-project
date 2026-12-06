@@ -293,6 +293,10 @@ private:
     /// the synthetic unnamed bitfields filling gaps of padding bitfields
     /// omitted by DWARF.
     llvm::DenseMap<const clang::FieldDecl *, uint64_t> field_bit_offsets;
+    /// Byte offset of every non-virtual base added to this record. Recorded
+    /// rather than recomputed from bases() because PopulateRecord may skip
+    /// bases.
+    llvm::DenseMap<const clang::CXXRecordDecl *, uint64_t> base_byte_offsets;
     /// Nested types (by unqualified name) already resolved and parented into
     /// this record via LookupNestedType, so a repeated lookup reuses the decl.
     llvm::StringMap<clang::NamedDecl *> nested_types;
@@ -315,6 +319,12 @@ private:
                              RecordLayoutState &layout);
   void AddPaddingBitfield(RecordInfo &info, uint64_t bit_offset,
                           uint64_t bit_size);
+  void AddBaseClasses(TypeSystemClike &ts, RecordInfo &info,
+                      RecordLayoutState &layout);
+  bool FitFieldStorage(RecordInfo &info, const clike::Field &field,
+                       clang::QualType field_qt, uint64_t offset,
+                       RecordLayoutState &layout, uint64_t &storage_bits,
+                       bool &mark_no_unique_address);
 };
 
 } // namespace lldb_private
