@@ -63,10 +63,11 @@ ClangASTGenerator::GenerateRecordType(TypeSystemClike &ts, ct::RecordType &rec,
   if (!name.empty())
     decl->setDeclName(&ast.Idents.get(name));
   decl->setAccess(clang::AS_public);
-  decl_ctx->addDecl(decl);
+  AddDeclToContext(decl_ctx, decl);
   // Ask Clang to call back into us (CompleteType) before it needs the
   // definition.
   decl->setHasExternalLexicalStorage(true);
+  decl->setHasExternalVisibleStorage(true);
 
   result = ast.getCanonicalTagType(decl);
   auto info = std::make_unique<RecordInfo>();
@@ -295,6 +296,7 @@ void ClangASTGenerator::PopulateRecord(clang::RecordDecl *record_decl) {
   // member, and stop Clang from asking us to complete it.
   if (!rec->IsComplete()) {
     decl->setHasExternalLexicalStorage(false);
+    decl->setHasExternalVisibleStorage(false);
     return;
   }
 
@@ -304,6 +306,19 @@ void ClangASTGenerator::PopulateRecord(clang::RecordDecl *record_decl) {
   info.layout_record = rec;
 
   decl->startDefinition();
+
+  // Add the nested types that were generated before the record had a
+  // definition (see AddDeclToContext), unless LookupNestedType has moved them
+  // to another record since.
+  if (auto pending = m_pending_nested_decls.find(decl);
+      pending != m_pending_nested_decls.end()) {
+    llvm::SmallVector<clang::Decl *, 1> nested = std::move(pending->second);
+    m_pending_nested_decls.erase(pending);
+    for (clang::Decl *nested_decl : nested)
+      if (nested_decl->getLexicalDeclContext() == decl &&
+          !decl->containsDecl(nested_decl))
+        AddNestedDecl(decl, nested_decl);
+  }
 
   RecordLayoutState layout;
 
@@ -330,6 +345,9 @@ void ClangASTGenerator::PopulateRecord(clang::RecordDecl *record_decl) {
   // `target modules dump ast` doesn't have.
   decl->setHasLoadedFieldsFromExternalStorage(true);
   decl->setHasExternalLexicalStorage(false);
+  // Keep external visible storage if the record has nested types, so lookups
+  // like `Record::Nested` reach LookupNestedType.
+  decl->setHasExternalVisibleStorage(rec->GetNumNestedTypes() != 0);
 }
 
 bool ClangASTGenerator::CompleteRecord(clang::TagDecl *tag_decl) {
