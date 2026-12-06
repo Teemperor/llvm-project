@@ -131,6 +131,8 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
     result = GenerateTypedefType(ts, *td, decl_ctx);
   } else if (auto *cv = llvm::dyn_cast<ct::CVQualifiedType>(&clike_type)) {
     result = GenerateCVQualifiedType(ts, *cv);
+  } else if (auto *pa = llvm::dyn_cast<ct::PtrAuthType>(&clike_type)) {
+    result = GeneratePtrAuthType(ts, *pa);
   } else if (auto *elab = llvm::dyn_cast<ct::ElaboratedType>(&clike_type)) {
     // ElaboratedType is display sugar that is transparent to codegen.
     result = GenerateType(ts, elab->GetUnderlyingType());
