@@ -9,6 +9,7 @@ class TestPtrAuthExpressions(Arm64eTestBase):
     NO_DEBUG_INFO_TESTCASE = True
     SHARED_BUILD_TESTCASE = False
 
+    @add_test_categories(["typesystem-clike"])
     def test_static_function_pointer(self):
         """On arm64e, function pointers are automatically signed (PAC).
         Test that we can call a function through a static function pointer
@@ -32,6 +33,7 @@ class TestPtrAuthExpressions(Arm64eTestBase):
             result_value="20",
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test_indirect_call_through_caller(self):
         """Test that a function pointer passed to a debuggee function is
         correctly signed. The caller() function in the debuggee forces a
@@ -55,6 +57,7 @@ class TestPtrAuthExpressions(Arm64eTestBase):
             result_value="21",
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test_debuggee_signed_pointer(self):
         """Test that a signed function pointer stored in the debuggee's memory
         can be read and called from a user expression. The global_fp variable
@@ -73,6 +76,7 @@ class TestPtrAuthExpressions(Arm64eTestBase):
             result_value="30",
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test_indirect_goto(self):
         """Test that computed gotos (GCC labels-as-values) work in the
         expression evaluator on arm64e, where -fptrauth-indirect-gotos signs
