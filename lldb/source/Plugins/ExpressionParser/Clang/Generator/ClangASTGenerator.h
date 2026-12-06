@@ -264,6 +264,14 @@ private:
   bool RedirectToCrossModuleDefinition(TypeSystemClike *&ts,
                                        clike::RecordType *&rec);
 
+  /// If the ObjC runtime knows more ivars or methods than \p iface has (e.g.
+  /// from a class extension in another image), rebind \p ts and \p iface to a
+  /// scratch copy completed from the runtime and return true. Mirrors
+  /// TypeSystemClike::GetRuntimeCompletedObjCType.
+  bool
+  RedirectObjCInterfaceToRuntimeDefinition(TypeSystemClike *&ts,
+                                           clike::ObjCInterfaceType *&iface);
+
   /// Generate \p rec, named \p name, as a class-template specialization.
   /// Returns a null type if \p rec isn't a template instantiation.
   clang::QualType GenerateTemplateSpecialization(TypeSystemClike &ts,
