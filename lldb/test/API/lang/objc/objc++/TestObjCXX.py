@@ -10,6 +10,7 @@ from lldbsuite.test import lldbutil
 
 
 class ObjCXXTestCase(TestBase):
+    @add_test_categories(["typesystem-clike"])
     def test_break(self):
         """Test ivars of Objective-C++ classes"""
         if self.getArchitecture() == "i386":
