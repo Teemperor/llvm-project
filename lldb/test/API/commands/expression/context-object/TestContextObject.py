@@ -10,6 +10,7 @@ from lldbsuite.test.lldbtest import *
 
 @requireExpressionEvaluation
 class ContextObjectTestCase(TestBase):
+    @add_test_categories(["typesystem-clike"])
     def test_context_object(self):
         """Tests expression evaluation in context of an object."""
         self.build()

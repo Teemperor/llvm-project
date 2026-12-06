@@ -760,6 +760,33 @@ void DWARFASTParserClike::CollectUsingDeclarations(
   }
 }
 
+CompilerType DWARFASTParserClike::GetOwningClassForFunctionFromDWARF(
+    const DWARFDIE &function_die) {
+  if (!function_die)
+    return CompilerType();
+
+  // The semantic parent of a member-function DIE (following
+  // DW_AT_specification / DW_AT_abstract_origin for out-of-line definitions) is
+  // the class/struct/union it belongs to. This holds for static member
+  // functions too, which have no `this` pointer to derive the class from.
+  DWARFDIE parent = function_die.GetParentDeclContextDIE();
+  if (!parent)
+    return CompilerType();
+  switch (parent.Tag()) {
+  case DW_TAG_structure_type:
+  case DW_TAG_class_type:
+  case DW_TAG_union_type:
+    break;
+  default:
+    return CompilerType();
+  }
+
+  Type *class_type = function_die.ResolveTypeUID(parent);
+  if (!class_type)
+    return CompilerType();
+  return class_type->GetForwardCompilerType();
+}
+
 /// The asm label (a FunctionCallLabel) for the function described by \p die, so
 /// the JIT can resolve the call to the right symbol in the inferior. Mirrors
 /// DWARFASTParserClang's MakeLLDBFuncAsmLabel.

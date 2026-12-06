@@ -15,6 +15,7 @@ class TestCase(TestBase):
         # Check the type of context class.
         self.expect_expr("this", result_type="const ContextClass *")
 
+    @add_test_categories(["typesystem-clike"])
     def test_member_func(self):
         self.build()
         lldbutil.run_to_source_breakpoint(
@@ -22,6 +23,7 @@ class TestCase(TestBase):
         )
         self.run_class_tests()
 
+    @add_test_categories(["typesystem-clike"])
     def test_templated_member_func(self):
         self.build()
         lldbutil.run_to_source_breakpoint(
@@ -39,6 +41,7 @@ class TestCase(TestBase):
         # Check the type of context class.
         self.expect_expr("this", result_type="const TemplatedContextClass<int> *")
 
+    @add_test_categories(["typesystem-clike"])
     def test_template_member_func(self):
         self.build()
         lldbutil.run_to_source_breakpoint(
@@ -48,6 +51,7 @@ class TestCase(TestBase):
         )
         self.run_template_class_tests()
 
+    @add_test_categories(["typesystem-clike"])
     def test_template_templated_member_func(self):
         self.build()
         lldbutil.run_to_source_breakpoint(
