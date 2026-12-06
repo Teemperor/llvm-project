@@ -276,9 +276,15 @@ CompilerType ClangTypeConverter::ConvertTypedef(const clang::TypedefType *tdt) {
   if (!underlying)
     return {};
   clike::Builder builder(m_target);
-  return builder.CreateTypedefType(
-      BuildDeclNamespace(decl->getDeclContext(), builder), decl->getName(),
-      underlying, builder.GetIdentifier(decl->getName()));
+  // A member typedef (e.g. `std::shared_ptr<Foo>::element_type`) has a record
+  // context, which this converter doesn't model. Use the global scope so it
+  // prints unqualified like in TypeSystemClang, not as `std::element_type`.
+  const clike::DeclarationContext &decl_context =
+      decl->getDeclContext()->isRecord()
+          ? builder.GetGlobalScope()
+          : BuildDeclNamespace(decl->getDeclContext(), builder);
+  return builder.CreateTypedefType(decl_context, decl->getName(), underlying,
+                                   builder.GetIdentifier(decl->getName()));
 }
 
 CompilerType ClangTypeConverter::ConvertDerived(clang::QualType qt) {
