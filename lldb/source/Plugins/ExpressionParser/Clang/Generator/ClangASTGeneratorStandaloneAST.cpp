@@ -105,6 +105,7 @@ void ClangASTGenerator::DumpRecords(const llvm::Triple &triple,
   // storage so they print as undeserialized like in TypeSystemClang.
   for (auto &entry : generator.m_records) {
     clang::CXXRecordDecl *decl = entry.second->clang_decl;
+    decl->setHasExternalVisibleStorage(false);
     if (entry.second->completed)
       decl->setHasExternalLexicalStorage(false);
   }

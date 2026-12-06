@@ -33,7 +33,44 @@ ClangASTGenerator::GetDeclContextFor(TypeSystemClike &ts,
     return m_ast.getTranslationUnitDecl();
   if (const auto *ns = llvm::dyn_cast<ct::Namespace>(&clike_ctx))
     return GetDeclContextForNamespace(ns);
+  if (const auto *record = llvm::dyn_cast<ct::RecordType>(&clike_ctx)) {
+    // Generating the record only forward-declares it, so this doesn't complete
+    // the record (and can't recurse through a self-referential nested type).
+    clang::QualType record_qt =
+        GenerateType(ts, const_cast<ct::RecordType &>(*record));
+    // Only nest the type in a record decl we generated (and thus complete),
+    // not e.g. in a record decl of an imported C++ module.
+    if (const auto *rt = record_qt.isNull()
+                             ? nullptr
+                             : record_qt->getAs<clang::RecordType>())
+      if (auto *rd = llvm::dyn_cast<clang::CXXRecordDecl>(rt->getDecl());
+          rd && m_records.count(rd))
+        return rd;
+  }
   return m_ast.getTranslationUnitDecl();
+}
+
+void ClangASTGenerator::AddDeclToContext(clang::DeclContext *decl_ctx,
+                                         clang::Decl *decl) {
+  auto *record = llvm::dyn_cast<clang::CXXRecordDecl>(decl_ctx);
+  if (!record) {
+    decl_ctx->addDecl(decl);
+    return;
+  }
+  if (!record->hasDefinition()) {
+    m_pending_nested_decls[record].push_back(decl);
+    return;
+  }
+  AddNestedDecl(record, decl);
+}
+
+void ClangASTGenerator::AddNestedDecl(clang::CXXRecordDecl *record,
+                                      clang::Decl *decl) {
+  // A generated record has external visible storage (see PopulateRecord), and
+  // addDecl would query the external source for the name of \p decl, which
+  // resolves nested types via LookupNestedType -- and thus would generate the
+  // type \p decl is being generated for a second time (it is not cached yet).
+  record->addDeclInternal(decl);
 }
 
 clang::QualType ClangASTGenerator::Generate(const CompilerType &clike_type) {
@@ -59,11 +96,9 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
   Log *log = GetLog(LLDBLog::Expressions);
   clang::QualType result;
 
-  // A named type (record/enum/typedef) is placed inside the clang
-  // NamespaceDecl matching its clike declaration context, so its qualified
-  // name mangles correctly for the JIT and qualified lookups (`A::B::Bar`)
-  // resolve. The declared name is the *unqualified* spelling (the record's
-  // GetName() is the fully-qualified one).
+  // Place named types in the NamespaceDecl or CXXRecordDecl matching their
+  // clike declaration context, so they mangle correctly and qualified lookups
+  // resolve. They are declared under their unqualified name.
   clang::DeclContext *decl_ctx =
       GetDeclContextFor(ts, clike_type.GetDeclContext());
 
@@ -127,6 +162,7 @@ void ClangASTGenerator::EnsureComplete(clang::QualType qt) {
       mrd->startDefinition();
       mrd->completeDefinition();
       mrd->setHasExternalLexicalStorage(false);
+      mrd->setHasExternalVisibleStorage(false);
     }
   }
 }
