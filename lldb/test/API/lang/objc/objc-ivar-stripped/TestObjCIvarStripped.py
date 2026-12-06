@@ -21,6 +21,7 @@ class TestObjCIvarStripped(TestBase):
         bugnumber="This test requires a stripped binary and a dSYM",
     )
     @add_test_categories(["pyapi"])
+    @add_test_categories(["typesystem-clike"])
     def test_with_python_api(self):
         """Test that we can find stripped Objective-C ivars in the runtime"""
         self.build()
