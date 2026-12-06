@@ -17,6 +17,8 @@
 #include "llvm/ADT/DenseMap.h"
 
 #include <mutex>
+#include <utility>
+#include <vector>
 
 namespace lldb_private {
 class TypeSystemClike;
@@ -87,6 +89,28 @@ public:
 
   lldb_private::CompilerDeclContext GetDeclContextContainingUIDFromDWARF(
       const lldb_private::plugin::dwarf::DWARFDIE &die) override;
+
+  /// The DIE backing \p block, looking through a debug map to the owning
+  /// object file if needed. Returns an invalid DIE if \p block isn't backed by
+  /// DWARF.
+  static lldb_private::plugin::dwarf::DWARFDIE
+  GetDIEForBlock(lldb_private::Block &block);
+
+  /// Collect the namespaces nominated by using-directives
+  /// (DW_TAG_imported_module) in scope at \p block_die and its enclosing
+  /// scopes up to the compile unit, innermost-first.
+  void CollectUsingDirectiveNamespaces(
+      const lldb_private::plugin::dwarf::DWARFDIE &block_die,
+      std::vector<lldb_private::CompilerDeclContext> &namespaces);
+
+  /// Collect the using-declarations (DW_TAG_imported_declaration) in scope at
+  /// \p block_die and its enclosing scopes up to the compile unit,
+  /// innermost-first, as pairs of the imported name and the namespace that
+  /// declares the entity.
+  void CollectUsingDeclarations(
+      const lldb_private::plugin::dwarf::DWARFDIE &block_die,
+      std::vector<std::pair<lldb_private::ConstString,
+                            lldb_private::CompilerDeclContext>> &decls);
 
   void EnsureAllDIEsInDeclContextHaveBeenParsed(
       lldb_private::CompilerDeclContext decl_context) override {}
