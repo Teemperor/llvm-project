@@ -12,15 +12,23 @@
 #include "lldb/Symbol/CompilerType.h"
 
 #include "clang/AST/Type.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 
 namespace clang {
 class ASTContext;
+class ObjCInterfaceDecl;
+class ObjCMethodDecl;
 } // namespace clang
 
 namespace lldb_private {
 
 class ClangASTGenerator;
 class TypeSystemClike;
+
+namespace clike {
+class ObjCInterfaceType;
+} // namespace clike
 
 /// Maps Clang types produced by a ClangASTGenerator back to their
 /// TypeSystemClike origin using the generator's reverse map. Types the parser
@@ -30,7 +38,10 @@ class ClangTypeConverter {
 public:
   /// \param generator its reverse map is consulted; must outlive this object.
   /// \param target the TypeSystemClike that owns every reconstructed type.
-  ClangTypeConverter(ClangASTGenerator &generator, TypeSystemClike &target);
+  /// \param source_ast the ASTContext the converted types live in. Defaults to
+  /// the generator's expression AST.
+  ClangTypeConverter(ClangASTGenerator &generator, TypeSystemClike &target,
+                     clang::ASTContext *source_ast = nullptr);
 
   /// Map \p qt back to its clike origin, or an invalid CompilerType on failure.
   /// Types the parser merely reached stay owned by the TypeSystemClike that
@@ -81,9 +92,36 @@ private:
   /// return and parameter types.
   CompilerType ConvertFunctionProto(const clang::FunctionProtoType *fpt);
 
+public:
+  /// Convert an `@interface` from \p m_ast into an ObjCInterfaceType owned by
+  /// the target, cached per decl. If \p complete, also convert the superclass,
+  /// ivars and methods with their typedef'd signatures (which the ObjC runtime
+  /// loses); otherwise produce a forward declaration.
+  CompilerType ConvertObjCInterface(const clang::ObjCInterfaceDecl *decl,
+                                    bool complete);
+
+private:
+  /// Populate the (already-created, registered) cpp interface \p iface_ct from
+  /// the complete module interface \p def: superclass, ivars, methods, and
+  /// property accessor methods.
+  void FillObjCInterface(const clang::ObjCInterfaceDecl *def,
+                         CompilerType iface_ct);
+
+  /// Add a single Objective-C method (from a module ObjCMethodDecl) to the cpp
+  /// interface being built, translating its return/parameter types.
+  void AddObjCMethod(clike::ObjCInterfaceType &iface,
+                     const clang::ObjCInterfaceDecl *def,
+                     const clang::ObjCMethodDecl *method);
+
   ClangASTGenerator &m_generator;
   TypeSystemClike &m_target;
   clang::ASTContext &m_ast;
+
+  /// Interfaces already created (forward or complete), keyed by definition (or
+  /// canonical) decl, so a reference cycle terminates and identity is stable.
+  llvm::DenseMap<const clang::ObjCInterfaceDecl *, CompilerType> m_objc_ifaces;
+  /// Interfaces already fully populated (a subset of m_objc_ifaces' keys).
+  llvm::DenseSet<const clang::ObjCInterfaceDecl *> m_objc_completed;
 };
 
 } // namespace lldb_private
