@@ -16,6 +16,10 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringRef.h"
 
+namespace clang {
+class CXXMethodDecl;
+}
+
 namespace lldb_private {
 
 /// Record the clang type -> clike type mapping, keyed by the opaque QualType so
@@ -38,6 +42,11 @@ inline llvm::StringRef unqualifiedName(const clike::Type &t) {
     return {};
   return t.GetUnqualifiedName().GetName();
 }
+
+/// If \p decl is virtual, record the base methods it overrides. IRGen needs
+/// this to reuse the base method's vtable slot; without it virtual calls go
+/// through the wrong slot. Mirrors TypeSystemClang::addOverridesForMethod.
+void AddOverridesForMethod(clang::CXXMethodDecl *decl);
 
 } // namespace lldb_private
 

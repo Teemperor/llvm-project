@@ -10,6 +10,7 @@ from lldbsuite.test import lldbutil
 
 @requireExpressionEvaluation
 class CPPStaticMethodsTestCase(TestBase):
+    @add_test_categories(["typesystem-clike"])
     def test_with_run_command(self):
         """Test that static methods are properly distinguished from regular methods"""
         self.build()
