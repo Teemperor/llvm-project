@@ -194,6 +194,39 @@ void ClangUserExpression::ScanContext(DiagnosticManager &diagnostic_manager,
           }
         }
     }
+    // Likewise for an Objective-C instance method: TypeSystemClike does not
+    // model the ObjCMethodDecl the detection below relies on, so recognize the
+    // method from the frame's implicit `self` and the mangled `-[Class sel]`
+    // function name. The class context and `self` object pointer are then wired
+    // up the same way as for the Clang path so unqualified ivar references
+    // resolve as an access on `self` (see LookUpLldbObjCClass).
+    //
+    // A class (`+`) method is handled the same way: even though it has no
+    // ivars to reach, an unqualified self-send (`[self someOtherClassMethod]`)
+    // still needs the synthesized wrapper to be a genuine `+` ObjCMethodDecl so
+    // that clang's Sema resolves it via the current method's class interface
+    // (SemaObjC::getCurMethodDecl()->getClassInterface(), taken when the
+    // receiver's static type is exactly `Class`). A plain C function wrapper's
+    // DeclContext isn't an ObjCMethodDecl, so that resolution path can't fire,
+    // and the receiver falls back to being treated as an untyped `Class` --
+    // hence `m_in_static_method` distinguishes the two wrapper shapes below.
+    if (m_allow_objc && !m_ctx_obj && !m_in_cplusplus_method) {
+      llvm::StringRef fname(sym_ctx.function->GetName().GetStringRef());
+      bool is_class_method = fname.starts_with("+[");
+      if (is_class_method || fname.starts_with("-[")) {
+        if (lldb::VariableListSP vars =
+                function_block->GetBlockVariableList(true)) {
+          lldb::VariableSP self_var = vars->FindVariable(ConstString("self"));
+          if (self_var && self_var->IsInScope(frame) &&
+              self_var->LocationIsValidForFrame(frame)) {
+            m_in_objectivec_method = true;
+            m_needs_object_ptr = true;
+            if (is_class_method)
+              m_in_static_method = true;
+          }
+        }
+      }
+    }
     return;
   }
 
