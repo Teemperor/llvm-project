@@ -312,6 +312,28 @@ bool ClikeExpressionDeclMap::FindExternalVisibleDecls(
     return false;
   llvm::StringRef sname = ii->getName();
 
+  // A "name" that is not a plain identifier cannot have come from the
+  // expression's source -- no C++ token spells
+  // `basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>
+  // >`. Such a lookup is clang reconciling one of *our own* synthesized decls:
+  // a record that ClangASTGenerator created lazily as another template's
+  // argument is named with the debug info's full template-id spelling rather
+  // than modelled as a ClassTemplateSpecializationDecl (see the record path in
+  // GenerateType). Clang then looks that literal name up, e.g. while printing
+  // the type in a diagnostic -- NamespaceDecl::isRedundantInlineQualifierFor
+  // does a lookup in the inline namespace and in its parent to decide whether
+  // the `__1::` qualifier can be dropped. Answering it would search the target
+  // for the debug-info type of that name and synthesize a *second*, properly
+  // templated decl for it, whose DeclarationName is the bare template name
+  // (`basic_string`) -- both a duplicate of a type we already have and a decl
+  // clang cannot file under the name it asked for. Clang stores whatever we
+  // return in `dc`'s lookup table keyed by the name it asked for, and asserts
+  // ("Declaration name mismatch" in NamedDecl::declarationReplaces) as soon as
+  // it has to reconcile that entry against the literally-named record already
+  // sitting there.
+  if (sname.contains('<'))
+    return false;
+
   // Never resolve a name whose resolution is already in flight. Placing a
   // generated decl into a decl context with external visible storage (the
   // translation unit, or the namespace a namespace-scoped function belongs in)
