@@ -8,6 +8,7 @@
 
 #include "ClangASTGenerator.h"
 
+#include "ClangASTGeneratorInternal.h"
 #include "Plugins/TypeSystem/Clike/C/FunctionType.h"
 #include "Plugins/TypeSystem/Clike/Cpp/ClassType.h"
 #include "Plugins/TypeSystem/Clike/Cpp/Namespace.h"
@@ -17,6 +18,7 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
+#include "clang/AST/CXXInheritance.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/Expr.h"
@@ -27,6 +29,90 @@
 
 using namespace lldb_private;
 namespace ct = clike;
+using ct::Desugar;
+
+/// Checks whether \p m1 is an overload of \p m2 (as opposed to an override).
+/// Two virtual methods that merely share a name but differ in signature are
+/// overloads and need distinct vtable slots; an override shares its base
+/// method's slot. Mirrors TypeSystemClang::isOverload.
+static bool IsOverload(clang::CXXMethodDecl *m1, clang::CXXMethodDecl *m2) {
+  // FIXME: This should detect covariant return types, but currently doesn't
+  // (matching TypeSystemClang).
+  clang::ASTContext &context = m1->getASTContext();
+  const auto *m1Type = llvm::cast<clang::FunctionProtoType>(
+      context.getCanonicalType(m1->getType()));
+  const auto *m2Type = llvm::cast<clang::FunctionProtoType>(
+      context.getCanonicalType(m2->getType()));
+
+  auto compareArgTypes = [&context](const clang::QualType &m1p,
+                                    const clang::QualType &m2p) {
+    return context.hasSameType(m1p.getUnqualifiedType(),
+                               m2p.getUnqualifiedType());
+  };
+
+  return (m1->getNumParams() != m2->getNumParams()) ||
+         !std::equal(m1Type->param_type_begin(), m1Type->param_type_end(),
+                     m2Type->param_type_begin(), compareArgTypes);
+}
+
+/// The method of \p base_record that \p decl overrides, if any.
+static clang::CXXMethodDecl *
+FindOverriddenMethod(clang::CXXMethodDecl *decl,
+                     clang::CXXRecordDecl *base_record,
+                     clang::CXXBasePath &path) {
+  // lookupInBases also visits bases without a definition, and querying their
+  // members asserts. Bases a method overrides were already completed by
+  // PopulateRecord, so this only skips unrelated bases.
+  if (!base_record->hasDefinition())
+    return nullptr;
+
+  clang::DeclarationName name = decl->getDeclName();
+
+  // A destructor overrides the base destructor iff the base one is virtual
+  // (destructors don't match by name/signature otherwise).
+  if (name.getNameKind() == clang::DeclarationName::CXXDestructorName)
+    if (clang::CXXDestructorDecl *base_dtor = base_record->getDestructor())
+      return base_dtor->isVirtual() ? base_dtor : nullptr;
+
+  // Otherwise, search for the name in the base class.
+  for (path.Decls = base_record->lookup(name).begin();
+       path.Decls != path.Decls.end(); ++path.Decls) {
+    auto *method_decl = llvm::dyn_cast<clang::CXXMethodDecl>(*path.Decls);
+    if (method_decl && method_decl->isVirtual() &&
+        !IsOverload(decl, method_decl))
+      return method_decl;
+  }
+  return nullptr;
+}
+
+/// If \p decl is virtual, record the base methods it overrides. IRGen needs
+/// this to reuse the base method's vtable slot; without it virtual calls go
+/// through the wrong slot. Mirrors TypeSystemClang::addOverridesForMethod.
+void lldb_private::AddOverridesForMethod(clang::CXXMethodDecl *decl) {
+  if (!decl->isVirtual())
+    return;
+
+  llvm::SmallVector<clang::CXXMethodDecl *, 4> overridden_methods;
+  auto find_overridden_methods =
+      [&overridden_methods, decl](const clang::CXXBaseSpecifier *specifier,
+                                  clang::CXXBasePath &path) {
+        auto *base_record = specifier->getType()->getAsCXXRecordDecl();
+        if (!base_record)
+          return false;
+        clang::CXXMethodDecl *overridden =
+            FindOverriddenMethod(decl, base_record, path);
+        if (!overridden)
+          return false;
+        overridden_methods.push_back(overridden);
+        return true;
+      };
+
+  clang::CXXBasePaths paths;
+  if (!decl->getParent()->lookupInBases(find_overridden_methods, paths))
+    return;
+  for (clang::CXXMethodDecl *overridden : overridden_methods)
+    decl->addOverriddenMethod(overridden);
+}
 
 void ClangASTGenerator::RegisterNamespace(const ct::Namespace &clike_ns,
                                           clang::NamespaceDecl *clang_ns) {
@@ -114,6 +200,122 @@ void ClangASTGenerator::AddStaticDataMember(TypeSystemClike &ts,
   }
 
   decl->addDecl(vd);
+}
+
+/// Apply \p mf's cv- and ref-qualifiers, which the clike FunctionType lacks, to
+/// \p method_qt. Otherwise qualifier-based overloads collapse into ambiguous
+/// identical methods and non-const methods can be called on const objects.
+static clang::QualType GetQualifiedMethodType(clang::ASTContext &ast,
+                                              clang::QualType method_qt,
+                                              const ct::MemberFunction &mf) {
+  bool has_ref_qualifier = mf.ref_qualifier != ct::RefQualifier::None;
+  if (mf.is_static || !(mf.is_const || mf.is_volatile || has_ref_qualifier))
+    return method_qt;
+  const auto *proto = method_qt->getAs<clang::FunctionProtoType>();
+  if (!proto)
+    return method_qt;
+  clang::FunctionProtoType::ExtProtoInfo epi = proto->getExtProtoInfo();
+  if (mf.is_const || mf.is_volatile) {
+    clang::Qualifiers quals = epi.TypeQuals;
+    if (mf.is_const)
+      quals.addConst();
+    if (mf.is_volatile)
+      quals.addVolatile();
+    epi.TypeQuals = quals;
+  }
+  switch (mf.ref_qualifier) {
+  case ct::RefQualifier::None:
+    break;
+  case ct::RefQualifier::LValue:
+    epi.RefQualifier = clang::RQ_LValue;
+    break;
+  case ct::RefQualifier::RValue:
+    epi.RefQualifier = clang::RQ_RValue;
+    break;
+  }
+  return ast.getFunctionType(proto->getReturnType(), proto->getParamTypes(),
+                             epi);
+}
+
+/// Create the unattached declaration of the member function \p mf of \p decl.
+/// Constructors and destructors need their special declaration names, or clang
+/// won't treat e.g. `Foo(2)` as a constructor call.
+static clang::CXXMethodDecl *CreateMethodDecl(clang::ASTContext &ast,
+                                              clang::CXXRecordDecl *decl,
+                                              const ct::MemberFunction &mf) {
+  switch (mf.kind) {
+  case ct::MemberFunctionKind::Constructor: {
+    auto *ctor = clang::CXXConstructorDecl::CreateDeserialized(
+        ast, clang::GlobalDeclID(), /*AllocKind=*/0);
+    ctor->setDeclName(ast.DeclarationNames.getCXXConstructorName(
+        ast.getCanonicalType(ast.getCanonicalTagType(decl))));
+    return ctor;
+  }
+  case ct::MemberFunctionKind::Destructor: {
+    auto *dtor = clang::CXXDestructorDecl::CreateDeserialized(
+        ast, clang::GlobalDeclID());
+    dtor->setDeclName(ast.DeclarationNames.getCXXDestructorName(
+        ast.getCanonicalType(ast.getCanonicalTagType(decl))));
+    return dtor;
+  }
+  case ct::MemberFunctionKind::Method: {
+    auto *method =
+        clang::CXXMethodDecl::CreateDeserialized(ast, clang::GlobalDeclID());
+    method->setDeclName(&ast.Idents.get(mf.name.GetName()));
+    return method;
+  }
+  }
+  llvm_unreachable("unknown member function kind");
+}
+
+void ClangASTGenerator::AddMemberFunction(TypeSystemClike &ts,
+                                          clang::CXXRecordDecl *decl,
+                                          const ct::MemberFunction &mf) {
+  clang::ASTContext &ast = m_ast;
+  clang::QualType method_qt = GenerateType(ts, mf.type.Get());
+  if (method_qt.isNull())
+    return;
+  method_qt = GetQualifiedMethodType(ast, method_qt, mf);
+  clang::CXXMethodDecl *method = CreateMethodDecl(ast, decl, mf);
+  method->setDeclContext(decl);
+  method->setType(method_qt);
+  method->setStorageClass(mf.is_static ? clang::SC_Static : clang::SC_None);
+  method->setConstexprKind(clang::ConstexprSpecKind::Unspecified);
+  method->setAccess(clang::AS_public);
+  method->setVirtualAsWritten(mf.is_virtual);
+  // A covariant return type makes clang build a thunk that queries the returned
+  // class's layout when laying out the vtable, so complete that record now.
+  if (mf.is_virtual) {
+    if (const auto *proto = method_qt->getAs<clang::FunctionProtoType>()) {
+      clang::QualType ret = proto->getReturnType();
+      if (ret->isPointerType() || ret->isReferenceType())
+        ret = ret->getPointeeType();
+      EnsureComplete(ret);
+    }
+  }
+  if (!mf.asm_label.GetName().empty())
+    method->addAttr(
+        clang::AsmLabelAttr::CreateImplicit(ast, mf.asm_label.GetName()));
+  BuildParams(
+      method, method_qt,
+      llvm::dyn_cast_or_null<ct::FunctionType>(Desugar(&mf.type.Get())));
+  decl->addDecl(method);
+}
+
+void ClangASTGenerator::MarkImplicitCopyOpsDeletedByUserMove(
+    clang::CXXRecordDecl *decl) {
+  // Sema would decide this when the class body closes, but there is no Sema
+  // here. Fully replicating Sema::ShouldDeleteSpecialMember needs overload
+  // resolution, so only handle the syntactic move rule and leave other cases
+  // for Sema to compute lazily.
+  if (decl->needsImplicitCopyConstructor() &&
+      decl->needsOverloadResolutionForCopyConstructor() &&
+      decl->hasUserDeclaredMoveOperation())
+    decl->setImplicitCopyConstructorIsDeleted();
+  if (decl->needsImplicitCopyAssignment() &&
+      decl->needsOverloadResolutionForCopyAssignment() &&
+      decl->hasUserDeclaredMoveOperation())
+    decl->setImplicitCopyAssignmentIsDeleted();
 }
 
 clang::NamedDecl *
