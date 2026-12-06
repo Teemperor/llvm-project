@@ -42,6 +42,7 @@
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
+#include "clang/AST/DeclObjC.h"
 #include "clang/AST/DeclarationName.h"
 #include "clang/Basic/OperatorKinds.h"
 #include "clang/Sema/ExternalSemaSource.h"
@@ -86,6 +87,9 @@ public:
 
   void CompleteType(clang::TagDecl *tag_decl) override {
     m_map.CompleteType(tag_decl);
+  }
+  void CompleteType(clang::ObjCInterfaceDecl *iface_decl) override {
+    m_map.CompleteType(iface_decl);
   }
 
   bool layoutRecordType(
@@ -241,6 +245,12 @@ void ClikeExpressionDeclMap::CompleteType(clang::TagDecl *tag_decl) {
     GetGenerator().CompleteRecord(tag_decl);
 }
 
+void ClikeExpressionDeclMap::CompleteType(
+    clang::ObjCInterfaceDecl *iface_decl) {
+  if (m_ast_context)
+    GetGenerator().CompleteObjCInterface(iface_decl);
+}
+
 bool ClikeExpressionDeclMap::LayoutRecordType(
     const clang::RecordDecl *record, uint64_t &size, uint64_t &alignment,
     llvm::DenseMap<const clang::FieldDecl *, uint64_t> &field_offsets,
@@ -301,6 +311,14 @@ bool ClikeExpressionDeclMap::FindExternalVisibleDecls(
   // Answering would generate a second decl named `basic_string` and trip the
   // "Declaration name mismatch" assertion.
   if (sname.contains('<'))
+    return false;
+
+  // In ObjC, let clang use its builtin id/Class/SEL/Protocol. Answering from
+  // debug info or `$__lldb_local_vars` would make them ambiguous or shadow them
+  // with a local. Mirrors ClangASTSource::IgnoreName.
+  if (m_ast_context->getLangOpts().ObjC &&
+      (sname == "id" || sname == "Class" || sname == "SEL" ||
+       sname == "Protocol"))
     return false;
 
   // Placing a generated decl into an external-visible context makes clang look
@@ -1195,6 +1213,17 @@ bool ClikeExpressionDeclMap::LookupType(
       GetGenerator().CompleteRecord(record);
     decls.push_back(tag);
     return true;
+  }
+  // An Objective-C class (`@interface Foo`) is an ObjCObjectType, not a
+  // TagType. Surface its ObjCInterfaceDecl so a bare `Foo` names the class --
+  // needed for a class message send (`[Foo sel:...]`) and for casting. Complete
+  // it so its methods/ivars are available.
+  if (const auto *obj_type = qt->getAs<clang::ObjCObjectType>()) {
+    if (clang::ObjCInterfaceDecl *iface_decl = obj_type->getInterface()) {
+      GetGenerator().CompleteObjCInterface(iface_decl);
+      decls.push_back(iface_decl);
+      return true;
+    }
   }
   return false;
 }
