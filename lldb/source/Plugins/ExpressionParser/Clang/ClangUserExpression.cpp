@@ -132,6 +132,68 @@ void ClangUserExpression::ScanContext(DiagnosticManager &diagnostic_manager,
 
   if (!decl_context) {
     LLDB_LOGF(log, "  [CUE::SC] Null decl context");
+    // TypeSystemClike does not model function decl contexts, so the
+    // CXXMethodDecl detection below can't fire. A context-object evaluation
+    // (SBValue::EvaluateExpression) supplies the enclosing object directly via
+    // `m_ctx_obj`; treat it like the corresponding member/method context so the
+    // wrapper is emitted as a member function with an implicit `this`/`self`
+    // (see the `m_ctx_obj` branch further below, which is unreachable here
+    // because this branch returns early). Otherwise detect a C++ instance
+    // method from the frame's `this` pointer.
+    if (m_ctx_obj) {
+      switch (m_ctx_obj->GetObjectRuntimeLanguage()) {
+      case lldb::eLanguageTypeC:
+      case lldb::eLanguageTypeC89:
+      case lldb::eLanguageTypeC99:
+      case lldb::eLanguageTypeC11:
+      case lldb::eLanguageTypeC_plus_plus:
+      case lldb::eLanguageTypeC_plus_plus_03:
+      case lldb::eLanguageTypeC_plus_plus_11:
+      case lldb::eLanguageTypeC_plus_plus_14:
+        m_in_cplusplus_method = true;
+        break;
+      case lldb::eLanguageTypeObjC:
+      case lldb::eLanguageTypeObjC_plus_plus:
+        m_in_objectivec_method = true;
+        break;
+      default:
+        break;
+      }
+      m_needs_object_ptr = true;
+      return;
+    }
+    if (m_allow_cxx && !m_ctx_obj) {
+      if (lldb::VariableListSP vars =
+              function_block->GetBlockVariableList(true))
+        if (lldb::VariableSP this_var =
+                vars->FindVariable(ConstString("this"))) {
+          if (this_var->IsInScope(frame) &&
+              this_var->LocationIsValidForFrame(frame)) {
+            Type *this_type = this_var->GetType();
+            CompilerType pointee;
+            if (this_type &&
+                this_type->GetForwardCompilerType().IsPointerType(&pointee)) {
+              // The wrapper is only emitted as a member function when clang can
+              // actually host the injected `$__lldb_expr` method in the class,
+              // i.e. when the class has a definition. With limited debug info a
+              // member function can be emitted into a compile unit that only
+              // *declares* its class (DW_AT_declaration, e.g. a class whose key
+              // function lives in a translation unit built without debug info),
+              // with no definition in any other module either. There is nothing
+              // to add a method to then, and pretending otherwise would make
+              // every expression in such a frame fail with "incomplete type
+              // named in nested name specifier". Fall back to a plain function
+              // wrapper instead, which is exactly what the TypeSystemClang path
+              // does here: its CXXMethodDecl detection above cannot fire for a
+              // declaration-only class, whose member DIEs are never parsed.
+              if (pointee.IsAggregateType() && pointee.GetCompleteType()) {
+                m_in_cplusplus_method = true;
+                m_needs_object_ptr = true;
+              }
+            }
+          }
+        }
+    }
     return;
   }
 
@@ -1087,7 +1149,8 @@ void ClangUserExpression::ClangUserExpressionHelper::ResetDeclMap(
   // which synthesizes the parser's clang AST from the clike description.
   if (ModuleList::GetGlobalModuleListProperties().GetEnableTypeSystemClike()) {
     m_expr_decl_map_up = std::make_unique<ClikeExpressionDeclMap>(
-        keep_result_in_memory, &delegate, exe_ctx.GetTargetSP());
+        keep_result_in_memory, &delegate, exe_ctx.GetTargetSP(), ctx_obj,
+        ignore_context_qualifiers);
     return;
   }
   m_expr_decl_map_up = std::make_unique<ClangExpressionDeclMap>(

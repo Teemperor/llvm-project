@@ -189,7 +189,8 @@ void ClangUtilityFunction::ClangUtilityFunctionHelper::ResetDeclMap(
   if (ModuleList::GetGlobalModuleListProperties().GetEnableTypeSystemClike()) {
     m_expr_decl_map_up = std::make_unique<ClikeExpressionDeclMap>(
         keep_result_in_memory, /*result_delegate=*/nullptr,
-        exe_ctx.GetTargetSP());
+        exe_ctx.GetTargetSP(), /*ctx_obj=*/nullptr,
+        /*ignore_context_qualifiers=*/false);
     // A utility function's free-name lookups default to disabled (unlike a
     // user expression's, which default to enabled -- see the
     // m_lookups_enabled comment in ClikeExpressionDeclMap.h): a utility
