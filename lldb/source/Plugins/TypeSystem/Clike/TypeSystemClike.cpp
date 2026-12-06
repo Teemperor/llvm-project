@@ -70,11 +70,14 @@ ReadVirtualBaseOffset(TypeSystemClike &ts, clike::Type *derived,
   if (!process)
     return std::nullopt;
 
-  // The vbase-offset-offset is recovered from the DWARF location expression on
-  // the inheritance DIE. Darwin's dsymutil strips that expression from the
-  // .dSYM; recomputing it from a synthesized Clang vtable layout arrives with
-  // ClangASTGenerator.
+  // The vbase-offset-offset normally comes from the DWARF location expression
+  // of the inheritance DIE, but dsymutil strips it. In that case compute it
+  // from a Clang vtable layout of the derived record, like TypeSystemClang.
   std::optional<uint64_t> vbase_offset_offset = base.GetVBaseOffsetOffset();
+  if (!vbase_offset_offset && derived)
+    vbase_offset_offset = ClangASTGenerator::ComputeVBaseOffsetOffset(
+        ts, ts.GetTriple(), ts.GetCompilerType(derived),
+        ts.GetCompilerType(&base.GetType().Get()));
   if (!vbase_offset_offset)
     return std::nullopt;
 
