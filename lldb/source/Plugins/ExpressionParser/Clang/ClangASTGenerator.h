@@ -24,6 +24,7 @@
 namespace clang {
 class ASTContext;
 class DeclContext;
+class DeclarationName;
 class NamespaceDecl;
 class RecordDecl;
 class CXXRecordDecl;
@@ -132,6 +133,13 @@ public:
   /// with the given signature and asm label; the JIT resolves the call through
   /// the label. Returns null on failure.
   clang::FunctionDecl *GenerateFunction(llvm::StringRef name,
+                                        const CompilerType &function_clike_type,
+                                        llvm::StringRef asm_label);
+
+  /// As above, but names the function with an explicit clang::DeclarationName
+  /// (e.g. a CXXOperatorName for a free `operator==`) so operator syntax /
+  /// overload resolution binds to it. Returns null on failure.
+  clang::FunctionDecl *GenerateFunction(clang::DeclarationName name,
                                         const CompilerType &function_clike_type,
                                         llvm::StringRef asm_label);
 
