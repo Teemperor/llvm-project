@@ -16,8 +16,11 @@ using namespace lldb_private;
 void ClangASTGeneratorTestUtils::SetUp() {
   lang_opts.CPlusPlus = true;
   lang_opts.CPlusPlus11 = true;
-  // A DiagnosticsEngine with no consumer asserts ("DiagnosticClient not
-  // set!") as soon as a diagnostic is reported.
+  // Laying out a record (getASTRecordLayout -> FinishLayout) can report a
+  // diagnostic, and a DiagnosticsEngine with no consumer asserts
+  // ("DiagnosticClient not set!") as soon as one is. Mirrors what
+  // ClangASTGenerator::ComputeVBaseOffsetOffset does for its throwaway
+  // context.
   diagnostics.setClient(new clang::IgnoringDiagConsumer(),
                         /*ShouldOwnClient=*/true);
   auto target_options = std::make_shared<clang::TargetOptions>();
