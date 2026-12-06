@@ -324,9 +324,21 @@ CompilerType ClangTypeConverter::ConvertTypedef(const clang::TypedefType *tdt) {
   if (!underlying)
     return {};
   clike::Builder builder(m_target);
-  return builder.CreateTypedefType(
-      BuildDeclNamespace(decl->getDeclContext(), builder), decl->getName(),
-      underlying, builder.GetIdentifier(decl->getName()));
+  // A typedef declared as a *class member* (e.g. `std::shared_ptr<Foo>::
+  // element_type`) has a record as its semantic DeclContext. This converter
+  // only models enclosing *namespaces* (see BuildDeclNamespace), so attaching
+  // the typedef's containing namespace (skipping the record) would misqualify
+  // it -- `element_type` would print as
+  // `std::element_type` instead of matching TypeSystemClang, whose
+  // GetDisplayTypeName renders such a member typedef reached through an
+  // expression by its plain unqualified name. Use the global scope in that case
+  // so the display name stays unqualified (`element_type`).
+  const clike::DeclarationContext &decl_context =
+      decl->getDeclContext()->isRecord()
+          ? builder.GetGlobalScope()
+          : BuildDeclNamespace(decl->getDeclContext(), builder);
+  return builder.CreateTypedefType(decl_context, decl->getName(), underlying,
+                                   builder.GetIdentifier(decl->getName()));
 }
 
 CompilerType ClangTypeConverter::ConvertDerived(clang::QualType qt) {

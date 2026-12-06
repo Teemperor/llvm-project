@@ -5,6 +5,7 @@ Test that we can lookup types correctly in the expression parser
 
 import lldb
 import lldbsuite.test.lldbutil as lldbutil
+from lldbsuite.test.decorators import *
 from lldbsuite.test.lldbtest import *
 from lldbsuite.test import decorators
 
@@ -20,6 +21,7 @@ class TestCppTypeLookup(TestBase):
             ivar_value, ivar.GetValueAsSigned(), "Got the right value for ivar"
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test_namespace_only(self):
         """
         Test that we fail to lookup a struct type that exists only in a
