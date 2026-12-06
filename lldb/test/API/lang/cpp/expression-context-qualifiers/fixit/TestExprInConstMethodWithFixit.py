@@ -5,6 +5,7 @@ from lldbsuite.test import lldbutil
 
 
 class TestCase(TestBase):
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         self.build()
         (_, process, _, _) = lldbutil.run_to_source_breakpoint(

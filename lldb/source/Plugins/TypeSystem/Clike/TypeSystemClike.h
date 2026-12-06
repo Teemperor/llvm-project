@@ -62,6 +62,12 @@ public:
   std::vector<std::pair<ConstString, CompilerDeclContext>>
   GetUsingDeclarations(Block &block);
 
+  /// The class owning the C++ member function (static or not) of
+  /// \p function_block, or an invalid CompilerType. Lets the expression
+  /// evaluator set up `$__lldb_class` without a `this` pointer. Empty unless
+  /// this type system was populated from DWARF.
+  CompilerType GetOwningClassForFunction(Block &function_block);
+
   /// Wrap one of our own Type nodes into a CompilerType owned by this system.
   CompilerType GetCompilerType(clike::Type *type);
   /// Constness of Type pointers is only a lock-scope safety net, so wrapping a
