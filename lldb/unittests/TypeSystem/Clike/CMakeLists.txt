@@ -5,6 +5,7 @@ add_lldb_unittest(TypeSystemClikeUnitTests
   ClangASTGeneratorOverlapTest.cpp
   ClangASTGeneratorTest.cpp
   ClangASTGeneratorTestUtils.cpp
+  ClangASTGeneratorVBaseTest.cpp
   ClangTypeConverterTest.cpp
   ContextTest.cpp
   IdentifierTest.cpp
