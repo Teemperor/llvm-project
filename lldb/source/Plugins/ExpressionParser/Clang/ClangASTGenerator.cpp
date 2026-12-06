@@ -38,6 +38,7 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/Expr.h"
+#include "clang/AST/RecordLayout.h"
 #include "clang/Basic/Builtins.h"
 #include "clang/Basic/Diagnostic.h"
 #include "clang/Basic/DiagnosticOptions.h"
@@ -49,6 +50,8 @@
 #include "clang/Basic/TargetOptions.h"
 #include "clang/Frontend/ASTConsumers.h"
 #include "llvm/ADT/StringSwitch.h"
+
+#include <algorithm>
 
 using namespace lldb_private;
 using namespace lldb;
@@ -717,9 +720,127 @@ bool ClangASTGenerator::RedirectToCrossModuleDefinition(TypeSystemClike *&ts,
   return false;
 }
 
+static bool IsEmptyFieldForLayout(const clang::FieldDecl *fd);
+
+/// Whether a field of this type gets no storage of its own in the record
+/// lowering. Mirrors clang's `CodeGen::isEmptyRecordForLayout` /
+/// `isEmptyFieldForLayout` (clang/lib/CodeGen/ABIInfoImpl.cpp), which is what
+/// decides whether CGRecordLowering gives a field an access unit at all --
+/// duplicated here because those helpers are private to CodeGen. Fields that
+/// clang will skip must be excluded from the overlap bookkeeping below, or a
+/// perfectly valid empty member sharing another member's offset would look like
+/// an inconsistent layout.
+static bool IsEmptyRecordForLayout(clang::QualType qt) {
+  const clang::RecordDecl *rd = qt->getAsRecordDecl();
+  if (!rd)
+    return false;
+  rd = rd->getDefinition();
+  if (!rd)
+    return false;
+
+  if (const auto *cxx = llvm::dyn_cast<clang::CXXRecordDecl>(rd)) {
+    if (cxx->isDynamicClass())
+      return false;
+    for (const clang::CXXBaseSpecifier &base : cxx->bases())
+      if (!IsEmptyRecordForLayout(base.getType()))
+        return false;
+  }
+  for (const clang::FieldDecl *fd : rd->fields())
+    if (!IsEmptyFieldForLayout(fd))
+      return false;
+  return true;
+}
+
+static bool IsEmptyFieldForLayout(const clang::FieldDecl *fd) {
+  if (fd->isZeroLengthBitField())
+    return true;
+  if (fd->isUnnamedBitField())
+    return false;
+  return IsEmptyRecordForLayout(fd->getType());
+}
+
+/// The number of bits a field of type \p qt occupies when it is a
+/// *potentially-overlapping* subobject, i.e. declared `[[no_unique_address]]`:
+/// its dsize or nvsize, whichever is larger (the same rule
+/// ItaniumRecordLayoutBuilder and CGRecordLowering apply). Returns 0 when the
+/// type cannot be potentially-overlapping (only a class type can be).
+static uint64_t PotentiallyOverlappingSizeInBits(clang::ASTContext &ast,
+                                                 clang::QualType qt) {
+  const clang::CXXRecordDecl *rd = qt->getAsCXXRecordDecl();
+  if (!rd || !rd->isCompleteDefinition())
+    return 0;
+  const clang::ASTRecordLayout &layout = ast.getASTRecordLayout(rd);
+  return ast.toBits(std::max(layout.getNonVirtualSize(), layout.getDataSize()));
+}
+
+/// The number of bits of storage Clang gives a field of type \p qt.
+///
+/// This has to be Clang's own idea of the type's size, not the LLDB type's
+/// DWARF byte size: record lowering sizes a member from
+/// ConvertTypeForMem(the member's type) (CGRecordLowering::getStorageType), so
+/// it follows the *clang* decl this generator produced for \p qt. The two can
+/// genuinely disagree, because a clang decl is shared by all the same-named
+/// types across the target's modules while each LLDB type keeps its own
+/// module's byte size: with the (deliberately, in a fuzzer; accidentally, in
+/// dsymutil-uniqued or ODR-violating real debug info) differently-defined
+/// same-named records, the record we are populating can be laid out against a
+/// 32-byte definition of a member's type while the clang decl for it came from
+/// a 40-byte one. Deciding overlap on the LLDB size then lets a member through
+/// that Clang later finds sitting inside its predecessor.
+///
+/// Falls back to the LLDB byte size when Clang cannot size the type: it stayed
+/// an incomplete forward declaration, or (for a record, directly or as an array
+/// element) it is still being populated further up this call stack, in which
+/// case asking for its layout now would both be invalid and cache a half-built
+/// one.
+static uint64_t FieldStorageSizeInBits(clang::ASTContext &ast,
+                                       clang::QualType qt,
+                                       ct::Type *clike_type) {
+  if (!qt->isIncompleteType() && !qt->isDependentType())
+    return ast.toBits(ast.getTypeSizeInChars(qt));
+  return clike_type ? clike_type->GetByteSize().value_or(0) * 8 : 0;
+}
+
 /// State carried from one member of a record to the next while PopulateRecord
 /// adds them.
 struct ClangASTGenerator::RecordLayoutState {
+  // Overlap bookkeeping, so the layout handed to Clang stays self-consistent.
+  //
+  // Clang's record lowering requires the storage of the members it lays out --
+  // base subobjects *and* fields -- to be non-overlapping and to fit inside the
+  // record (CGRecordLowering::checkBitfieldClipping and
+  // CGRecordLowering::insertPadding assert on it), but three things make the
+  // DWARF-derived offsets look overlapping:
+  //
+  //   * `[[no_unique_address]]`: a member declared that way only occupies its
+  //     dsize/nvsize, so the next member may start inside its tail padding.
+  //     DWARF has no attribute for this (libc++'s `__compressed_pair` relies on
+  //     it heavily), so it has to be inferred from the offsets: when a member
+  //     starts before the end of the previous one, re-describe the previous
+  //     member as potentially-overlapping, which is exactly what the compiler
+  //     did.
+  //   * Inconsistent debug info: a member whose type is plainly too big for the
+  //     slot it sits in (seen with dsymutil-deduplicated DWARF where a member's
+  //     type reference resolves to an unrelated same-named type). Nothing can
+  //     be salvaged there, so the member is dropped rather than handed to
+  //     Clang.
+  //   * The same for a *base class*: dsymutil ODR-uniquing can point a
+  //     `DW_TAG_inheritance` at a same-named nested type of an unrelated
+  //     template specialization, giving a base subobject that runs past the end
+  //     of the derived record (or over another base). A base cannot be shrunk
+  //     the way a `[[no_unique_address]]` field can, so it is dropped.
+  //
+  // `storage_tail` is the bit offset just past the storage of the last member
+  // added (base subobject or field), `last_storage_field` the last field added
+  // (nullptr when it cannot be shrunk this way). Unions are exempt: all their
+  // members share offset 0 by design and Clang lowers them through a separate
+  // path.
+  bool is_union = false;
+  uint64_t record_size_bits = 0;
+  uint64_t storage_tail = 0;
+  clang::FieldDecl *last_storage_field = nullptr;
+  uint64_t last_storage_offset = 0;
+
   // DWARF does not emit unnamed/zero-width padding bitfields, so two named
   // bitfields that share a storage unit can end up non-contiguous (a gap where
   // the padding used to be). Clang's record-layout codegen requires the
@@ -732,6 +853,109 @@ struct ClangASTGenerator::RecordLayoutState {
   bool prev_is_bitfield = false;
   uint64_t prev_bitfield_end = 0; // Bit offset just past the previous bitfield.
 };
+
+namespace {
+struct BaseEntry {
+  const ct::BaseClass *base;
+  clang::QualType qt;
+  clang::CXXRecordDecl *rd;
+  uint64_t offset_bits;
+  /// Bits of storage Clang gives the subobject; 0 when it gives it none (an
+  /// empty base, or a base we must not ask for a layout).
+  uint64_t size_bits;
+  bool dropped;
+};
+} // namespace
+
+/// Walk the bases in \p entries that get storage in offset order and drop any
+/// whose subobject overlaps a previous one or runs past the end of the
+/// \p record_size_bits bit large record \p rec.
+static void DropOverlappingBases(llvm::MutableArrayRef<BaseEntry> entries,
+                                 const ct::RecordType &rec,
+                                 uint64_t record_size_bits,
+                                 uint64_t &storage_tail) {
+  llvm::SmallVector<unsigned, 4> order;
+  for (unsigned i = 0; i < entries.size(); ++i)
+    if (entries[i].size_bits)
+      order.push_back(i);
+  llvm::stable_sort(order, [&entries](unsigned a, unsigned b) {
+    return entries[a].offset_bits < entries[b].offset_bits;
+  });
+  for (unsigned i : order) {
+    BaseEntry &e = entries[i];
+    if (e.offset_bits < storage_tail ||
+        (record_size_bits && e.offset_bits + e.size_bits > record_size_bits)) {
+      LLDB_LOG(GetLog(LLDBLog::Expressions),
+               "ClangASTGenerator: dropping base class '{0}' of '{1}': its "
+               "subobject ({2} bits at bit {3}) does not fit after bit {4} in "
+               "the {5}-bit record",
+               e.base->GetType().Get().GetName().GetName(),
+               rec.GetName().GetName(), e.size_bits, e.offset_bits,
+               storage_tail, record_size_bits);
+      e.dropped = true;
+      continue;
+    }
+    storage_tail = e.offset_bits + e.size_bits;
+  }
+}
+
+/// Add the base classes of the record \p info describes. A base subobject is
+/// embedded by value, so Clang requires its full definition when finalizing
+/// this record; complete each base before wiring it up.
+void ClangASTGenerator::AddBaseClasses(TypeSystemClike &ts, RecordInfo &info,
+                                       RecordLayoutState &layout) {
+  clang::ASTContext &ast = m_ast;
+  ct::RecordType *rec = info.layout_record;
+  clang::CXXRecordDecl *decl = info.clang_decl;
+
+  // Generate every base's type first and only then decide which ones can
+  // actually be laid out: the overlap check has to run in *offset* order,
+  // which is not necessarily declaration order (Itanium lays the primary base
+  // out first even when another base is declared before it), so it cannot be
+  // folded into the loop that builds the base specifiers.
+  llvm::SmallVector<BaseEntry, 4> entries;
+  for (uint32_t i = 0; i < rec->GetNumBaseClasses(); ++i) {
+    const ct::BaseClass *base = rec->GetBaseClassAtIndex(i);
+    clang::QualType base_qt = GenerateType(ts, &base->GetType().Get());
+    if (base_qt.isNull())
+      continue;
+    EnsureComplete(base_qt);
+    clang::CXXRecordDecl *base_rd = base_qt->getAsCXXRecordDecl();
+    // How much storage Clang will give this base subobject
+    // (CGRecordLowering::accumulateBases: the base's non-virtual size, and
+    // nothing at all for an empty base). A virtual base has no constant
+    // offset here -- Clang lays those out itself, see LayoutRecord -- so it
+    // takes part in no offset bookkeeping. `isCompleteDefinition()` also
+    // guards against querying a layout for a record that is still
+    // mid-population (which includes this very record, should the debug info
+    // claim a class derives from itself): completeDefinition() has not run
+    // for those yet, and laying one out here would cache a half-built layout.
+    uint64_t size_bits = 0;
+    if (!base->IsVirtual() && base_rd && base_rd != decl &&
+        base_rd->isCompleteDefinition() && !IsEmptyRecordForLayout(base_qt))
+      size_bits =
+          ast.toBits(ast.getASTRecordLayout(base_rd).getNonVirtualSize());
+    entries.push_back({base, base_qt, base_rd, base->GetByteOffset() * 8,
+                       size_bits, /*dropped=*/false});
+  }
+
+  DropOverlappingBases(entries, *rec, layout.record_size_bits,
+                       layout.storage_tail);
+
+  std::vector<clang::CXXBaseSpecifier *> bases;
+  for (const BaseEntry &e : entries) {
+    if (e.dropped)
+      continue;
+    bases.push_back(new (ast) clang::CXXBaseSpecifier(
+        clang::SourceRange(), /*is_virtual=*/e.base->IsVirtual(),
+        /*base_of_class=*/true, clang::AS_public,
+        ast.getTrivialTypeSourceInfo(e.qt), clang::SourceLocation()));
+    if (!e.base->IsVirtual() && e.rd)
+      info.base_byte_offsets[e.rd] = e.base->GetByteOffset();
+  }
+  if (!bases.empty())
+    decl->setBases(bases.data(), bases.size());
+}
 
 static uint64_t GetFieldBitOffset(const ct::Field &field) {
   uint64_t offset = field.GetByteOffset() * 8;
@@ -763,6 +987,74 @@ void ClangASTGenerator::AddPaddingBitfield(RecordInfo &info,
   info.field_bit_offsets[pad] = bit_offset;
 }
 
+/// Make room in \p layout for the field \p field at bit \p offset, whose own
+/// storage is \p storage_bits bits (0 for a bitfield). Returns false if the
+/// field cannot be laid out and has to be dropped. Otherwise \p storage_bits
+/// and \p mark_no_unique_address describe how the field fits.
+bool ClangASTGenerator::FitFieldStorage(
+    RecordInfo &info, const ct::Field &field, clang::QualType field_qt,
+    uint64_t offset, RecordLayoutState &layout, uint64_t &storage_bits,
+    bool &mark_no_unique_address) {
+  clang::ASTContext &ast = m_ast;
+  const ct::RecordType *rec = info.layout_record;
+  if (offset < layout.storage_tail) {
+    // This member starts inside the previous one. That is what
+    // `[[no_unique_address]]` on the previous member looks like in DWARF
+    // (which cannot spell the attribute), so re-describe it that way --
+    // Clang then gives it only its dsize/nvsize worth of storage, leaving
+    // room for this member exactly as the compiler intended. This is just
+    // as real for a bitfield reusing that tail padding as for a plain
+    // field: `struct { [[no_unique_address]] Inner in; unsigned b : 3; }`
+    // puts `b` inside `in`'s sizeof (but past its dsize).
+    bool resolved = false;
+    if (layout.last_storage_field &&
+        !layout.last_storage_field->hasAttr<clang::NoUniqueAddressAttr>()) {
+      uint64_t shrunk = PotentiallyOverlappingSizeInBits(
+          ast, layout.last_storage_field->getType());
+      if (shrunk && layout.last_storage_offset + shrunk <= offset) {
+        layout.last_storage_field->addAttr(
+            clang::NoUniqueAddressAttr::CreateImplicit(ast));
+        layout.storage_tail = layout.last_storage_offset + shrunk;
+        resolved = true;
+      }
+    }
+    if (!resolved) {
+      LLDB_LOG(GetLog(LLDBLog::Expressions),
+               "ClangASTGenerator: dropping member '{0}' of '{1}': its "
+               "storage starts at bit {2}, inside the preceding member "
+               "(which ends at bit {3})",
+               field.GetName().GetName(), rec->GetName().GetName(), offset,
+               layout.storage_tail);
+      return false;
+    }
+  }
+  // A member whose storage runs past the end of the record cannot be laid
+  // out either. Same two outcomes: the member may be a potentially-
+  // overlapping subobject that really is small enough, or the debug info
+  // is inconsistent and the member has to go. (Only a member with storage
+  // of its own: how far past its first byte a bitfield's access unit
+  // reaches is up to Clang, which clips it to the record's usable tail
+  // itself.)
+  const uint64_t record_size_bits = layout.record_size_bits;
+  if (storage_bits && record_size_bits &&
+      offset + storage_bits > record_size_bits) {
+    uint64_t shrunk = PotentiallyOverlappingSizeInBits(ast, field_qt);
+    if (shrunk && offset + shrunk <= record_size_bits) {
+      storage_bits = shrunk;
+      mark_no_unique_address = true;
+    } else {
+      LLDB_LOG(GetLog(LLDBLog::Expressions),
+               "ClangASTGenerator: dropping member '{0}' of '{1}': its "
+               "storage ({2} bits at bit {3}) does not fit in the {4}-bit "
+               "record",
+               field.GetName().GetName(), rec->GetName().GetName(),
+               storage_bits, offset, record_size_bits);
+      return false;
+    }
+  }
+  return true;
+}
+
 clang::FieldDecl *ClangASTGenerator::AddField(TypeSystemClike &ts,
                                               RecordInfo &info,
                                               const ct::Field &field,
@@ -776,6 +1068,32 @@ clang::FieldDecl *ClangASTGenerator::AddField(TypeSystemClike &ts,
   EnsureComplete(field_qt);
 
   const uint64_t this_offset = GetFieldBitOffset(field);
+
+  // Keep the layout we hand to Clang self-consistent (see RecordLayoutState).
+  // `storage_bits` is how much storage Clang gives this field on its own; a
+  // bitfield gets none of its own -- how wide the access unit wrapping the run
+  // it belongs to ends up being is Clang's business, and the padding synthesis
+  // below is what keeps such a run contiguous.
+  uint64_t storage_bits = 0;
+  if (!field.IsBitfield() && !IsEmptyRecordForLayout(field_qt))
+    storage_bits =
+        FieldStorageSizeInBits(ast, field_qt, &field.GetType().Get());
+  bool mark_no_unique_address = false;
+
+  // A bitfield still takes part in the overlap check even though it has no
+  // storage of its own: the access unit Clang wraps its run in has to start at
+  // or after the end of everything laid out so far, and that unit begins at
+  // the byte holding the run's first bit
+  // (CGRecordLowering::accumulateBitFields). Comparing `this_offset` -- the
+  // bit, not its byte -- is exactly right for that: whenever the preceding
+  // member is not a bitfield sharing this very byte, `storage_tail` is
+  // byte-aligned, so clearing it by the bit means clearing it by the byte too;
+  // and when it *is* such a bitfield, both live in one access unit and there
+  // is nothing to clear (the gap synthesis below keeps them contiguous).
+  if (!layout.is_union && (storage_bits || field.IsBitfield()) &&
+      !FitFieldStorage(info, field, field_qt, this_offset, layout, storage_bits,
+                       mark_no_unique_address))
+    return nullptr;
 
   // Fill the gap left by an omitted padding bitfield between two bitfields in
   // the same storage unit (see RecordLayoutState).
@@ -797,8 +1115,25 @@ clang::FieldDecl *ClangASTGenerator::AddField(TypeSystemClike &ts,
   if (bit_width)
     fd->setBitWidth(bit_width);
   fd->setAccess(clang::AS_public);
+  if (mark_no_unique_address)
+    fd->addAttr(clang::NoUniqueAddressAttr::CreateImplicit(ast));
   decl->addDecl(fd);
   info.field_bit_offsets[fd] = this_offset;
+
+  if (!layout.is_union) {
+    if (storage_bits) {
+      layout.last_storage_field = fd;
+      layout.last_storage_offset = this_offset;
+      layout.storage_tail = this_offset + storage_bits;
+    } else if (field.IsBitfield()) {
+      // A bitfield shares its access unit with its neighbours, so it is not a
+      // candidate for the `[[no_unique_address]]` rewrite; just don't let a
+      // following member be judged against a stale tail.
+      layout.storage_tail = std::max(layout.storage_tail,
+                                     this_offset + field.GetBitfieldBitSize());
+      layout.last_storage_field = nullptr;
+    }
+  }
 
   layout.prev_is_bitfield = field.IsBitfield();
   if (field.IsBitfield())
@@ -920,6 +1255,12 @@ void ClangASTGenerator::PopulateRecord(clang::RecordDecl *record_decl) {
   }
 
   RecordLayoutState layout;
+  layout.is_union = record_decl->isUnion();
+  layout.record_size_bits = rec->GetByteSize().value_or(0) * 8;
+
+  // Base classes (C++ classes only).
+  if (rec->GetNumBaseClasses())
+    AddBaseClasses(*ts, info, layout);
 
   // Unnamed struct/union members, collected so their members can be promoted
   // (C11 anonymous struct/union) after the field loop.
@@ -937,7 +1278,8 @@ void ClangASTGenerator::PopulateRecord(clang::RecordDecl *record_decl) {
 
   PromoteAnonymousMembers(m_ast, decl, anon_fields);
 
-  decl->completeDefinition();
+  if (!decl->isCompleteDefinition())
+    decl->completeDefinition();
 
   // The members were added directly (addDecl), so no external source is
   // needed to enumerate them.
@@ -1192,7 +1534,25 @@ bool ClangASTGenerator::LayoutRecord(
       field_offsets[fd] = offset_it->second;
   }
 
-  (void)base_offsets;
+  // Base-class offsets (in bytes). Reported from the map PopulateRecord filled
+  // in as it wired the bases up, which holds exactly the non-virtual bases it
+  // actually added (it skips a base whose type could not be generated, and one
+  // whose subobject cannot be placed consistently -- see the overlap
+  // bookkeeping there). A virtual base has no constant offset (DWARF encodes it
+  // as a location expression), so it is not in the map and must not be reported
+  // as a direct-base offset -- Clang computes the virtual base layout itself
+  // from the record's size/vtable. Mirrors DWARFASTParserClang, which likewise
+  // omits virtual bases from base_offsets and leaves vbase_offsets empty.
+  if (const auto *cxx = llvm::dyn_cast<clang::CXXRecordDecl>(record_decl)) {
+    for (const clang::CXXBaseSpecifier &base : cxx->bases()) {
+      auto *base_rd = base.getType()->getAsCXXRecordDecl();
+      if (!base_rd)
+        continue;
+      auto base_it = info.base_byte_offsets.find(base_rd);
+      if (base_it != info.base_byte_offsets.end())
+        base_offsets[base_rd] = clang::CharUnits::fromQuantity(base_it->second);
+    }
+  }
   (void)vbase_offsets;
   return true;
 }
