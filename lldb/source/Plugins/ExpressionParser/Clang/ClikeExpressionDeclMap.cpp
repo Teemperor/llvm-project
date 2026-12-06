@@ -2436,5 +2436,19 @@ lldb::addr_t ClikeExpressionDeclMap::GetSymbolAddress(ConstString name,
         return load_addr;
     }
   }
+  // No symbol table entry (e.g. a stripped binary debugged via a separate
+  // dSYM: the loaded image's own symtab has no `OBJC_IVAR_$_Class.ivar`
+  // entry, even though the dSYM's debug info still describes the ivar) --
+  // ask the ObjC runtime, which can resolve some symbols (indirect ivar
+  // offset globals in particular) directly from the loaded class's runtime
+  // metadata instead of a static symbol table. Mirrors
+  // ClangExpressionDeclMap::GetSymbolAddress's fallback.
+  if (lldb::ProcessSP process_sp = m_exe_ctx.GetProcessSP()) {
+    if (ObjCLanguageRuntime *runtime = ObjCLanguageRuntime::Get(*process_sp)) {
+      lldb::addr_t runtime_addr = runtime->LookupRuntimeSymbol(name);
+      if (runtime_addr != LLDB_INVALID_ADDRESS)
+        return runtime_addr;
+    }
+  }
   return LLDB_INVALID_ADDRESS;
 }
