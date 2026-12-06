@@ -9,6 +9,7 @@
 #include "ClangASTGenerator.h"
 
 #include "ClangASTGeneratorInternal.h"
+#include "Plugins/ExpressionParser/Clang/CppModuleHandler.h"
 #include "Plugins/TypeSystem/Clike/C/FunctionType.h"
 #include "Plugins/TypeSystem/Clike/Cpp/ClassType.h"
 #include "Plugins/TypeSystem/Clike/Cpp/Namespace.h"
@@ -200,6 +201,21 @@ ClangASTGenerator::GetDeclContextForNamespace(const ct::Namespace *clike_ns) {
   clang::IdentifierInfo *ident = nullptr;
   if (!clike_ns->IsAnonymous())
     ident = &m_ast.Idents.get(clike_ns->GetName().GetName());
+
+  // Reuse a namespace an imported C++ module already created in `parent` (e.g.
+  // `std`). A second NamespaceDecl with the same name makes unqualified
+  // references ambiguous.
+  if (ident) {
+    if (clang::NamespaceDecl *existing =
+            CppModuleHandler::FindImportedNamespace(
+                parent, clike_ns->GetName().GetName())) {
+      clang::Decl::castToDeclContext(existing)->setHasExternalVisibleStorage(
+          true);
+      RegisterNamespace(*clike_ns, existing);
+      m_namespace_decls[existing] = clike_ns;
+      return clang::Decl::castToDeclContext(existing);
+    }
+  }
 
   auto *nsd = clang::NamespaceDecl::Create(
       m_ast, parent, clike_ns->IsInline(), clang::SourceLocation(),

@@ -62,6 +62,22 @@ ClangASTGenerator::GenerateRecordType(TypeSystemClike &ts, ct::RecordType &rec,
     ts.GetCompilerType(&rec).GetCompleteType();
     if (rec.IsTemplateInstantiation()) {
       llvm::StringRef base_name = name.substr(0, name.find('<'));
+      // Prefer the std module's specialization, which has the inline member
+      // function bodies.
+      if (clang::CXXRecordDecl *mod_spec =
+              TryGetStdModuleSpecialization(ts, rec, full_name, base_name)) {
+        result = ast.getCanonicalTagType(mod_spec);
+        // Do NOT register a RecordInfo/completion callback for a module decl:
+        // its definition comes from the module's ASTReader, not our
+        // PopulateRecord. Still record the clike<->clang mapping so repeat
+        // lookups and MapClangTypeToClike round-trip.
+        m_generated[&rec] = result.getAsOpaquePtr();
+        m_reverse[result.getAsOpaquePtr()] = &rec;
+        m_type_owner[&rec] = &ts;
+        if (!full_name.empty())
+          m_records_by_name[full_name] = result.getAsOpaquePtr();
+        return result;
+      }
       if (clang::CXXRecordDecl *spec = BuildClassTemplateSpecializationDecl(
               ts, rec, kind, decl_ctx, base_name)) {
         result = ast.getCanonicalTagType(spec);
