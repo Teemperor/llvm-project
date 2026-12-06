@@ -126,12 +126,31 @@ void ClangUserExpression::ScanForCPlusPlusMethod(StackFrame *frame,
   }
 }
 
+/// Recognize an ObjC method from the frame's `self` and the `-[Class sel]` or
+/// `+[Class sel]` function name. Class methods also get a method wrapper so
+/// that Sema resolves `[self classMethod]` through the class interface instead
+/// of treating `self` as an untyped `Class`.
+void ClangUserExpression::ScanForObjCMethod(StackFrame *frame,
+                                            const SymbolContext &sym_ctx,
+                                            Block &function_block) {
+  llvm::StringRef fname(sym_ctx.function->GetName().GetStringRef());
+  bool is_class_method = fname.starts_with("+[");
+  if (is_class_method || fname.starts_with("-[")) {
+    if (FindLiveVariable(function_block, frame, "self")) {
+      m_in_objectivec_method = true;
+      m_needs_object_ptr = true;
+      if (is_class_method)
+        m_in_static_method = true;
+    }
+  }
+}
+
 /// TypeSystemClike does not model function decl contexts, so the method
 /// detection in ScanContext can't fire. Use the context object of an
 /// SBValue::EvaluateExpression call if there is one, otherwise detect a C++
 /// instance method from the frame's `this` pointer.
-void ClangUserExpression::ScanContextWithoutDeclContext(StackFrame *frame,
-                                                        Block &function_block) {
+void ClangUserExpression::ScanContextWithoutDeclContext(
+    StackFrame *frame, const SymbolContext &sym_ctx, Block &function_block) {
   if (m_ctx_obj) {
     switch (m_ctx_obj->GetObjectRuntimeLanguage()) {
     case lldb::eLanguageTypeC:
@@ -156,6 +175,8 @@ void ClangUserExpression::ScanContextWithoutDeclContext(StackFrame *frame,
   }
   if (m_allow_cxx)
     ScanForCPlusPlusMethod(frame, function_block);
+  if (m_allow_objc && !m_in_cplusplus_method)
+    ScanForObjCMethod(frame, sym_ctx, function_block);
 }
 
 void ClangUserExpression::ScanContext(DiagnosticManager &diagnostic_manager,
@@ -197,7 +218,7 @@ void ClangUserExpression::ScanContext(DiagnosticManager &diagnostic_manager,
 
   if (!decl_context) {
     LLDB_LOGF(log, "  [CUE::SC] Null decl context");
-    ScanContextWithoutDeclContext(frame, *function_block);
+    ScanContextWithoutDeclContext(frame, sym_ctx, *function_block);
     return;
   }
 

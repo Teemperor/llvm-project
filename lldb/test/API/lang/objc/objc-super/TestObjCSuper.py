@@ -16,6 +16,7 @@ class TestObjCSuperMethod(TestBase):
         self.break_line = line_number(self.main_source, "// Set breakpoint here.")
 
     @add_test_categories(["pyapi"])
+    @add_test_categories(["typesystem-clike"])
     def test_with_python_api(self):
         """Test calling methods on super."""
         self.build()
