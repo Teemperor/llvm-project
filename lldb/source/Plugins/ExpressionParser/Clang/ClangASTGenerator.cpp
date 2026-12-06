@@ -8,6 +8,7 @@
 
 #include "ClangASTGenerator.h"
 
+#include "Plugins/LanguageRuntime/ObjC/ObjCLanguageRuntime.h"
 #include "Plugins/TypeSystem/Clike/C/ArrayType.h"
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
 #include "Plugins/TypeSystem/Clike/C/ComplexType.h"
@@ -60,6 +61,7 @@
 #include "clang/Basic/TargetOptions.h"
 #include "clang/Frontend/ASTConsumers.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/StringSwitch.h"
 
 #include <algorithm>
@@ -1192,6 +1194,72 @@ bool ClangASTGenerator::RedirectToCrossModuleDefinition(TypeSystemClike *&ts,
   return false;
 }
 
+bool ClangASTGenerator::RedirectObjCInterfaceToRuntimeDefinition(
+    TypeSystemClike *&ts, ct::ObjCInterfaceType *&iface) {
+  if (!m_target || !iface)
+    return false;
+  lldb::ProcessSP process_sp = m_target->GetProcessSP();
+  if (!process_sp)
+    return false;
+  ObjCLanguageRuntime *runtime = ObjCLanguageRuntime::Get(*process_sp);
+  if (!runtime)
+    return false;
+
+  // Ask TypeSystemClike's own runtime-reconstruction directly (as the
+  // frame-variable/DIL path does via GetRuntimeCompletedObjCType) rather than
+  // going through ObjCLanguageRuntime::GetRuntimeType()/LookupInRuntime(): the
+  // latter is a ValueObject-facing cache keyed off DeclVendor::FindDecls(),
+  // which ClikeObjCDeclVendor deliberately never answers (see
+  // ClikeObjCDeclVendor.h) because a runtime-reconstructed CompilerType handed
+  // back there gets used to override a *live value's* displayed type -- wrong
+  // for ivars the runtime can only type crudely (id/Class/SEL become opaque
+  // pointers). Here the reconstructed type only ever backs a throwaway
+  // per-expression synthesized clang AST, so that hazard doesn't apply, and
+  // going direct also means this doesn't depend on which DeclVendor happens
+  // to be installed.
+  auto scratch_or = m_target->GetScratchTypeSystemForLanguage(
+      lldb::eLanguageTypeObjC_plus_plus);
+  if (!scratch_or) {
+    llvm::consumeError(scratch_or.takeError());
+    return false;
+  }
+  auto *scratch = llvm::dyn_cast_or_null<TypeSystemClike>(scratch_or->get());
+  if (!scratch)
+    return false;
+  ConstString class_name(iface->GetName().GetName());
+  if (!class_name)
+    return false;
+  CompilerType runtime_ct =
+      scratch->CreateRuntimeObjCInterface(class_name, *process_sp, *runtime);
+  if (!runtime_ct)
+    return false;
+  auto *runtime_iface = llvm::dyn_cast_or_null<ct::ObjCInterfaceType>(
+      TypeSystemClike::GetClikeType(runtime_ct.GetOpaqueQualType()));
+  if (!runtime_iface || runtime_iface == iface)
+    return false;
+  // Only redirect when the runtime's answer actually has more to offer than
+  // what debug info already gave us -- either more ivars (e.g. a class
+  // extension implemented in a different image) or, since a class like
+  // NSString may have plenty of debug info but zero *methods* in it (its
+  // methods are implemented in Foundation, without debug info), more
+  // methods; otherwise keep answering directly from (potentially
+  // better-typed) debug info. CompleteMemberFunctions() first so the
+  // comparison isn't against an as-yet-unparsed (lazy) method list.
+  ts->CompleteMemberFunctions(iface);
+  if (runtime_iface->GetNumFields() <= iface->GetNumFields() &&
+      runtime_iface->GetNumObjCMethods() <= iface->GetNumObjCMethods())
+    return false;
+
+  LLDB_LOG(GetLog(LLDBLog::Expressions),
+           "ClangASTGenerator: completing Objective-C interface '{0}' from "
+           "the ObjC runtime (ivars/methods hidden from this module's debug "
+           "info)",
+           iface->GetName().GetName());
+  ts = scratch;
+  iface = runtime_iface;
+  return true;
+}
+
 static bool IsEmptyFieldForLayout(const clang::FieldDecl *fd);
 
 /// Whether a field of this type gets no storage of its own in the record
@@ -2248,6 +2316,23 @@ void ClangASTGenerator::PopulateObjCInterface(
   CompilerType clike_ct = ts->GetCompilerType(iface);
   clike_ct.GetCompleteType();
 
+  // Remember the debug-info interface (and its owning TypeSystemClike) before
+  // any runtime redirect below reassigns them: its methods carry real typedef'd
+  // signatures (e.g. a `@property NSUInteger length` becomes a getter returning
+  // the `NSUInteger` typedef -- see DWARFASTParserClike), which the runtime's
+  // type-encoding-derived methods lose. The method merge prefers these.
+  ct::ObjCInterfaceType *debug_iface = iface;
+  TypeSystemClike *debug_ts = ts;
+  debug_ts->CompleteMemberFunctions(debug_iface);
+
+  // Some of this class's ivars may only be visible in the debug info of a
+  // different image/module (e.g. a class extension implemented in a shared
+  // library, with the main executable only seeing a stub) -- no same-module
+  // or debug-map DWARF search finds those. Ask the ObjC runtime, which knows
+  // the class's full ivar layout regardless of which image defined it.
+  if (RedirectObjCInterfaceToRuntimeDefinition(ts, iface))
+    info.clike_iface = iface;
+
   // Turn the forward declaration into a definition. Clang lays out the ivars
   // itself using the Objective-C runtime ABI (non-fragile), so -- unlike C++
   // records -- we do not supply field offsets via layoutRecordType.
@@ -2303,9 +2388,28 @@ void ClangASTGenerator::PopulateObjCInterface(
   // and lower message sends (`[obj sel:arg]` / `[Class sel:arg]`). Mirrors
   // TypeSystemClang::AddMethodToObjCObjectType. Methods are parsed lazily (like
   // C++ member functions), so make sure they're available first.
+  // Method-signature source preference (merged by the full `[+-][Class
+  // selector]` name, which every path formats identically):
+  //   1. debug info -- carries real typedef'd types (e.g. a `@property
+  //      NSUInteger length` becomes a getter returning `NSUInteger`), and is
+  //      captured *before* the runtime redirect above replaced `iface`;
+  //   2. the ObjC runtime -- last resort, whose type encodings lose typedef
+  //      names (`unsigned long long`, opaque `id`) but cover methods debug
+  //      info doesn't declare.
+  llvm::StringSet<> seen_methods;
+  if (debug_iface != iface) {
+    for (uint32_t i = 0; i < debug_iface->GetNumObjCMethods(); ++i) {
+      const ct::ObjCMethod *method = debug_iface->GetObjCMethodAtIndex(i);
+      if (seen_methods.insert(method->name.GetName()).second)
+        AddObjCMethod(iface_decl, *debug_ts, *method);
+    }
+  }
   ts->CompleteMemberFunctions(iface);
-  for (uint32_t i = 0; i < iface->GetNumObjCMethods(); ++i)
-    AddObjCMethod(iface_decl, *ts, *iface->GetObjCMethodAtIndex(i));
+  for (uint32_t i = 0; i < iface->GetNumObjCMethods(); ++i) {
+    const ct::ObjCMethod *method = iface->GetObjCMethodAtIndex(i);
+    if (seen_methods.insert(method->name.GetName()).second)
+      AddObjCMethod(iface_decl, *ts, *method);
+  }
 
   // The members were added directly, so no external source is needed to
   // enumerate them.
