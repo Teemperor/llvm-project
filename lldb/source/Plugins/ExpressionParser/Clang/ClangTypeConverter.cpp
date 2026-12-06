@@ -209,6 +209,25 @@ CompilerType ClangTypeConverter::ConvertBuiltin(const clang::BuiltinType *bt) {
   return {};
 }
 
+/// Build the Namespace chain enclosing \p decl_ctx, skipping non-namespace
+/// contexts such as linkage-specs, and return the innermost one (or the global
+/// scope). Without it, parser-resolved types such as `std::size_t` would print
+/// unqualified.
+static const clike::DeclarationContext &
+BuildDeclNamespace(const clang::DeclContext *decl_ctx,
+                   clike::Builder &builder) {
+  llvm::SmallVector<const clang::NamespaceDecl *, 4> namespaces;
+  for (const clang::DeclContext *ctx = decl_ctx; ctx; ctx = ctx->getParent())
+    if (const auto *nsd = llvm::dyn_cast<clang::NamespaceDecl>(ctx))
+      namespaces.push_back(nsd);
+  const clike::Namespace *ns = nullptr;
+  for (const clang::NamespaceDecl *nsd : llvm::reverse(namespaces))
+    ns = builder.GetNamespace(nsd->getName(), ns, nsd->isInline());
+  if (ns)
+    return *ns;
+  return builder.GetGlobalScope();
+}
+
 CompilerType ClangTypeConverter::ConvertRecord(const clang::RecordType *rt) {
   clang::RecordDecl *decl = rt->getDecl();
   clang::RecordDecl *rd = decl->getDefinition();
@@ -218,7 +237,7 @@ CompilerType ClangTypeConverter::ConvertRecord(const clang::RecordType *rt) {
     std::string name = rd->getNameAsString();
     clike::Builder builder(m_target);
     CompilerType record = builder.CreateRecordType(
-        builder.GetGlobalScope(), name,
+        BuildDeclNamespace(rd->getDeclContext(), builder), name,
         m_ast.getTypeSizeInChars(qt).getQuantity(),
         /*is_cpp_class=*/llvm::isa<clang::CXXRecordDecl>(rd),
         /*is_union=*/rd->isUnion(), /*is_class_keyword=*/false,
@@ -244,7 +263,7 @@ CompilerType ClangTypeConverter::ConvertRecord(const clang::RecordType *rt) {
   std::string name = decl->getNameAsString();
   clike::Builder builder(m_target);
   return builder.CreateRecordType(
-      builder.GetGlobalScope(), name,
+      BuildDeclNamespace(decl->getDeclContext(), builder), name,
       /*byte_size=*/std::nullopt,
       /*is_cpp_class=*/llvm::isa<clang::CXXRecordDecl>(decl),
       /*is_union=*/decl->isUnion(), /*is_class_keyword=*/false,
@@ -257,9 +276,9 @@ CompilerType ClangTypeConverter::ConvertTypedef(const clang::TypedefType *tdt) {
   if (!underlying)
     return {};
   clike::Builder builder(m_target);
-  return builder.CreateTypedefType(builder.GetGlobalScope(), decl->getName(),
-                                   underlying,
-                                   builder.GetIdentifier(decl->getName()));
+  return builder.CreateTypedefType(
+      BuildDeclNamespace(decl->getDeclContext(), builder), decl->getName(),
+      underlying, builder.GetIdentifier(decl->getName()));
 }
 
 CompilerType ClangTypeConverter::ConvertDerived(clang::QualType qt) {

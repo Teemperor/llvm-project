@@ -16,6 +16,8 @@
 #include "Plugins/TypeSystem/Clike/C/FunctionType.h"
 #include "Plugins/TypeSystem/Clike/C/PointerType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
+#include "Plugins/TypeSystem/Clike/Context.h"
+#include "Plugins/TypeSystem/Clike/Cpp/Namespace.h"
 #include "Plugins/TypeSystem/Clike/Cpp/ReferenceType.h"
 #include "Plugins/TypeSystem/Clike/RecordType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
@@ -74,6 +76,67 @@ static llvm::StringRef unqualifiedName(ct::Type *t) {
 // Desugar where TypeSystemClike does, so e.g. a pointer to a typedef of an ObjC
 // interface still becomes an ObjCObjectPointerType.
 using ct::Desugar;
+
+void ClangASTGenerator::RegisterNamespace(const ct::Namespace *clike_ns,
+                                          clang::NamespaceDecl *clang_ns) {
+  if (clike_ns)
+    m_namespaces[clike_ns] = clang_ns;
+}
+
+clang::NamespaceDecl *
+ClangASTGenerator::GetRegisteredNamespace(const ct::Namespace *clike_ns) const {
+  if (!clike_ns)
+    return nullptr;
+  auto it = m_namespaces.find(clike_ns);
+  return it != m_namespaces.end() ? it->second : nullptr;
+}
+
+const ct::Namespace *ClangASTGenerator::GetNamespaceForDecl(
+    const clang::NamespaceDecl *clang_ns) const {
+  auto it = m_namespace_decls.find(clang_ns);
+  return it != m_namespace_decls.end() ? it->second : nullptr;
+}
+
+clang::DeclContext *
+ClangASTGenerator::GetDeclContextForNamespace(const ct::Namespace *clike_ns) {
+  if (!clike_ns)
+    return m_ast.getTranslationUnitDecl();
+
+  auto it = m_namespaces.find(clike_ns);
+  if (it != m_namespaces.end())
+    return clang::Decl::castToDeclContext(it->second);
+
+  // Materialize the enclosing namespace chain, so a namespace-scoped type isn't
+  // put in the translation unit where a lookup of `::Foo` would wrongly find
+  // it.
+  clang::DeclContext *parent =
+      GetDeclContextForNamespace(clike_ns->GetParent());
+  clang::IdentifierInfo *ident = nullptr;
+  if (!clike_ns->IsAnonymous())
+    ident = &m_ast.Idents.get(clike_ns->GetName().GetName());
+
+  auto *nsd = clang::NamespaceDecl::Create(
+      m_ast, parent, clike_ns->IsInline(), clang::SourceLocation(),
+      clang::SourceLocation(), ident, /*PrevDecl=*/nullptr, /*Nested=*/false);
+  // Without external visible storage, qualified lookups like `A::operator<`
+  // find nothing, as such members are only resolved lazily through the decl
+  // map.
+  clang::Decl::castToDeclContext(nsd)->setHasExternalVisibleStorage(true);
+  parent->addDecl(nsd);
+  RegisterNamespace(clike_ns, nsd);
+  m_namespace_decls[nsd] = clike_ns;
+  return clang::Decl::castToDeclContext(nsd);
+}
+
+clang::DeclContext *
+ClangASTGenerator::GetDeclContextFor(TypeSystemClike &ts,
+                                     const ct::DeclarationContext *clike_ctx) {
+  if (!clike_ctx || llvm::isa<ct::GlobalScope>(clike_ctx))
+    return m_ast.getTranslationUnitDecl();
+  if (const auto *ns = llvm::dyn_cast<ct::Namespace>(clike_ctx))
+    return GetDeclContextForNamespace(ns);
+  return m_ast.getTranslationUnitDecl();
+}
 
 clang::QualType ClangASTGenerator::Generate(const CompilerType &clike_type) {
   GenerationGuard guard(*this);
@@ -265,9 +328,13 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
   Log *log = GetLog(LLDBLog::Expressions);
   clang::QualType result;
 
-  // A named type (record/enum/typedef) is declared in the translation unit
-  // under its unqualified spelling.
-  clang::DeclContext *decl_ctx = m_ast.getTranslationUnitDecl();
+  // A named type (record/enum/typedef) is placed inside the clang
+  // NamespaceDecl matching its clike declaration context, so its qualified
+  // name mangles correctly for the JIT and qualified lookups (`A::B::Bar`)
+  // resolve. The declared name is the *unqualified* spelling (the record's
+  // GetName() is the fully-qualified one).
+  clang::DeclContext *decl_ctx =
+      GetDeclContextFor(ts, &clike_type->GetDeclContext());
 
   // A record registers the type it generates itself.
   if (auto *rec = llvm::dyn_cast<ct::RecordType>(clike_type))
