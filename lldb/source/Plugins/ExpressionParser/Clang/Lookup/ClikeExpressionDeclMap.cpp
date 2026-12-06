@@ -216,6 +216,37 @@ bool ClikeExpressionDeclMap::FindExternalVisibleDecls(
   if (!m_ast_context)
     return false;
 
+  // An overloaded operator (`operator==`, `operator+`, ...) is looked up by a
+  // special DeclarationName that carries no identifier, so it never reaches the
+  // identifier-based path below. Resolve it to the matching free operator
+  // function(s) in the target so `a == b` / `operator==(a, b)` bind to them.
+  if (name.getNameKind() == clang::DeclarationName::CXXOperatorName) {
+    // Only genuine references from the expression (not the reconciliation
+    // lookups clang runs while we synthesize decls) should trigger the
+    // whole-module function search; see the note below.
+    if (IsGeneratingDecls())
+      return false;
+    // Placing a generated operator decl into its (external-visible) namespace
+    // makes clang reconcile the operator name there, routing an operator lookup
+    // back into this function; don't re-resolve while that is in flight.
+    if (m_resolving_operators)
+      return false;
+    // Utility functions never call target operators, and the search is
+    // expensive: it resolves every operator with this spelling in every module,
+    // which can take over a second on a large C++ program.
+    if (!m_lookups_enabled)
+      return false;
+    if (llvm::isa<clang::TranslationUnitDecl>(dc))
+      return LookupOperatorFunctions(dc, name, decls);
+    // A qualified operator reference (`A::operator<`). The namespace decl may
+    // have been created by the generator, so build its routing map on demand.
+    if (const auto *nsd = llvm::dyn_cast<clang::NamespaceDecl>(dc)) {
+      if (EnsureGeneratorNamespaceMap(nsd))
+        return LookupOperatorFunctions(dc, name, decls, nsd);
+    }
+    return false;
+  }
+
   clang::IdentifierInfo *ii = name.getAsIdentifierInfo();
   if (!ii)
     return false;
