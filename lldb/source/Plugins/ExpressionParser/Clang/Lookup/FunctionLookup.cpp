@@ -8,13 +8,19 @@
 
 #include "ClikeExpressionDeclMap.h"
 
+#include "LookupInternal.h"
+#include "Plugins/ExpressionParser/Clang/ClangModulesDeclVendor.h"
+#include "Plugins/ExpressionParser/Clang/ClangPersistentVariables.h"
+#include "Plugins/ExpressionParser/Clang/ClangTypeConverter.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
 #include "lldb/Core/Module.h"
 #include "lldb/Core/ModuleList.h"
 #include "lldb/Symbol/CompileUnit.h"
+#include "lldb/Symbol/CompilerDecl.h"
 #include "lldb/Symbol/Function.h"
+#include "lldb/Symbol/Symbol.h"
 #include "lldb/Symbol/SymbolContext.h"
 #include "lldb/Symbol/Type.h"
 #include "lldb/Target/StackFrame.h"
@@ -142,6 +148,71 @@ bool ClikeExpressionDeclMap::LookupFunctions(
       decls.push_back(fd);
       added = true;
     }
+  }
+  return added;
+}
+
+bool ClikeExpressionDeclMap::LookupModuleFunctions(
+    ConstString name, llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  Target *target = m_exe_ctx.GetTargetPtr();
+  if (!target)
+    return false;
+
+  auto *persistent = llvm::dyn_cast_or_null<ClangPersistentVariables>(
+      target->GetPersistentExpressionStateForLanguage(eLanguageTypeC));
+  if (!persistent)
+    return false;
+  std::shared_ptr<ClangModulesDeclVendor> vendor =
+      persistent->GetClangModulesDeclVendor();
+  if (!vendor)
+    return false;
+
+  std::vector<CompilerDecl> found;
+  if (!vendor->FindDecls(name, /*append=*/false, /*max_matches=*/UINT32_MAX,
+                         found))
+    return false;
+
+  TypeSystemClike *scratch = GetScratchClike(target);
+  if (!scratch)
+    return false;
+
+  // The call is lowered through the target symbol (like LookupSymbolFunction);
+  // a module function with no loadable symbol can't be called.
+  const Symbol *symbol = FindCallableSymbol(name);
+  if (!symbol)
+    return false;
+
+  bool added = false;
+  llvm::StringSet<> seen_signatures;
+  for (const CompilerDecl &cd : found) {
+    auto *fn = llvm::dyn_cast_or_null<clang::FunctionDecl>(
+        static_cast<clang::Decl *>(cd.GetOpaqueDecl()));
+    if (!fn)
+      continue;
+    // Translate the module's clang FunctionDecl type back into a clike
+    // FunctionType. The type lives in the vendor's own ASTContext, so drive the
+    // converter over that context (its reconstruction paths query layout/sugar
+    // there); the reconstructed type is owned by the scratch TypeSystemClike.
+    ClangTypeConverter converter(GetGenerator(), *scratch,
+                                 &fn->getASTContext());
+    CompilerType func_clike_type = converter.Convert(fn->getType());
+    if (!func_clike_type)
+      continue;
+
+    // Distinct overloads must stay distinct, but FindDecls / redeclarations can
+    // surface the same signature twice; dedup so clang doesn't see an ambiguous
+    // set.
+    if (!seen_signatures.insert(func_clike_type.GetTypeName()).second)
+      continue;
+
+    clang::FunctionDecl *fd = GetGenerator().GenerateFunction(
+        name.GetStringRef(), func_clike_type, /*asm_label=*/{},
+        /*is_extern_c=*/fn->isExternC());
+    if (!fd)
+      continue;
+    BindFunctionDeclToSymbol(fd, *symbol);
+    decls.push_back(fd);
+    added = true;
   }
   return added;
 }
