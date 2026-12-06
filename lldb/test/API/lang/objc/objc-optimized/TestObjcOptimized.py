@@ -23,6 +23,7 @@ class ObjcOptimizedTestCase(TestBase):
     mymethod = "description"
     method_spec = "-[%s %s]" % (myclass, mymethod)
 
+    @add_test_categories(["typesystem-clike"])
     def test_break(self):
         """Test 'expr member' continues to work for optimized build."""
         self.build()
