@@ -20,6 +20,7 @@
 #include "Plugins/TypeSystem/Clike/Cpp/ClassType.h"
 #include "Plugins/TypeSystem/Clike/Cpp/Namespace.h"
 #include "Plugins/TypeSystem/Clike/Cpp/ReferenceType.h"
+#include "Plugins/TypeSystem/Clike/ObjC/Interface.h"
 #include "Plugins/TypeSystem/Clike/RecordType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
@@ -39,6 +40,7 @@
 #include "clang/AST/CXXInheritance.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
+#include "clang/AST/DeclObjC.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/DeclarationName.h"
 #include "clang/AST/Expr.h"
@@ -764,7 +766,10 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
   clang::DeclContext *decl_ctx =
       GetDeclContextFor(ts, &clike_type->GetDeclContext());
 
-  // A record registers the type it generates itself.
+  // Objective-C interfaces and records register the type they generate
+  // themselves.
+  if (auto *iface = llvm::dyn_cast<ct::ObjCInterfaceType>(clike_type))
+    return GenerateObjCInterfaceType(ts, iface, decl_ctx);
   if (auto *rec = llvm::dyn_cast<ct::RecordType>(clike_type))
     return GenerateRecordType(ts, rec, decl_ctx, build_template_spec);
 
@@ -775,6 +780,15 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
   } else if (auto *arr = llvm::dyn_cast<ct::ArrayType>(clike_type)) {
     result = GenerateArrayType(ts, arr);
   } else if (auto *td = llvm::dyn_cast<ct::TypedefType>(clike_type)) {
+    // The Objective-C pseudo-builtin `id` appears in DWARF as an ordinary
+    // typedef (`id` -> `objc_object *`), but clang's ObjC semantics (implicit
+    // conversions such as `NSString*` -> `id`, and message sends to `id`) only
+    // apply through the special built-in `id` type. Map it back to the
+    // ASTContext's canonical builtin so those semantics work. (`Class` and
+    // `SEL` are intentionally left as plain typedefs: mapping them to builtins
+    // breaks the reverse-mapping of the `_cmd`/`self` locals a method binds.)
+    if (m_ast.getLangOpts().ObjC && unqualifiedName(td) == "id")
+      return m_ast.getObjCIdType();
     result = GenerateTypedefType(ts, td, decl_ctx);
   } else if (auto *cv = llvm::dyn_cast<ct::CVQualifiedType>(clike_type)) {
     result = GenerateCVQualifiedType(ts, cv);
@@ -804,6 +818,57 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
 
   m_generated[clike_type] = result.getAsOpaquePtr();
   noteReverse(m_reverse, m_type_owner, ts, result, clike_type);
+  return result;
+}
+
+clang::QualType
+ClangASTGenerator::GenerateObjCInterfaceType(TypeSystemClike &ts,
+                                             ct::ObjCInterfaceType *iface,
+                                             clang::DeclContext *decl_ctx) {
+  clang::ASTContext &ast = m_ast;
+  // An Objective-C class must become a clang ObjCInterfaceDecl (not a
+  // CXXRecordDecl): its ivars are laid out with the Objective-C runtime ABI,
+  // and modeling it as a C++ record misclassifies its runtime-offset bitfield
+  // ivars, tripping checkBitfieldClipping during expression codegen. Created
+  // as a forward declaration and completed on demand via
+  // CompleteObjCInterface (mirroring how records are completed).
+  llvm::StringRef name = unqualifiedName(iface);
+  // Unify by name (like records, see m_records_by_name below): reuse an
+  // existing clang decl so a class arriving from the runtime, an imported
+  // module, and plain debug info all map to a single clang::ObjCInterfaceDecl
+  // -- otherwise a name lookup finds several same-named interfaces
+  // ("ambiguous") and `NSString *` from two sources are distinct types.
+  if (!name.empty()) {
+    auto by_name = m_objc_interfaces_by_name.find(name);
+    if (by_name != m_objc_interfaces_by_name.end()) {
+      clang::QualType result = ast.getObjCInterfaceType(by_name->second);
+      m_generated[iface] = result.getAsOpaquePtr();
+      // Leave m_reverse pointing at the cpp type the decl was first generated
+      // for (its ObjCInterfaceInfo drives completion), like the record path.
+      return result;
+    }
+  }
+  auto *decl =
+      clang::ObjCInterfaceDecl::CreateDeserialized(ast, clang::GlobalDeclID());
+  decl->setDeclContext(decl_ctx);
+  if (!name.empty())
+    decl->setDeclName(&ast.Idents.get(name));
+  AddDeclToContext(decl_ctx, decl);
+  // Ask clang to call back into us (CompleteType(ObjCInterfaceDecl*)) before
+  // it needs the definition.
+  decl->setHasExternalLexicalStorage(true);
+  decl->setHasExternalVisibleStorage(true);
+
+  clang::QualType result = ast.getObjCInterfaceType(decl);
+  auto info = std::make_unique<ObjCInterfaceInfo>();
+  info->ts = &ts;
+  info->clike_iface = iface;
+  info->clang_decl = decl;
+  m_objc_interfaces[decl] = std::move(info);
+  if (!name.empty())
+    m_objc_interfaces_by_name[name] = decl;
+  m_generated[iface] = result.getAsOpaquePtr();
+  noteReverse(m_reverse, m_type_owner, ts, result, iface);
   return result;
 }
 
@@ -918,6 +983,16 @@ clang::QualType ClangASTGenerator::GeneratePointerType(TypeSystemClike &ts,
       GenerateType(ts, ptr->GetPointeeType(), /*build_template_spec=*/false);
   if (pointee.isNull())
     return {};
+  // A pointer to an Objective-C class (`Foo *`) must be a clang
+  // ObjCObjectPointerType, not a plain PointerType, so member access
+  // (`obj->ivar` / `obj.prop`) and messaging resolve through the ObjC path.
+  // The pointee may be reached through a typedef (`typedef BaseClass
+  // TypedefBaseClass; TypedefBaseClass *`), so desugar before checking --
+  // otherwise the pointer stays a plain PointerType and `.`/`->` member
+  // access fails with "not a structure or union".
+  if (llvm::isa<ct::ObjCInterfaceType>(ptr->GetPointeeType()->Desugar()) &&
+      pointee->isObjCObjectType())
+    return ast.getObjCObjectPointerType(pointee);
   return ast.getPointerType(pointee);
 }
 
@@ -2151,6 +2226,92 @@ bool ClangASTGenerator::CompleteRecord(clang::TagDecl *tag_decl) {
   if (m_records.find(record_decl) == m_records.end())
     return false;
   PopulateRecord(record_decl);
+  return true;
+}
+
+void ClangASTGenerator::PopulateObjCInterface(
+    clang::ObjCInterfaceDecl *iface_decl) {
+  auto it = m_objc_interfaces.find(iface_decl);
+  if (it == m_objc_interfaces.end())
+    return;
+  ObjCInterfaceInfo &info = *it->second;
+  if (info.completed)
+    return;
+  info.completed = true;
+
+  TypeSystemClike *ts = info.ts;
+  ct::ObjCInterfaceType *iface = info.clike_iface;
+  clang::ASTContext &ast = m_ast;
+
+  // Make sure the interface's ivars/superclass are parsed from debug info.
+  CompilerType clike_ct = ts->GetCompilerType(iface);
+  clike_ct.GetCompleteType();
+
+  // Turn the forward declaration into a definition. Clang lays out the ivars
+  // itself using the Objective-C runtime ABI (non-fragile), so -- unlike C++
+  // records -- we do not supply field offsets via layoutRecordType.
+  iface_decl->startDefinition();
+
+  // Superclass (modeled as the interface's single base class).
+  if (const ct::BaseClass *super = iface->GetBaseClassAtIndex(0)) {
+    clang::QualType super_qt = GenerateType(*ts, &super->GetType().Get());
+    if (!super_qt.isNull() && super_qt->isObjCObjectType()) {
+      if (auto *super_obj = super_qt->getAs<clang::ObjCObjectType>()) {
+        if (clang::ObjCInterfaceDecl *super_decl = super_obj->getInterface()) {
+          CompleteObjCInterface(super_decl);
+          iface_decl->setSuperClass(ast.getTrivialTypeSourceInfo(super_qt));
+        }
+      }
+    }
+  }
+
+  // Ivars, added as ObjCIvarDecls (not FieldDecls).
+  for (uint32_t i = 0; i < iface->GetNumFields(); ++i) {
+    const ct::Field *field = iface->GetFieldAtIndex(i);
+    clang::QualType ivar_qt = GenerateType(*ts, &field->GetType().Get());
+    if (ivar_qt.isNull())
+      continue;
+    EnsureComplete(ivar_qt);
+
+    clang::Expr *bit_width = nullptr;
+    if (field->IsBitfield()) {
+      llvm::APInt width(ast.getIntWidth(ast.IntTy),
+                        field->GetBitfieldBitSize());
+      clang::Expr *literal = clang::IntegerLiteral::Create(
+          ast, width, ast.IntTy, clang::SourceLocation());
+      bit_width = clang::ConstantExpr::Create(
+          ast, literal, clang::APValue(llvm::APSInt(width)));
+    }
+
+    clang::IdentifierInfo *ident = nullptr;
+    if (!field->GetName().GetName().empty())
+      ident = &ast.Idents.get(field->GetName().GetName());
+
+    auto *ivar =
+        clang::ObjCIvarDecl::CreateDeserialized(ast, clang::GlobalDeclID());
+    ivar->setDeclContext(iface_decl);
+    ivar->setDeclName(ident);
+    ivar->setType(ivar_qt);
+    ivar->setAccessControl(clang::ObjCIvarDecl::Public);
+    if (bit_width)
+      ivar->setBitWidth(bit_width);
+    iface_decl->addDecl(ivar);
+  }
+
+  // The members were added directly, so no external source is needed to
+  // enumerate them.
+  iface_decl->setHasExternalLexicalStorage(false);
+  iface_decl->setHasExternalVisibleStorage(false);
+}
+
+bool ClangASTGenerator::CompleteObjCInterface(
+    clang::ObjCInterfaceDecl *iface_decl) {
+  GenerationGuard guard(*this);
+  if (!iface_decl)
+    return false;
+  if (m_objc_interfaces.find(iface_decl) == m_objc_interfaces.end())
+    return false;
+  PopulateObjCInterface(iface_decl);
   return true;
 }
 
