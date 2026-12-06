@@ -93,6 +93,84 @@ ClangUserExpression::ClangUserExpression(
 
 ClangUserExpression::~ClangUserExpression() = default;
 
+/// The variable \p name of \p function_block, if it is live in \p frame.
+static lldb::VariableSP FindLiveVariable(Block &function_block,
+                                         StackFrame *frame,
+                                         llvm::StringRef name) {
+  lldb::VariableListSP vars = function_block.GetBlockVariableList(true);
+  if (!vars)
+    return nullptr;
+  lldb::VariableSP var = vars->FindVariable(ConstString(name));
+  if (var && var->IsInScope(frame) && var->LocationIsValidForFrame(frame))
+    return var;
+  return nullptr;
+}
+
+/// Detect a C++ instance method from the frame's `this` pointer.
+void ClangUserExpression::ScanForCPlusPlusMethod(StackFrame *frame,
+                                                 Block &function_block) {
+  lldb::VariableSP this_var = FindLiveVariable(function_block, frame, "this");
+  if (!this_var)
+    return;
+  Type *this_type = this_var->GetType();
+  CompilerType pointee;
+  if (!this_type ||
+      !this_type->GetForwardCompilerType().IsPointerType(&pointee))
+    return;
+  // The wrapper is only emitted as a member function when clang can actually
+  // host the injected `$__lldb_expr` method in the class, i.e. when the class
+  // has a definition. With limited debug info a member function can be emitted
+  // into a compile unit that only *declares* its class (DW_AT_declaration, e.g.
+  // a class whose key function lives in a translation unit built without debug
+  // info), with no definition in any other module either. There is nothing to
+  // add a method to then, and pretending otherwise would make every expression
+  // in such a frame fail with "incomplete type named in nested name
+  // specifier". Fall back to a plain function wrapper instead, which is exactly
+  // what the TypeSystemClang path does here: its CXXMethodDecl detection in
+  // ScanContext cannot fire for a declaration-only class, whose member DIEs are
+  // never parsed.
+  if (pointee.IsAggregateType() && pointee.GetCompleteType()) {
+    m_in_cplusplus_method = true;
+    m_needs_object_ptr = true;
+  }
+}
+
+/// TypeSystemClike does not model function decl contexts, so the
+/// CXXMethodDecl detection in ScanContext can't fire. A context-object
+/// evaluation (SBValue::EvaluateExpression) supplies the enclosing object
+/// directly via `m_ctx_obj`; treat it like the corresponding member/method
+/// context so the wrapper is emitted as a member function with an implicit
+/// `this`/`self` (see the `m_ctx_obj` branch in ScanContext, which is
+/// unreachable without a decl context). Otherwise detect a C++ instance method
+/// from the frame's `this` pointer.
+void ClangUserExpression::ScanContextWithoutDeclContext(StackFrame *frame,
+                                                        Block &function_block) {
+  if (m_ctx_obj) {
+    switch (m_ctx_obj->GetObjectRuntimeLanguage()) {
+    case lldb::eLanguageTypeC:
+    case lldb::eLanguageTypeC89:
+    case lldb::eLanguageTypeC99:
+    case lldb::eLanguageTypeC11:
+    case lldb::eLanguageTypeC_plus_plus:
+    case lldb::eLanguageTypeC_plus_plus_03:
+    case lldb::eLanguageTypeC_plus_plus_11:
+    case lldb::eLanguageTypeC_plus_plus_14:
+      m_in_cplusplus_method = true;
+      break;
+    case lldb::eLanguageTypeObjC:
+    case lldb::eLanguageTypeObjC_plus_plus:
+      m_in_objectivec_method = true;
+      break;
+    default:
+      break;
+    }
+    m_needs_object_ptr = true;
+    return;
+  }
+  if (m_allow_cxx)
+    ScanForCPlusPlusMethod(frame, function_block);
+}
+
 void ClangUserExpression::ScanContext(DiagnosticManager &diagnostic_manager,
                                       ExecutionContext &exe_ctx) {
   Log *log = GetLog(LLDBLog::Expressions);
@@ -132,6 +210,7 @@ void ClangUserExpression::ScanContext(DiagnosticManager &diagnostic_manager,
 
   if (!decl_context) {
     LLDB_LOGF(log, "  [CUE::SC] Null decl context");
+    ScanContextWithoutDeclContext(frame, *function_block);
     return;
   }
 
@@ -1087,7 +1166,8 @@ void ClangUserExpression::ClangUserExpressionHelper::ResetDeclMap(
   // which synthesizes the parser's clang AST from the clike description.
   if (ModuleList::GetGlobalModuleListProperties().GetEnableTypeSystemClike()) {
     m_expr_decl_map_up = std::make_unique<ClikeExpressionDeclMap>(
-        keep_result_in_memory, &delegate, exe_ctx.GetTargetSP());
+        keep_result_in_memory, &delegate, exe_ctx.GetTargetSP(), ctx_obj,
+        ignore_context_qualifiers);
     return;
   }
   m_expr_decl_map_up = std::make_unique<ClangExpressionDeclMap>(

@@ -65,6 +65,14 @@ public:
   std::vector<std::pair<ConstString, CompilerDeclContext>>
   GetUsingDeclarations(Block &block);
 
+  /// If \p function_block is the block of a C++ member function (including a
+  /// static member function, which has no `this`), return the owning class'
+  /// CompilerType; otherwise an invalid CompilerType. Used by the expression
+  /// evaluator to establish the `$__lldb_class` context for unqualified member
+  /// lookups even when there is no `this` pointer. Empty unless this type
+  /// system was populated from DWARF.
+  CompilerType GetOwningClassForFunction(Block &function_block);
+
   /// Wrap one of our own Type nodes into a CompilerType owned by this system.
   CompilerType GetCompilerType(clike::Type *type);
   /// A CompilerType's opaque pointer isn't itself const-tracked -- constness
