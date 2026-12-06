@@ -182,6 +182,18 @@ private:
                        llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
   CompilerType GetLldbClassType();
 
+  /// Provide `$__lldb_objc_class` (the Objective-C interface of the enclosing
+  /// method's class) so an expression evaluated in an ObjC method can reach
+  /// ivars unqualified as an access on `self`, and so a class-method self-send
+  /// (`[self someOtherClassMethod]`) resolves via clang's current-method-class
+  /// lookup. For an instance (`-`) method this is the pointee of the frame's
+  /// implicit `self`; for a class (`+`) method `self` is a `Class` (metaclass)
+  /// value instead, so the interface is looked up by name from the enclosing
+  /// method's mangled `+[Class sel]` name. Mirrors
+  /// ClangExpressionDeclMap::LookUpLldbObjCClass.
+  void LookUpLldbObjCClass(clang::DeclarationName name,
+                           llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
   /// Resolve free overloaded operator functions (e.g. `operator==`) referenced
   /// by an expression -- either explicitly (`operator==(a, b)`) or via operator
   /// syntax (`a == b`). \p name is the CXXOperatorName DeclarationName clang
