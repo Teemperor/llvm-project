@@ -16,6 +16,7 @@
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclarationName.h"
+#include "clang/Basic/Specifiers.h"
 
 using namespace lldb_private;
 namespace ct = clike;
