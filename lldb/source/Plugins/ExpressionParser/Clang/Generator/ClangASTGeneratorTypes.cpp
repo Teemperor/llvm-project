@@ -17,6 +17,7 @@
 #include "Plugins/TypeSystem/Clike/C/PointerType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
 #include "Plugins/TypeSystem/Clike/Cpp/ReferenceType.h"
+#include "Plugins/TypeSystem/Clike/ObjC/Interface.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
@@ -115,6 +116,12 @@ clang::QualType ClangASTGenerator::GeneratePointerType(TypeSystemClike &ts,
   clang::QualType pointee = GenerateType(ts, *ptr.GetPointeeType());
   if (pointee.isNull())
     return {};
+  // Pointers to ObjC classes must be ObjCObjectPointerTypes so member access
+  // and messaging go through the ObjC path. Desugar so this works through
+  // typedefs.
+  if (llvm::isa<ct::ObjCInterfaceType>(ptr.GetPointeeType()->Desugar()) &&
+      pointee->isObjCObjectType())
+    return ast.getObjCObjectPointerType(pointee);
   return ast.getPointerType(pointee);
 }
 
