@@ -12,6 +12,7 @@ class TestCase(TestBase):
     SHARED_BUILD_TESTCASE = False
 
     @requireExpressionEvaluation
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         self.build()
         lldbutil.run_to_source_breakpoint(
@@ -108,6 +109,7 @@ class TestCase(TestBase):
     # dsymutil strips the debug info for classes that only have const static
     # data members without locations.
     @expectedFailureAll(debug_info=["dsym"], dwarf_version=["<", "5"])
+    @add_test_categories(["typesystem-clike"])
     def test_class_with_only_const_static(self):
         self.build()
         lldbutil.run_to_source_breakpoint(
@@ -150,11 +152,13 @@ class TestCase(TestBase):
     # On linux this passes due to the manual index
     @expectedFailureDarwin(debug_info=no_match(["dsym"]))
     @skipIf(debug_info=["dsym"], compiler=["clang"], compiler_version=["<", "19.0"])
+    @add_test_categories(["typesystem-clike"])
     def test_inline_static_members_dwarf5(self):
         self.check_inline_static_members("-gdwarf-5")
 
     # On linux this passes due to the manual index
     @expectedFailureDarwin
+    @add_test_categories(["typesystem-clike"])
     def test_inline_static_members_dwarf4(self):
         self.check_inline_static_members("-gdwarf-4")
 
@@ -163,6 +167,7 @@ class TestCase(TestBase):
     @expectedFailureAll(
         debug_info=["dsym"], compiler=["clang"], compiler_version=["<", "14.0"]
     )
+    @add_test_categories(["typesystem-clike"])
     def test_class_with_only_constexpr_static(self):
         self.build()
         lldbutil.run_to_source_breakpoint(
@@ -204,11 +209,13 @@ class TestCase(TestBase):
     # On linux this passes due to the manual index
     @expectedFailureDarwin(debug_info=no_match(["dsym"]))
     @skipIf(debug_info=["dsym"], compiler=["clang"], compiler_version=["<", "19.0"])
+    @add_test_categories(["typesystem-clike"])
     def test_shadowed_static_inline_members_dwarf5(self):
         self.check_shadowed_static_inline_members("-gdwarf-5")
 
     # On linux this passes due to the manual index
     @expectedFailureDarwin
+    @add_test_categories(["typesystem-clike"])
     def test_shadowed_static_inline_members_dwarf4(self):
         self.check_shadowed_static_inline_members("-gdwarf-4")
 
@@ -216,6 +223,7 @@ class TestCase(TestBase):
         debug_info=no_match(["pdb"]),
         bugnumber="target var doesn't honour global namespace",
     )
+    @add_test_categories(["typesystem-clike"])
     def test_shadowed_static_inline_members_xfail(self):
         self.build()
         lldbutil.run_to_name_breakpoint(self, "bar")
