@@ -12,6 +12,7 @@ from ObjCNewSyntaxTest import ObjCNewSyntaxTest
 class ObjCNewSyntaxTestCaseLiteral(ObjCNewSyntaxTest):
     @skipIf(macos_version=["<", "10.12"])
     @expectedFailureAll(archs=["i[3-6]86"])
+    @add_test_categories(["typesystem-clike"])
     def test_char_literal(self):
         self.runToBreakpoint()
 
@@ -23,6 +24,7 @@ class ObjCNewSyntaxTestCaseLiteral(ObjCNewSyntaxTest):
 
     @skipIf(macos_version=["<", "10.12"])
     @expectedFailureAll(archs=["i[3-6]86"])
+    @add_test_categories(["typesystem-clike"])
     def test_integer_literals(self):
         self.runToBreakpoint()
 
@@ -58,6 +60,7 @@ class ObjCNewSyntaxTestCaseLiteral(ObjCNewSyntaxTest):
 
     @skipIf(macos_version=["<", "10.12"])
     @expectedFailureAll(archs=["i[3-6]86"])
+    @add_test_categories(["typesystem-clike"])
     def test_float_literal(self):
         self.runToBreakpoint()
 
@@ -71,6 +74,7 @@ class ObjCNewSyntaxTestCaseLiteral(ObjCNewSyntaxTest):
 
     @skipIf(macos_version=["<", "10.12"])
     @expectedFailureAll(archs=["i[3-6]86"])
+    @add_test_categories(["typesystem-clike"])
     def test_expressions_in_literals(self):
         self.runToBreakpoint()
 
