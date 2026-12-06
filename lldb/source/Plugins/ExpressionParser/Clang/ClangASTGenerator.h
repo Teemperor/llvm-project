@@ -48,6 +48,7 @@ class ComplexType;
 class RecordType;
 class Field;
 struct StaticDataMember;
+struct MemberFunction;
 class Namespace;
 class DeclarationContext;
 class FunctionType;
@@ -208,6 +209,12 @@ private:
   /// Complete a record's fields/bases from its clike description.
   void PopulateRecord(clang::RecordDecl *record_decl);
 
+  /// Delete \p decl's implicit copy constructor and assignment operator if it
+  /// declares a move constructor or move assignment (C++11 [class.copy]p7,p18).
+  /// Otherwise hasSimpleCopyConstructor() on records embedding \p decl asserts
+  /// because Sema never computed it.
+  void MarkImplicitCopyOpsDeletedByUserMove(clang::CXXRecordDecl *decl);
+
   /// If \p rec is incomplete and its definition lives in another module of the
   /// target, rebind \p ts and \p rec to that definition and return true. Only
   /// called when completing a record by value, so lazy completion is preserved.
@@ -328,6 +335,8 @@ private:
                        bool &mark_no_unique_address);
   void AddStaticDataMember(TypeSystemClike &ts, clang::CXXRecordDecl *decl,
                            const clike::StaticDataMember &sm);
+  void AddMemberFunction(TypeSystemClike &ts, clang::CXXRecordDecl *decl,
+                         const clike::MemberFunction &mf);
 };
 
 } // namespace lldb_private
