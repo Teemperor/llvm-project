@@ -8,6 +8,8 @@
 
 #include "ClikeExpressionDeclMap.h"
 
+#include "Plugins/LanguageRuntime/ObjC/ObjCLanguageRuntime.h"
+
 #include "lldb/Core/Module.h"
 #include "lldb/Core/ModuleList.h"
 #include "lldb/Expression/DiagnosticManager.h"
@@ -15,6 +17,7 @@
 #include "lldb/Symbol/Function.h"
 #include "lldb/Symbol/Symbol.h"
 #include "lldb/Symbol/SymbolContext.h"
+#include "lldb/Target/Process.h"
 #include "lldb/Target/StackFrame.h"
 #include "lldb/Target/Target.h"
 
@@ -169,6 +172,16 @@ lldb::addr_t ClikeExpressionDeclMap::GetSymbolAddress(ConstString name,
       lldb::addr_t load_addr = addr.GetLoadAddress(m_target.get());
       if (load_addr != LLDB_INVALID_ADDRESS)
         return load_addr;
+    }
+  }
+  // Without a symbol table entry (e.g. stripped binary with a dSYM), ask the
+  // ObjC runtime, which can resolve ivar offset symbols from class metadata.
+  // Mirrors ClangExpressionDeclMap::GetSymbolAddress.
+  if (lldb::ProcessSP process_sp = m_exe_ctx.GetProcessSP()) {
+    if (ObjCLanguageRuntime *runtime = ObjCLanguageRuntime::Get(*process_sp)) {
+      lldb::addr_t runtime_addr = runtime->LookupRuntimeSymbol(name);
+      if (runtime_addr != LLDB_INVALID_ADDRESS)
+        return runtime_addr;
     }
   }
   return LLDB_INVALID_ADDRESS;
