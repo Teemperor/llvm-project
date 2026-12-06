@@ -440,6 +440,12 @@ CompilerType ClangTypeConverter::ConvertDerived(clang::QualType qt) {
   } else if (qt->isPointerType()) {
     if (CompilerType pointee = Convert(qt->getPointeeType()))
       return clike::Builder(m_target).CreatePointerType(pointee);
+  } else if (const auto *bpt = qt->getAs<clang::BlockPointerType>()) {
+    // A block-literal expression (`^int(int){...}`) has a block-pointer type
+    // (`int (^)(int)`). Rebuild it as a block pointer over its (function)
+    // pointee so the result can be sized and stored.
+    if (CompilerType pointee = Convert(bpt->getPointeeType()))
+      return clike::Builder(m_target).CreateBlockPointerType(pointee);
   } else if (const auto *cx = qt->getAs<clang::ComplexType>()) {
     // A complex value produced by the expression (e.g. `a + (1.0f + 2.0fi)`)
     // maps back to a TypeSystemClike ComplexType over its mapped element.

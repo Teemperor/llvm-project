@@ -91,8 +91,8 @@ private:
   ConvertObjCObjectPointer(const clang::ObjCObjectPointerType *objc_ptr);
 
   /// Rebuild a simple derived type the parser formed on its own (a reference,
-  /// pointer, complex, function, vector, or array) from its recursively-mapped
-  /// pointee/element.
+  /// pointer, block pointer, complex, function, vector, or array) from its
+  /// recursively-mapped pointee/element.
   CompilerType ConvertDerived(clang::QualType qt);
 
   ClangASTGenerator &m_generator;
