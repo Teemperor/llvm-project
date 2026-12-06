@@ -47,12 +47,14 @@ class ForwardDeclTestCase(TestBase):
             "expression [j getMember]", VARIABLES_DISPLAYED_CORRECTLY, substrs=["= 0x"]
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test_expr(self):
         self.do_test()
 
     @no_debug_info_test
     @skipIf(compiler=no_match("clang"))
     @skipIf(compiler_version=["<", "7.0"])
+    @add_test_categories(["typesystem-clike"])
     def test_debug_names(self):
         """Test that we are able to find complete types when using DWARF v5
         accelerator tables"""
