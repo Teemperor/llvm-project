@@ -10,6 +10,8 @@
 
 #include "ClangASTGeneratorInternal.h"
 #include "Plugins/TypeSystem/Clike/C/ElaboratedType.h"
+#include "Plugins/TypeSystem/Clike/Context.h"
+#include "Plugins/TypeSystem/Clike/Cpp/Namespace.h"
 #include "Plugins/TypeSystem/Clike/RecordType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
@@ -23,6 +25,16 @@
 
 using namespace lldb_private;
 namespace ct = clike;
+
+clang::DeclContext *
+ClangASTGenerator::GetDeclContextFor(TypeSystemClike &ts,
+                                     const ct::DeclarationContext &clike_ctx) {
+  if (llvm::isa<ct::GlobalScope>(clike_ctx))
+    return m_ast.getTranslationUnitDecl();
+  if (const auto *ns = llvm::dyn_cast<ct::Namespace>(&clike_ctx))
+    return GetDeclContextForNamespace(ns);
+  return m_ast.getTranslationUnitDecl();
+}
 
 clang::QualType ClangASTGenerator::Generate(const CompilerType &clike_type) {
   GenerationGuard guard(*this);
@@ -47,9 +59,13 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
   Log *log = GetLog(LLDBLog::Expressions);
   clang::QualType result;
 
-  // A named type (record/enum/typedef) is declared in the translation unit
-  // under its unqualified spelling.
-  clang::DeclContext *decl_ctx = m_ast.getTranslationUnitDecl();
+  // A named type (record/enum/typedef) is placed inside the clang
+  // NamespaceDecl matching its clike declaration context, so its qualified
+  // name mangles correctly for the JIT and qualified lookups (`A::B::Bar`)
+  // resolve. The declared name is the *unqualified* spelling (the record's
+  // GetName() is the fully-qualified one).
+  clang::DeclContext *decl_ctx =
+      GetDeclContextFor(ts, clike_type.GetDeclContext());
 
   // A record registers the type it generates itself.
   if (auto *rec = llvm::dyn_cast<ct::RecordType>(&clike_type))

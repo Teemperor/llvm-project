@@ -23,6 +23,7 @@
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclarationName.h"
 #include "clang/Sema/ExternalSemaSource.h"
+#include "llvm/ADT/ScopeExit.h"
 
 using namespace lldb_private;
 using namespace lldb;
@@ -70,6 +71,14 @@ public:
 
   void StartTranslationUnit(clang::ASTConsumer *) override {
     m_map.StartTranslationUnit();
+  }
+
+  void StartedQualifiedLookup(const clang::DeclContext *dc) override {
+    m_map.StartedQualifiedLookup(dc);
+  }
+
+  void FinishedQualifiedLookup(const clang::DeclContext *dc) override {
+    m_map.FinishedQualifiedLookup(dc);
   }
 
 private:
@@ -210,11 +219,16 @@ bool ClikeExpressionDeclMap::FindExternalVisibleDecls(
     return false;
   llvm::StringRef sname = ii->getName();
 
-  if (const auto *nsd = llvm::dyn_cast<clang::NamespaceDecl>(dc)) {
-    if (nsd->getName() == "$__lldb_local_vars")
-      return LookupLocalVariable(dc, ConstString(sname), decls);
+  // Placing a generated decl into an external-visible context makes clang look
+  // the name up again here. Key on the name only, like
+  // ClangASTSource::m_active_lookups, because e.g. placing into an inline
+  // namespace calls back for the parent namespace instead.
+  if (!m_active_lookups.insert(ii).second)
     return false;
-  }
+  llvm::scope_exit end_lookup([&] { m_active_lookups.erase(ii); });
+
+  if (const auto *nsd = llvm::dyn_cast<clang::NamespaceDecl>(dc))
+    return FindVisibleDeclsInNamespace(nsd, sname, decls);
 
   if (llvm::isa<clang::TranslationUnitDecl>(dc))
     return FindVisibleDeclsInTranslationUnit(dc, sname, decls);
@@ -247,8 +261,8 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     // ClangExpressionDeclMap.
     return LookupRegister(dc, ConstString(sname), decls);
   }
-  // A variable, function or type referenced by the expression (e.g. `x`,
-  // `globalFuncCall()` or `myint`).
+  // A free function or global variable referenced by the expression
+  // (e.g. `globalFuncCall()` or `g_global`).
   if (!sname.starts_with("$")) {
     // Disabled only for self-contained utility functions. Otherwise Sema
     // probing e.g. `dlopen` while parsing the function's own declaration of it
@@ -268,16 +282,26 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     // for unqualified names before falling back to globals.
     if (LookupLocalVariable(dc, ConstString(sname), decls))
       return true;
+    // Unqualified name: first honor the frame's enclosing namespace scope
+    // (an expression in `A::B::f` should see names in `A::B`, then `A`), then
+    // fall through to a global-scope search.
+    if (LookupInFrameNamespaces(dc, ConstString(sname), decls))
+      return true;
     // A name at file scope can refer to a global variable or a function.
     // Prefer the variable (an object shadows a function of the same name in
     // C/C++ unqualified lookup), then fall back to functions.
-    bool found = LookupGlobalVariable(dc, ConstString(sname), decls);
+    bool found =
+        LookupGlobalVariable(dc, ConstString(sname),
+                             /*module=*/nullptr, CompilerDeclContext(), decls);
     if (!found)
-      found = LookupFunctions(dc, ConstString(sname), decls);
+      found = LookupFunctions(dc, ConstString(sname), /*module=*/nullptr,
+                              CompilerDeclContext(), decls);
     // Also return a type or namespace of the same name: a variable hides it for
     // a bare `D`, but `D::i` must still find the class. Clang picks the right
     // one for the context.
-    found |= LookupType(dc, ConstString(sname), decls);
+    found |= LookupType(dc, ConstString(sname), /*module=*/nullptr,
+                        CompilerDeclContext(), decls);
+    found |= LookupNamespace(dc, ConstString(sname), decls);
     // Last resort: a code symbol without debug info (e.g. `strlen`). The
     // expression must cast the call to a concrete type.
     if (!found)
