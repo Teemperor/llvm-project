@@ -32,6 +32,7 @@ class FieldDecl;
 class FunctionDecl;
 class TagDecl;
 class ObjCInterfaceDecl;
+class LinkageSpecDecl;
 class ClassTemplateSpecializationDecl;
 } // namespace clang
 
@@ -124,12 +125,14 @@ public:
       llvm::DenseMap<const clang::CXXRecordDecl *, clang::CharUnits>
           &vbase_offsets);
 
-  /// Build a clang::FunctionDecl (in the translation unit) for a free function
-  /// with the given signature and asm label; the JIT resolves the call through
-  /// the label. Returns null on failure.
+  /// Build a clang::FunctionDecl in the translation unit for a free function
+  /// that the JIT resolves through \p asm_label. If \p is_extern_c is set the
+  /// decl gets C language linkage, so it merges with the same `extern "C"`
+  /// declaration in the expression prefix. Returns null on failure.
   clang::FunctionDecl *GenerateFunction(llvm::StringRef name,
                                         const CompilerType &function_clike_type,
-                                        llvm::StringRef asm_label);
+                                        llvm::StringRef asm_label,
+                                        bool is_extern_c = false);
 
   /// As above, but names the function with an explicit clang::DeclarationName
   /// (e.g. a CXXOperatorName for a free `operator==`) so operator syntax /
@@ -278,6 +281,13 @@ private:
   RedirectObjCInterfaceToRuntimeDefinition(TypeSystemClike *&ts,
                                            clike::ObjCInterfaceType *&iface);
 
+  /// Transport the interface \p class_name from an imported Clang module into a
+  /// scratch TypeSystemClike returned through \p ts. Provides method signatures
+  /// with their real typedefs, which runtime type encodings lack. Returns null
+  /// if no imported module has the class.
+  clike::ObjCInterfaceType *GetModuleObjCInterface(llvm::StringRef class_name,
+                                                   TypeSystemClike *&ts);
+
   /// Build a ClassTemplateSpecializationDecl, with a synthesized
   /// ClassTemplateDecl, for the template instantiation \p rec so a template-id
   /// like `TestObj<int>` in an expression resolves. The decl is created as a
@@ -300,13 +310,19 @@ private:
   void BuildParams(clang::FunctionDecl *func, clang::QualType function_qt,
                    const clike::FunctionType *clike_fn = nullptr);
 
-  /// Build a clang::FunctionDecl in the translation unit with the given name,
-  /// signature and (optional) asm label. \p clike_fn (if non-null) supplies
-  /// the parameter names for the ParmVarDecls.
+  /// Shared implementation of GenerateFunction. If \p is_extern_c is set the
+  /// decl is placed in a shared `extern "C"` LinkageSpecDecl. \p clike_fn, if
+  /// non-null, supplies the parameter names.
   clang::FunctionDecl *
   BuildFunction(clang::DeclarationName name, clang::QualType function_qt,
-                llvm::StringRef asm_label,
+                llvm::StringRef asm_label, bool is_extern_c = false,
                 const clike::FunctionType *clike_fn = nullptr);
+
+  /// The shared `extern "C"` LinkageSpecDecl in the translation unit (created
+  /// on first use), used to give transported C-module functions C language
+  /// linkage.
+  clang::DeclContext *GetOrCreateExternCContext();
+  clang::LinkageSpecDecl *m_extern_c_decl = nullptr;
 
   clang::ASTContext &m_ast;
 
