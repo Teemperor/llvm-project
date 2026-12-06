@@ -307,6 +307,29 @@ bool ClikeExpressionDeclMap::FindExternalVisibleDecls(
     return false;
   }
 
+  // A lookup into a record we generated. The record keeps external visible
+  // storage on so clang asks us to resolve names in it. We resolve a nested
+  // type (`Record::Nested`) lazily via the generator; a nested type is not
+  // emitted while completing the record (that would recurse for the
+  // self-referential nested types common in libc++ containers). Because
+  // turning on external visible storage routes *all* of the record's
+  // name lookups through us, we must also surface its ordinary members
+  // (fields, methods, static data members) that were added directly while
+  // completing it -- otherwise `obj.member` / `this->member` would no longer
+  // resolve.
+  if (const auto *rd = llvm::dyn_cast<clang::RecordDecl>(dc)) {
+    if (clang::NamedDecl *nested = GetGenerator().LookupNestedType(rd, sname)) {
+      decls.push_back(nested);
+      return true;
+    }
+    for (clang::Decl *d : rd->decls()) {
+      auto *nd = llvm::dyn_cast<clang::NamedDecl>(d);
+      if (nd && nd->getDeclName() == name)
+        decls.push_back(nd);
+    }
+    return !decls.empty();
+  }
+
   if (llvm::isa<clang::TranslationUnitDecl>(dc)) {
     if (sname == "$__lldb_local_vars") {
       CreateLocalVarsNamespace(dc, decls);
