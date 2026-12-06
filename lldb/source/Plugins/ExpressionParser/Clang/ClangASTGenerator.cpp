@@ -39,6 +39,7 @@
 #include "clang/AST/CXXInheritance.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
+#include "clang/AST/DeclTemplate.h"
 #include "clang/AST/DeclarationName.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
@@ -328,7 +329,11 @@ clang::QualType ClangASTGenerator::Generate(const CompilerType &clike_type) {
   auto *type = static_cast<ct::Type *>(clike_type.GetOpaqueQualType());
   if (!type)
     return {};
-  return GenerateType(*ts, type);
+  // This is the type directly requested by the expression parser, so build a
+  // full template specialization decl for it if it is a template-id (needed for
+  // template-id name lookup). Everything reached transitively from here stays
+  // lazy (build_template_spec defaults to false).
+  return GenerateType(*ts, type, /*build_template_spec=*/true);
 }
 
 namespace {
@@ -547,8 +552,110 @@ clang::QualType ClangASTGenerator::GenerateBuiltin(ct::Type *clike_type) {
   return {};
 }
 
+clang::CXXRecordDecl *ClangASTGenerator::BuildClassTemplateSpecializationDecl(
+    TypeSystemClike &ts, ct::RecordType *rec, clang::TagTypeKind kind,
+    clang::DeclContext *decl_ctx, llvm::StringRef base_name) {
+  clang::ASTContext &ast = m_ast;
+  if (base_name.empty())
+    return nullptr;
+
+  // Build template arguments and parameters from the clike template arguments,
+  // like TypeSystemClang's CreateTemplateParameterList. Unsupported argument
+  // kinds (e.g. template template arguments) make the caller fall back to a
+  // plain record.
+  llvm::SmallVector<clang::TemplateArgument, 4> args;
+  llvm::SmallVector<clang::NamedDecl *, 4> param_decls;
+  clang::DeclContext *tu = ast.getTranslationUnitDecl();
+  const unsigned depth = 0;
+  for (uint32_t i = 0; i < rec->GetNumTemplateArguments(); ++i) {
+    const ct::TemplateArgument *arg = rec->GetTemplateArgumentAtIndex(i);
+    if (!arg)
+      return nullptr;
+    if (arg->kind == lldb::eTemplateArgumentKindType) {
+      // Generate type arguments lazily; force-completing them would cascade
+      // through the whole template-argument graph.
+      if (!arg->type)
+        return nullptr;
+      clang::QualType arg_qt = GenerateType(ts, &arg->type->Get());
+      if (arg_qt.isNull())
+        return nullptr;
+      args.push_back(clang::TemplateArgument(arg_qt));
+      param_decls.push_back(clang::TemplateTypeParmDecl::Create(
+          ast, tu, clang::SourceLocation(), clang::SourceLocation(), depth, i,
+          /*Id=*/nullptr, /*Typename=*/false, /*ParameterPack=*/false));
+    } else if (arg->kind == lldb::eTemplateArgumentKindIntegral) {
+      if (!arg->type)
+        return nullptr;
+      clang::QualType arg_qt = GenerateType(ts, &arg->type->Get());
+      if (arg_qt.isNull() || !arg_qt->isIntegralOrEnumerationType())
+        return nullptr;
+      const bool is_signed =
+          arg->type->Get().GetEncoding() == lldb::eEncodingSint;
+      unsigned width = ast.getIntWidth(arg_qt);
+      llvm::APSInt value(llvm::APInt(width, arg->integral_value, is_signed),
+                         !is_signed);
+      args.push_back(clang::TemplateArgument(ast, value, arg_qt));
+      param_decls.push_back(clang::NonTypeTemplateParmDecl::Create(
+          ast, tu, clang::SourceLocation(), clang::SourceLocation(), depth, i,
+          /*Id=*/nullptr, arg_qt, /*ParameterPack=*/false,
+          ast.getTrivialTypeSourceInfo(arg_qt)));
+    } else {
+      return nullptr;
+    }
+  }
+
+  clang::IdentifierInfo &ii = ast.Idents.get(base_name);
+  clang::DeclarationName decl_name(&ii);
+
+  clang::TemplateParameterList *param_list =
+      clang::TemplateParameterList::Create(
+          ast, clang::SourceLocation(), clang::SourceLocation(), param_decls,
+          clang::SourceLocation(), /*RequiresClause=*/nullptr);
+
+  // The bare template's pattern record (a forward declaration; a class template
+  // has "specializations" but the pattern itself is never defined here).
+  auto *pattern =
+      clang::CXXRecordDecl::CreateDeserialized(ast, clang::GlobalDeclID());
+  pattern->setTagKind(kind);
+  pattern->setDeclContext(decl_ctx);
+  pattern->setDeclName(decl_name);
+  for (clang::NamedDecl *param : param_decls)
+    param->setDeclContext(pattern);
+
+  auto *class_template =
+      clang::ClassTemplateDecl::CreateDeserialized(ast, clang::GlobalDeclID());
+  class_template->setDeclContext(decl_ctx);
+  class_template->setDeclName(decl_name);
+  class_template->setTemplateParameters(param_list);
+  class_template->init(pattern);
+  pattern->setDescribedClassTemplate(class_template);
+  class_template->setAccess(clang::AS_public);
+  AddDeclToContext(decl_ctx, class_template);
+
+  auto *spec = clang::ClassTemplateSpecializationDecl::CreateDeserialized(
+      ast, clang::GlobalDeclID());
+  spec->setTagKind(kind);
+  spec->setDeclContext(decl_ctx);
+  spec->setInstantiationOf(class_template);
+  spec->setTemplateArgs(clang::TemplateArgumentList::CreateCopy(ast, args));
+  llvm::FoldingSetInsertToken insert_pos;
+  if (!class_template->findSpecialization(args, insert_pos))
+    class_template->AddSpecialization(spec, insert_pos);
+  spec->setDeclName(decl_name);
+  spec->setStrictPackMatch(false);
+  spec->setSpecializationKind(clang::TSK_ExplicitSpecialization);
+  spec->setAccess(clang::AS_public);
+  AddDeclToContext(decl_ctx, spec);
+
+  // Completed lazily like every other generated record (see PopulateRecord).
+  spec->setHasExternalLexicalStorage(true);
+  spec->setHasExternalVisibleStorage(true);
+  return spec;
+}
+
 clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
-                                                ct::Type *clike_type) {
+                                                ct::Type *clike_type,
+                                                bool build_template_spec) {
   if (!clike_type)
     return {};
 
@@ -568,7 +675,7 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
 
   // A record registers the type it generates itself.
   if (auto *rec = llvm::dyn_cast<ct::RecordType>(clike_type))
-    return GenerateRecordType(ts, rec, decl_ctx);
+    return GenerateRecordType(ts, rec, decl_ctx, build_template_spec);
 
   if (auto *ptr = llvm::dyn_cast<ct::PointerType>(clike_type)) {
     result = GeneratePointerType(ts, ptr);
@@ -606,7 +713,8 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
 
 clang::QualType
 ClangASTGenerator::GenerateRecordType(TypeSystemClike &ts, ct::RecordType *rec,
-                                      clang::DeclContext *decl_ctx) {
+                                      clang::DeclContext *decl_ctx,
+                                      bool build_template_spec) {
   clang::ASTContext &ast = m_ast;
   clang::QualType result;
   // Records are created as forward declarations and completed on demand (see
@@ -615,9 +723,36 @@ ClangASTGenerator::GenerateRecordType(TypeSystemClike &ts, ct::RecordType *rec,
       rec->IsUnion() ? clang::TagTypeKind::Union
                      : (rec->IsClassKeyword() ? clang::TagTypeKind::Class
                                               : clang::TagTypeKind::Struct);
+  // A class-template instantiation becomes a ClassTemplateSpecializationDecl so
+  // template-ids like `TestObj<int>` resolve. That requires completing the
+  // record, so only try if its own name component is a template-id. The
+  // qualified name keeps the `<...>` even with -gsimple-template-names.
   llvm::StringRef name = unqualifiedName(rec);
   // Unnamed records get no full name so they are never unified by name.
   std::string full_name = rec->IsUnnamed() ? std::string() : rec->GetName();
+  llvm::StringRef last_component = full_name;
+  if (size_t scope = full_name.rfind("::"); scope != llvm::StringRef::npos)
+    last_component = last_component.substr(scope + 2);
+  if (build_template_spec &&
+      (name.contains('<') || last_component.contains('<'))) {
+    ts.GetCompilerType(rec).GetCompleteType();
+    if (rec->IsTemplateInstantiation()) {
+      llvm::StringRef base_name = name.substr(0, name.find('<'));
+      if (clang::CXXRecordDecl *spec = BuildClassTemplateSpecializationDecl(
+              ts, rec, kind, decl_ctx, base_name)) {
+        result = ast.getCanonicalTagType(spec);
+        auto info = std::make_unique<RecordInfo>();
+        info->ts = &ts;
+        info->clike_record = rec;
+        info->clang_decl = spec;
+        m_records[spec] = std::move(info);
+        m_generated[rec] = result.getAsOpaquePtr();
+        m_reverse[result.getAsOpaquePtr()] = rec;
+        m_type_owner[rec] = &ts;
+        return result;
+      }
+    }
+  }
   // Unify named records by qualified name, see m_records_by_name.
   if (!full_name.empty()) {
     auto by_name = m_records_by_name.find(full_name);
