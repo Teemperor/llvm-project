@@ -161,7 +161,7 @@ ClangASTGenerator::GenerateTypedefType(TypeSystemClike &ts, ct::TypedefType &td,
       ast, decl_ctx, clang::SourceLocation(), clang::SourceLocation(),
       &ast.Idents.get(name), ast.getTrivialTypeSourceInfo(underlying));
   decl->setAccess(clang::AS_public);
-  decl_ctx->addDecl(decl);
+  AddDeclToContext(decl_ctx, decl);
   return ast.getTypedefType(clang::ElaboratedTypeKeyword::None,
                             /*Qualifier=*/std::nullopt, decl);
 }
@@ -198,7 +198,7 @@ ClangASTGenerator::GenerateEnumType(TypeSystemClike &ts, ct::EnumType &en,
   decl->setScopedUsingClassTag(en.IsScoped());
   decl->setFixed(false);
   decl->setAccess(clang::AS_public);
-  decl_ctx->addDecl(decl);
+  AddDeclToContext(decl_ctx, decl);
   decl->startDefinition();
   decl->setIntegerType(integer);
 

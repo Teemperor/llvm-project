@@ -71,3 +71,57 @@ ClangASTGenerator::GetDeclContextForNamespace(const ct::Namespace *clike_ns) {
   m_namespace_decls[nsd] = clike_ns;
   return clang::Decl::castToDeclContext(nsd);
 }
+
+clang::NamedDecl *
+ClangASTGenerator::LookupNestedType(const clang::RecordDecl *record_decl,
+                                    llvm::StringRef name) {
+  GenerationGuard guard(*this);
+  auto it = m_records.find(record_decl);
+  if (it == m_records.end())
+    return nullptr;
+  RecordInfo &info = *it->second;
+
+  // Reuse a nested type we already resolved and parented into this record.
+  if (auto cached = info.nested_types.find(name);
+      cached != info.nested_types.end())
+    return cached->second;
+
+  ct::RecordType *rec = info.clike_record;
+  TypeSystemClike &ts = *info.ts;
+  // Make sure the record's members (including nested types) have been parsed
+  // from debug info.
+  ts.GetCompilerType(rec).GetCompleteType();
+
+  ct::Type *nested = rec->GetNestedTypeWithName(name);
+  if (!nested)
+    return nullptr;
+
+  // The nested decl is normally already in this record, but not if it was
+  // generated via a same-named record (see m_records_by_name), so re-parent it.
+  // Generation only creates a forward declaration, so this can't recurse.
+  clang::QualType nested_qt = GenerateType(ts, *nested);
+  if (nested_qt.isNull())
+    return nullptr;
+  clang::NamedDecl *nested_decl = nullptr;
+  // Check for a typedef first, as getAs<TagType>() sees through a typedef
+  // aliasing a record and the lookup must return the TypedefDecl.
+  if (const auto *tdt = nested_qt->getAs<clang::TypedefType>())
+    nested_decl = tdt->getDecl();
+  else if (const auto *tt = nested_qt->getAs<clang::TagType>())
+    nested_decl = tt->getDecl();
+  if (!nested_decl)
+    return nullptr;
+
+  auto *decl = const_cast<clang::CXXRecordDecl *>(info.clang_decl);
+  if (!decl->containsDecl(nested_decl)) {
+    if (auto *old_ctx = nested_decl->getLexicalDeclContext();
+        old_ctx && old_ctx->containsDecl(nested_decl))
+      old_ctx->removeDecl(nested_decl);
+    nested_decl->setDeclContext(decl);
+    nested_decl->setLexicalDeclContext(decl);
+    nested_decl->setAccess(clang::AS_public);
+    decl->addDecl(nested_decl);
+  }
+  info.nested_types[name] = nested_decl;
+  return nested_decl;
+}
