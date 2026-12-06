@@ -304,6 +304,13 @@ bool ClikeExpressionDeclMap::FindExternalVisibleDecls(
     return false;
   llvm::StringRef sname = ii->getName();
 
+  // A name like `basic_string<char, ...>` can't come from the expression; it's
+  // clang looking up one of our records named by its full template-id.
+  // Answering would generate a second decl named `basic_string` and trip the
+  // "Declaration name mismatch" assertion.
+  if (sname.contains('<'))
+    return false;
+
   // Placing a generated decl into an external-visible context makes clang look
   // the name up again here. Key on the name only, like
   // ClangASTSource::m_active_lookups, because e.g. placing into an inline
