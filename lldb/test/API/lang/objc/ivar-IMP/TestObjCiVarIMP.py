@@ -12,6 +12,7 @@ from lldbsuite.test import lldbutil
 class ObjCiVarIMPTestCase(TestBase):
     @skipIf(archs=["i386"])  # objc file does not build for i386
     @no_debug_info_test
+    @add_test_categories(["typesystem-clike"])
     def test_imp_ivar_type(self):
         """Test that dynamically discovered ivars of type IMP do not crash LLDB"""
         self.build()
