@@ -47,10 +47,9 @@ void ClangASTGenerator::BuildParams(clang::FunctionDecl *func,
   func->setParams(params);
 }
 
-clang::FunctionDecl *
-ClangASTGenerator::GenerateFunction(llvm::StringRef name,
-                                    const CompilerType &function_clike_type,
-                                    llvm::StringRef asm_label) {
+clang::FunctionDecl *ClangASTGenerator::GenerateFunction(
+    llvm::StringRef name, const CompilerType &function_clike_type,
+    llvm::StringRef asm_label, bool is_extern_c) {
   GenerationGuard guard(*this);
   clang::QualType function_qt = Generate(function_clike_type);
   if (function_qt.isNull() || !function_qt->getAs<clang::FunctionProtoType>())
@@ -59,7 +58,7 @@ ClangASTGenerator::GenerateFunction(llvm::StringRef name,
   auto *clike_fn = llvm::dyn_cast_or_null<ct::FunctionType>(Desugar(
       TypeSystemClike::GetClikeType(function_clike_type.GetOpaqueQualType())));
   return BuildFunction(clang::DeclarationName(&ast.Idents.get(name)),
-                       function_qt, asm_label, clike_fn);
+                       function_qt, asm_label, is_extern_c, clike_fn);
 }
 
 clang::FunctionDecl *
@@ -72,7 +71,8 @@ ClangASTGenerator::GenerateFunction(clang::DeclarationName name,
     return nullptr;
   auto *clike_fn = llvm::dyn_cast_or_null<ct::FunctionType>(Desugar(
       TypeSystemClike::GetClikeType(function_clike_type.GetOpaqueQualType())));
-  return BuildFunction(name, function_qt, asm_label, clike_fn);
+  return BuildFunction(name, function_qt, asm_label, /*is_extern_c=*/false,
+                       clike_fn);
 }
 
 clang::FunctionDecl *
@@ -94,11 +94,26 @@ ClangASTGenerator::GenerateGenericFunction(llvm::StringRef name) {
                        /*asm_label=*/{});
 }
 
-clang::FunctionDecl *ClangASTGenerator::BuildFunction(
-    clang::DeclarationName name, clang::QualType function_qt,
-    llvm::StringRef asm_label, const clike::FunctionType *clike_fn) {
+clang::DeclContext *ClangASTGenerator::GetOrCreateExternCContext() {
   clang::ASTContext &ast = m_ast;
-  clang::DeclContext *dc = ast.getTranslationUnitDecl();
+  if (!m_extern_c_decl) {
+    m_extern_c_decl = clang::LinkageSpecDecl::Create(
+        ast, ast.getTranslationUnitDecl(), clang::SourceLocation(),
+        clang::SourceLocation(), clang::LinkageSpecLanguageIDs::C,
+        /*HasBraces=*/true);
+    ast.getTranslationUnitDecl()->addDecl(m_extern_c_decl);
+  }
+  return m_extern_c_decl;
+}
+
+clang::FunctionDecl *
+ClangASTGenerator::BuildFunction(clang::DeclarationName name,
+                                 clang::QualType function_qt,
+                                 llvm::StringRef asm_label, bool is_extern_c,
+                                 const clike::FunctionType *clike_fn) {
+  clang::ASTContext &ast = m_ast;
+  clang::DeclContext *dc =
+      is_extern_c ? GetOrCreateExternCContext() : ast.getTranslationUnitDecl();
   auto *fd =
       clang::FunctionDecl::CreateDeserialized(ast, clang::GlobalDeclID());
   fd->setDeclContext(dc);
