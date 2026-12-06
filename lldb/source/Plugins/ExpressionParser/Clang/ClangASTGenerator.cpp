@@ -17,6 +17,7 @@
 #include "Plugins/TypeSystem/Clike/C/EnumType.h"
 #include "Plugins/TypeSystem/Clike/C/FunctionType.h"
 #include "Plugins/TypeSystem/Clike/C/PointerType.h"
+#include "Plugins/TypeSystem/Clike/C/PtrAuthType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
 #include "Plugins/TypeSystem/Clike/Context.h"
 #include "Plugins/TypeSystem/Clike/Cpp/ClassType.h"
@@ -980,6 +981,26 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
         underlying.addConst();
       if (cv->IsVolatile())
         underlying.addVolatile();
+      result = underlying;
+    }
+  } else if (auto *pa = llvm::dyn_cast<ct::PtrAuthType>(clike_type)) {
+    // A `__ptrauth`-qualified pointer. Generate the underlying (signed) type
+    // and re-attach a matching clang PointerAuthQualifier so that clang's
+    // codegen authenticates the loaded pointer before dereferencing/calling it
+    // (using SignAndAuth, the mode clang applies to a source `__ptrauth`
+    // attribute). Without this the sugar would fall through to GenerateBuiltin
+    // and collapse to a plain pointer-sized integer, so e.g. calling a
+    // `__ptrauth`-signed function pointer would fail with "called object type
+    // 'unsigned long long' is not a function or function pointer".
+    clang::QualType underlying = GenerateType(ts, pa->GetUnderlyingType());
+    if (!underlying.isNull() && !underlying.getPointerAuth()) {
+      clang::PointerAuthQualifier qual = clang::PointerAuthQualifier::Create(
+          pa->GetKey(), pa->IsAddressDiscriminated(),
+          pa->GetExtraDiscriminator(),
+          clang::PointerAuthenticationMode::SignAndAuth,
+          /*IsIsaPointer=*/false, /*AuthenticatesNullValues=*/false);
+      result = ast.getPointerAuthType(underlying, qual);
+    } else {
       result = underlying;
     }
   } else if (auto *elab = llvm::dyn_cast<ct::ElaboratedType>(clike_type)) {
