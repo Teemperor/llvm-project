@@ -285,13 +285,15 @@ private:
   clike::ObjCInterfaceType *GetModuleObjCInterface(llvm::StringRef class_name,
                                                    TypeSystemClike *&ts);
 
-  /// Generate \p rec, named \p name, as a class-template specialization.
-  /// Returns a null type if \p rec isn't a template instantiation.
+  /// Generate \p rec, named \p name (\p full_name when qualified), as a
+  /// class-template specialization. Returns a null type if \p rec isn't a
+  /// template instantiation.
   clang::QualType GenerateTemplateSpecialization(TypeSystemClike &ts,
                                                  clike::RecordType &rec,
                                                  clang::TagTypeKind kind,
                                                  clang::DeclContext *decl_ctx,
-                                                 llvm::StringRef name);
+                                                 llvm::StringRef name,
+                                                 llvm::StringRef full_name);
 
   /// Build a ClassTemplateSpecializationDecl, with a synthesized
   /// ClassTemplateDecl, for the template instantiation \p rec so a template-id
@@ -300,6 +302,14 @@ private:
   clang::CXXRecordDecl *BuildClassTemplateSpecializationDecl(
       TypeSystemClike &ts, clike::RecordType &rec, clang::TagTypeKind kind,
       clang::DeclContext *decl_ctx, llvm::StringRef base_name);
+
+  /// With `target.import-std-module`, take \p rec's specialization from the
+  /// loaded std module, which has the bodies of inline member functions that
+  /// have no symbols in the target. Returns null if unavailable.
+  clang::CXXRecordDecl *
+  TryGetStdModuleSpecialization(TypeSystemClike &ts, clike::RecordType &rec,
+                                llvm::StringRef qualified_name,
+                                llvm::StringRef base_name);
 
   /// Complete any record type embedded by value in \p qt (the type itself, or
   /// an array element) so it can be used as a base/field.
