@@ -7,6 +7,7 @@ from lldbsuite.test import lldbutil
 @requireExpressionEvaluation
 class TestCase(TestBase):
     @expectedFailureAll(oslist=["windows"], bugnumber="llvm.org/pr24764")
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         self.build()
         lldbutil.run_to_source_breakpoint(

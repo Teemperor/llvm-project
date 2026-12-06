@@ -11,6 +11,7 @@ import lldbsuite.test.lldbutil as lldbutil
 
 @requireExpressionEvaluation
 class CppUnionStaticMembersTestCase(TestBase):
+    @add_test_categories(["typesystem-clike"])
     def test_print_union(self):
         """Tests that frame variable and expr work
         for union with static data members"""
@@ -34,6 +35,7 @@ class CppUnionStaticMembersTestCase(TestBase):
             result_children=[ValueCheck(name="val", value="137")],
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test_expr_union_static_members(self):
         """Tests that frame variable and expr work
         for union static data members"""
@@ -53,6 +55,7 @@ class CppUnionStaticMembersTestCase(TestBase):
     @expectedFailureAll(
         bugnumber="llvm.org/pr149498", oslist=["windows"], debug_info="pdb"
     )
+    @add_test_categories(["typesystem-clike"])
     def test_union_in_anon_namespace(self):
         """Tests that frame variable and expr work
         for union static data members in anonymous

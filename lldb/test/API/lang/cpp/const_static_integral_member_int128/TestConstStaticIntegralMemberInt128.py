@@ -14,11 +14,25 @@ class TestCase(TestBase):
     # int128 is not available on 32-bit ARM.
     @skipIf(archs=["arm$"])
     @expectedFailureAll(debug_info=["pdb"], bugnumber="llvm.org/pr149498")
+    @add_test_categories(["typesystem-clike"])
     def test_int128(self):
         self.build()
         lldbutil.run_to_source_breakpoint(
             self, "// break here", lldb.SBFileSpec("main.cpp")
         )
+
+        if self.is_clike_typesystem_enabled():
+            self.expect_expr(
+                "A::int128_max", result_value="170141183460469231731687303715884105727"
+            )
+            self.expect_expr(
+                "A::uint128_max", result_value="340282366920938463463374607431768211455"
+            )
+            self.expect_expr(
+                "A::int128_min", result_value="-170141183460469231731687303715884105728"
+            )
+            self.expect_expr("A::uint128_min", result_value="0")
+            return
 
         # Try to use the (u)int128_t data members which are not supported at
         # the moment. Just verify that LLDB doesn't report an incorrect value
