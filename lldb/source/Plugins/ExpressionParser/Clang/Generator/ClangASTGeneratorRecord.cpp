@@ -34,9 +34,33 @@
 using namespace lldb_private;
 namespace ct = clike;
 
+clang::QualType ClangASTGenerator::GenerateTemplateSpecialization(
+    TypeSystemClike &ts, ct::RecordType &rec, clang::TagTypeKind kind,
+    clang::DeclContext *decl_ctx, llvm::StringRef name) {
+  ts.GetCompilerType(&rec).GetCompleteType();
+  if (!rec.IsTemplateInstantiation())
+    return {};
+  llvm::StringRef base_name = name.substr(0, name.find('<'));
+  clang::CXXRecordDecl *spec =
+      BuildClassTemplateSpecializationDecl(ts, rec, kind, decl_ctx, base_name);
+  if (!spec)
+    return {};
+  clang::QualType result = m_ast.getCanonicalTagType(spec);
+  auto info = std::make_unique<RecordInfo>();
+  info->ts = &ts;
+  info->clike_record = &rec;
+  info->clang_decl = spec;
+  m_records[spec] = std::move(info);
+  m_generated[&rec] = result.getAsOpaquePtr();
+  m_reverse[result.getAsOpaquePtr()] = &rec;
+  m_type_owner[&rec] = &ts;
+  return result;
+}
+
 clang::QualType
 ClangASTGenerator::GenerateRecordType(TypeSystemClike &ts, ct::RecordType &rec,
-                                      clang::DeclContext *decl_ctx) {
+                                      clang::DeclContext *decl_ctx,
+                                      bool build_template_spec) {
   clang::ASTContext &ast = m_ast;
   clang::QualType result;
   // Records are created as forward declarations and completed on demand (see
@@ -45,9 +69,23 @@ ClangASTGenerator::GenerateRecordType(TypeSystemClike &ts, ct::RecordType &rec,
       rec.IsUnion() ? clang::TagTypeKind::Union
                     : (rec.IsClassKeyword() ? clang::TagTypeKind::Class
                                             : clang::TagTypeKind::Struct);
+  // A class-template instantiation becomes a ClassTemplateSpecializationDecl so
+  // template-ids like `TestObj<int>` resolve. That requires completing the
+  // record, so only try if its own name component is a template-id. The
+  // qualified name keeps the `<...>` even with -gsimple-template-names.
   llvm::StringRef name = unqualifiedName(rec);
   // Unnamed records get no full name so they are never unified by name.
   std::string full_name = rec.IsUnnamed() ? std::string() : rec.GetName();
+  llvm::StringRef last_component = full_name;
+  if (size_t scope = full_name.rfind("::"); scope != llvm::StringRef::npos)
+    last_component = last_component.substr(scope + 2);
+  if (build_template_spec &&
+      (name.contains('<') || last_component.contains('<'))) {
+    clang::QualType spec =
+        GenerateTemplateSpecialization(ts, rec, kind, decl_ctx, name);
+    if (!spec.isNull())
+      return spec;
+  }
   // Unify named records by qualified name, see m_records_by_name.
   if (!full_name.empty()) {
     auto by_name = m_records_by_name.find(full_name);
