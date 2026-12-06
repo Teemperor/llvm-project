@@ -10,6 +10,7 @@ from lldbsuite.test import lldbutil
 
 
 class FoundationTestCaseNSArray(TestBase):
+    @add_test_categories(["typesystem-clike"])
     def test_NSArray_expr_commands(self):
         """Test expression commands for NSArray."""
         self.build()
