@@ -50,6 +50,18 @@ public:
   static llvm::Expected<lldb::TypeSystemSP> Create(llvm::StringRef name,
                                                    llvm::Triple triple);
 
+  /// The target namespaces of the `using namespace` directives lexically in
+  /// scope at \p block (innermost first). Used by the expression evaluator so
+  /// an unqualified name is resolved through an active using-directive. Empty
+  /// unless this type system was populated from DWARF.
+  std::vector<CompilerDeclContext> GetUsingDirectiveNamespaces(Block &block);
+
+  /// The `using` declarations lexically in scope at \p block (innermost
+  /// first), as pairs of the imported name and the namespace declaring it.
+  /// Empty unless this type system was populated from DWARF.
+  std::vector<std::pair<ConstString, CompilerDeclContext>>
+  GetUsingDeclarations(Block &block);
+
   /// Wrap one of our own Type nodes into a CompilerType owned by this system.
   CompilerType GetCompilerType(clike::Type *type);
   /// Constness of Type pointers is only a lock-scope safety net, so wrapping a
