@@ -12,6 +12,7 @@
 #include "Plugins/TypeSystem/Clike/C/ElaboratedType.h"
 #include "Plugins/TypeSystem/Clike/Context.h"
 #include "Plugins/TypeSystem/Clike/Cpp/Namespace.h"
+#include "Plugins/TypeSystem/Clike/ObjC/Interface.h"
 #include "Plugins/TypeSystem/Clike/RecordType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
@@ -107,7 +108,10 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
   clang::DeclContext *decl_ctx =
       GetDeclContextFor(ts, clike_type.GetDeclContext());
 
-  // A record registers the type it generates itself.
+  // Objective-C interfaces and records register the type they generate
+  // themselves.
+  if (auto *iface = llvm::dyn_cast<ct::ObjCInterfaceType>(&clike_type))
+    return GenerateObjCInterfaceType(ts, *iface, decl_ctx);
   if (auto *rec = llvm::dyn_cast<ct::RecordType>(&clike_type))
     return GenerateRecordType(ts, *rec, decl_ctx, build_template_spec);
 
@@ -118,6 +122,12 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
   } else if (auto *arr = llvm::dyn_cast<ct::ArrayType>(&clike_type)) {
     result = GenerateArrayType(ts, *arr);
   } else if (auto *td = llvm::dyn_cast<ct::TypedefType>(&clike_type)) {
+    // DWARF describes `id` as a typedef of `objc_object *`, but clang's ObjC
+    // semantics (implicit conversions, message sends) only apply to the builtin
+    // `id`. `Class` and `SEL` stay typedefs, as mapping them breaks
+    // reverse-mapping the `_cmd`/`self` locals.
+    if (m_ast.getLangOpts().ObjC && unqualifiedName(*td) == "id")
+      return m_ast.getObjCIdType();
     result = GenerateTypedefType(ts, *td, decl_ctx);
   } else if (auto *cv = llvm::dyn_cast<ct::CVQualifiedType>(&clike_type)) {
     result = GenerateCVQualifiedType(ts, *cv);
