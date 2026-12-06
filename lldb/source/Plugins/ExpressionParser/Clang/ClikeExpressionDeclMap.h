@@ -212,6 +212,12 @@ private:
   /// carries no FunctionCallLabel asm label of its own).
   void BindFunctionDeclToSymbol(clang::FunctionDecl *fd, const Symbol *symbol);
 
+  /// Generate a FunctionDecl for a function only declared in an imported Clang
+  /// module (e.g. `getpid` after `@import Darwin`) with its real signature,
+  /// bound to the callable symbol.
+  bool LookupModuleFunctions(ConstString name,
+                             llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
   /// Fallback for a data symbol without debug info: create a `void *&` VarDecl
   /// bound to the symbol's address. Mirrors
   /// ClangExpressionDeclMap::AddOneGenericVariable.
