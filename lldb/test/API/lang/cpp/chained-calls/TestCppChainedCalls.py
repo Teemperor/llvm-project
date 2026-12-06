@@ -6,6 +6,7 @@ from lldbsuite.test import lldbutil
 
 @requireExpressionEvaluation
 class TestCppChainedCalls(TestBase):
+    @add_test_categories(["typesystem-clike"])
     def test_with_run_command(self):
         self.build()
         lldbutil.run_to_source_breakpoint(
