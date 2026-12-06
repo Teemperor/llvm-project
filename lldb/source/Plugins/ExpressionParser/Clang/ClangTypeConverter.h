@@ -12,15 +12,23 @@
 #include "lldb/Symbol/CompilerType.h"
 
 #include "clang/AST/Type.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 
 namespace clang {
 class ASTContext;
+class ObjCInterfaceDecl;
+class ObjCMethodDecl;
 } // namespace clang
 
 namespace lldb_private {
 
 class ClangASTGenerator;
 class TypeSystemClike;
+
+namespace clike {
+class ObjCInterfaceType;
+} // namespace clike
 
 /// Maps a Clang type produced by a ClangASTGenerator back onto its
 /// clike origin, so an expression's result type can be expressed as a
@@ -41,7 +49,15 @@ public:
   /// \param generator the generator whose reverse map (Clang type ->
   /// clike type) is consulted; must outlive this converter.
   /// \param target the TypeSystemClike that owns every reconstructed type.
-  ClangTypeConverter(ClangASTGenerator &generator, TypeSystemClike &target);
+  /// \param source_ast the clang::ASTContext the converted types live in. It
+  /// defaults to the generator's own AST (the expression AST), used by the
+  /// result-type / persistent-decl paths. Pass a different context (e.g. the
+  /// ClangModulesDeclVendor's ASTContext) to reconstruct types that were
+  /// produced elsewhere: those are never in the generator's reverse map, so the
+  /// converter falls through to its reconstruction paths, which then query
+  /// layout/sugar from this (correct) context.
+  ClangTypeConverter(ClangASTGenerator &generator, TypeSystemClike &target,
+                     clang::ASTContext *source_ast = nullptr);
 
   /// Map \p qt (a Clang type) back to its clike origin. Returns an
   /// invalid CompilerType if the type can't be mapped.
@@ -95,9 +111,42 @@ private:
   /// recursively-mapped pointee/element.
   CompilerType ConvertDerived(clang::QualType qt);
 
+public:
+  /// Transport an Objective-C interface (`@interface`) that lives in \p m_ast
+  /// (e.g. the ClangModulesDeclVendor's ASTContext) into an equivalent
+  /// TypeSystemClike ObjCInterfaceType owned by the target. When \p complete is
+  /// set the interface is fully populated (superclass, ivars, and every
+  /// instance/class method + property accessor, with their real typedef'd
+  /// signatures -- unlike the ObjC runtime, which loses typedef names such as
+  /// `NSUInteger`); otherwise a name-only forward declaration is produced (used
+  /// for the classes a method signature merely refers to through a pointer).
+  /// Interfaces are cached by decl so a reference cycle terminates and the same
+  /// interface maps to a single cpp type.
+  CompilerType ConvertObjCInterface(const clang::ObjCInterfaceDecl *decl,
+                                    bool complete);
+
+private:
+  /// Populate the (already-created, registered) cpp interface \p iface_ct from
+  /// the complete module interface \p def: superclass, ivars, methods, and
+  /// property accessor methods.
+  void FillObjCInterface(const clang::ObjCInterfaceDecl *def,
+                         CompilerType iface_ct);
+
+  /// Add a single Objective-C method (from a module ObjCMethodDecl) to the cpp
+  /// interface being built, translating its return/parameter types.
+  void AddObjCMethod(clike::ObjCInterfaceType &iface,
+                     const clang::ObjCInterfaceDecl *def,
+                     const clang::ObjCMethodDecl *method);
+
   ClangASTGenerator &m_generator;
   TypeSystemClike &m_target;
   clang::ASTContext &m_ast;
+
+  /// Interfaces already created (forward or complete), keyed by definition (or
+  /// canonical) decl, so a reference cycle terminates and identity is stable.
+  llvm::DenseMap<const clang::ObjCInterfaceDecl *, CompilerType> m_objc_ifaces;
+  /// Interfaces already fully populated (a subset of m_objc_ifaces' keys).
+  llvm::DenseSet<const clang::ObjCInterfaceDecl *> m_objc_completed;
 };
 
 } // namespace lldb_private
