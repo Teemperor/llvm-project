@@ -163,6 +163,48 @@ void ClangUserExpression::ScanForObjCMethod(StackFrame *frame,
       if (is_class_method)
         m_in_static_method = true;
     }
+  } else if (fname.contains("_block_invoke")) {
+    ScanForObjCBlockCapturingSelf(frame, function_block);
+  }
+}
+
+/// A compiler-synthesized Apple block-invoke function (e.g.
+/// "__25-[IAmBlocky makeBlockPtr]_block_invoke"). Its DeclContext is a plain
+/// function, not an ObjCMethodDecl, but when the block captured the enclosing
+/// ObjC method's `self`, the compiler emits a synthetic local variable
+/// literally named "self" whose *declared* type is already the real captured
+/// pointer (an interface pointer for an instance method's block, or `Class`
+/// for a class method's block) -- see DW_AT_object_pointer on the block-invoke
+/// DIE, which points at this synthetic variable. Its location expression reads
+/// the field out of the block literal struct (the captured closure), so
+/// reading its value at runtime (see GetObjectPointer) yields the real object
+/// pointer, not the block literal's own address.
+///
+/// Only handle the instance-method case here: unlike the mangled-name case in
+/// ScanForObjCMethod, LookUpLldbObjCClass's class-method branch requires the
+/// *function* name to parse strictly as "+[Class sel]" to recover the class,
+/// which a block-invoke name doesn't -- so treating this as a static method
+/// would leave `$__lldb_objc_class` unresolved. The class-method-block case
+/// has no ivars to reach anyway; expressions that don't need `self` (the
+/// common case) already work today via the plain C-function wrapper path.
+void ClangUserExpression::ScanForObjCBlockCapturingSelf(StackFrame *frame,
+                                                        Block &function_block) {
+  lldb::VariableSP self_var = FindLiveVariable(function_block, frame, "self");
+  if (!self_var)
+    return;
+  Type *self_type = self_var->GetType();
+  if (!self_type)
+    return;
+  CompilerType self_clike_type = self_type->GetForwardCompilerType();
+  CompilerType pointee;
+  // A class method's block captures `self` typed exactly `Class` (a metaclass
+  // pointer, not a pointer to the interface) -- see the comment above. That
+  // case is intentionally excluded here (compare the pointer type's own name,
+  // not its pointee's, since `Class` desugars to a pointer to `objc_class`).
+  if (self_clike_type.IsPointerType(&pointee) && pointee &&
+      self_clike_type.GetTypeName() != ConstString("Class")) {
+    m_in_objectivec_method = true;
+    m_needs_object_ptr = true;
   }
 }
 
