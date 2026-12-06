@@ -2,6 +2,7 @@ add_lldb_unittest(TypeSystemClikeUnitTests
   BuilderTest.cpp
   BuiltinTypesTest.cpp
   ByteSizedTypeTest.cpp
+  ClangASTGeneratorOverlapTest.cpp
   ClangASTGeneratorTest.cpp
   ClangASTGeneratorTestUtils.cpp
   ClangTypeConverterTest.cpp
