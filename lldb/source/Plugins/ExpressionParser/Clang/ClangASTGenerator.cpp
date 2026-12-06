@@ -11,6 +11,7 @@
 #include "Plugins/ExpressionParser/Clang/ClangModulesDeclVendor.h"
 #include "Plugins/ExpressionParser/Clang/ClangPersistentVariables.h"
 #include "Plugins/ExpressionParser/Clang/ClangTypeConverter.h"
+#include "Plugins/ExpressionParser/Clang/CppModuleHandler.h"
 #include "Plugins/LanguageRuntime/ObjC/ObjCLanguageRuntime.h"
 #include "Plugins/TypeSystem/Clike/C/ArrayType.h"
 #include "Plugins/TypeSystem/Clike/C/BlockPointerType.h"
@@ -293,6 +294,26 @@ ClangASTGenerator::GetDeclContextForNamespace(const ct::Namespace *clike_ns) {
   clang::IdentifierInfo *ident = nullptr;
   if (!clike_ns->IsAnonymous())
     ident = &m_ast.Idents.get(clike_ns->GetName().GetName());
+
+  // A real C++ module (`@import std;`, see CxxModuleHandler/
+  // target.import-std-module) may have already materialized a namespace of
+  // this name directly into `parent` -- e.g. `std`, referenced both by a
+  // debug-info type (`std::vector<int>`) and by code the imported module
+  // itself defines. Reuse that namespace rather than create a second,
+  // unrelated NamespaceDecl of the same name: two independent decls make
+  // Sema report an unqualified reference to the name as ambiguous (see
+  // CppModuleHandler).
+  if (ident) {
+    if (clang::NamespaceDecl *existing =
+            CppModuleHandler::FindImportedNamespace(
+                parent, clike_ns->GetName().GetName())) {
+      clang::Decl::castToDeclContext(existing)->setHasExternalVisibleStorage(
+          true);
+      RegisterNamespace(clike_ns, existing);
+      m_namespace_decls[existing] = clike_ns;
+      return clang::Decl::castToDeclContext(existing);
+    }
+  }
 
   auto *nsd = clang::NamespaceDecl::Create(
       m_ast, parent, clike_ns->IsInline(), clang::SourceLocation(),
@@ -635,6 +656,136 @@ clang::QualType ClangASTGenerator::GenerateBuiltin(ct::Type *clike_type) {
   return {};
 }
 
+// The set of std templates for which pulling the module definition (with its
+// inline member-function bodies) is both useful and safe. Mirrors
+// CxxModuleHandler's m_supported_templates.
+static bool IsSupportedStdModuleTemplate(llvm::StringRef base_name) {
+  static constexpr llvm::StringLiteral kSupported[] = {
+      // containers
+      "array", "deque", "forward_list", "list", "queue", "stack", "vector",
+      // pointers
+      "shared_ptr", "unique_ptr", "weak_ptr",
+      // iterator
+      "move_iterator", "__wrap_iter",
+      // utility
+      "allocator", "pair", "default_delete"};
+  for (llvm::StringRef s : kSupported)
+    if (base_name == s)
+      return true;
+  return false;
+}
+
+clang::CXXRecordDecl *ClangASTGenerator::TryGetStdModuleSpecialization(
+    TypeSystemClike &ts, ct::RecordType *rec, llvm::StringRef qualified_name,
+    llvm::StringRef base_name) {
+  clang::ASTContext &ast = m_ast;
+
+  // Only meaningful when a C++ module was loaded for this parse (the parser
+  // turned on Modules and installed the module's ASTReader as the priority
+  // external source -- see SetupImportStdModuleLangOpts / createASTReader).
+  if (!ast.getLangOpts().Modules)
+    return nullptr;
+
+  // Only std templates we explicitly support, and only names actually in the
+  // std namespace (`std::unique_ptr<...>` / `std::__1::unique_ptr<...>`).
+  if (!IsSupportedStdModuleTemplate(base_name))
+    return nullptr;
+  if (!qualified_name.starts_with("std::"))
+    return nullptr;
+
+  // Find the module's `std` namespace by name lookup on the translation unit.
+  // Forcing a real lookup (not noload_lookup) lets the module's ASTReader
+  // deserialize `std` if it hasn't yet. This is the same reasoning as
+  // CppModuleHandler::FindImportedNamespace: safe here because the module's
+  // ASTReader is the priority external source, so the lookup is answered by it
+  // rather than reentering our own external-source callback.
+  clang::TranslationUnitDecl *tu = ast.getTranslationUnitDecl();
+  clang::NamespaceDecl *std_ns = nullptr;
+  {
+    clang::IdentifierInfo &ii = ast.Idents.get("std");
+    for (clang::NamedDecl *d : tu->lookup(clang::DeclarationName(&ii))) {
+      if (auto *ns = llvm::dyn_cast<clang::NamespaceDecl>(d)) {
+        std_ns = ns;
+        break;
+      }
+    }
+  }
+  if (!std_ns)
+    return nullptr;
+
+  // Look the bare template name up inside std (its primary context so an inline
+  // namespace like std::__1 is transparently searched).
+  clang::ClassTemplateDecl *class_template = nullptr;
+  {
+    clang::IdentifierInfo &ii = ast.Idents.get(base_name);
+    clang::DeclContext *std_ctx = std_ns->getPrimaryContext();
+    for (clang::NamedDecl *d : std_ctx->lookup(clang::DeclarationName(&ii))) {
+      if (auto *ctd = llvm::dyn_cast<clang::ClassTemplateDecl>(d)) {
+        class_template = ctd;
+        break;
+      }
+    }
+  }
+  if (!class_template)
+    return nullptr;
+
+  // Translate the modeled cpp template arguments into clang TemplateArguments,
+  // reusing the same conversions as BuildClassTemplateSpecializationDecl. Any
+  // argument kind we can't model makes us bail (the caller then synthesizes a
+  // debug-info record).
+  llvm::SmallVector<clang::TemplateArgument, 4> args;
+  for (uint32_t i = 0; i < rec->GetNumTemplateArguments(); ++i) {
+    const ct::TemplateArgument *arg = rec->GetTemplateArgumentAtIndex(i);
+    if (!arg)
+      return nullptr;
+    if (arg->kind == lldb::eTemplateArgumentKindType) {
+      if (!arg->type)
+        return nullptr;
+      clang::QualType arg_qt =
+          GenerateType(ts, &arg->type->Get(), /*build_template_spec=*/true);
+      if (arg_qt.isNull())
+        return nullptr;
+      args.push_back(clang::TemplateArgument(ast.getCanonicalType(arg_qt)));
+    } else if (arg->kind == lldb::eTemplateArgumentKindIntegral) {
+      if (!arg->type)
+        return nullptr;
+      clang::QualType arg_qt = GenerateType(ts, &arg->type->Get());
+      if (arg_qt.isNull() || !arg_qt->isIntegralOrEnumerationType())
+        return nullptr;
+      const bool is_signed =
+          arg->type->Get().GetEncoding() == lldb::eEncodingSint;
+      unsigned width = ast.getIntWidth(arg_qt);
+      llvm::APSInt value(llvm::APInt(width, arg->integral_value, is_signed),
+                         !is_signed);
+      args.push_back(clang::TemplateArgument(ast, value, arg_qt));
+    } else {
+      return nullptr;
+    }
+  }
+
+  // Reuse an existing specialization if the module already has one matching our
+  // arguments; otherwise create it against the module's class template so it
+  // instantiates from the module's (source-backed) pattern. Mirrors
+  // CxxModuleHandler::tryInstantiateStdTemplate.
+  llvm::FoldingSetInsertToken insert_pos;
+  clang::ClassTemplateSpecializationDecl *result =
+      class_template->findSpecialization(args, insert_pos);
+  if (result)
+    return result;
+
+  result = clang::ClassTemplateSpecializationDecl::Create(
+      ast, class_template->getTemplatedDecl()->getTagKind(),
+      class_template->getDeclContext(),
+      class_template->getTemplatedDecl()->getLocation(),
+      class_template->getLocation(), class_template, args,
+      /*StrictPackMatch=*/false,
+      /*PrevDecl=*/nullptr);
+  class_template->AddSpecialization(result, insert_pos);
+  if (class_template->isOutOfLine())
+    result->setLexicalDeclContext(class_template->getLexicalDeclContext());
+  return result;
+}
+
 clang::CXXRecordDecl *ClangASTGenerator::BuildClassTemplateSpecializationDecl(
     TypeSystemClike &ts, ct::RecordType *rec, clang::TagTypeKind kind,
     clang::DeclContext *decl_ctx, llvm::StringRef base_name) {
@@ -851,6 +1002,25 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
       ts.GetCompilerType(rec).GetCompleteType();
       if (rec->IsTemplateInstantiation()) {
         llvm::StringRef base_name = name.substr(0, name.find('<'));
+        // When `target.import-std-module` is on, prefer the std module's own
+        // specialization: it carries the member-function *definitions* (inline
+        // libc++ bodies) so calls like `(bool)s` codegen directly, instead of
+        // referencing an absent inline-function symbol. Falls through to the
+        // debug-info-synthesized record when no module is available.
+        if (clang::CXXRecordDecl *mod_spec =
+                TryGetStdModuleSpecialization(ts, rec, full_name, base_name)) {
+          result = ast.getCanonicalTagType(mod_spec);
+          // Do NOT register a RecordInfo/completion callback for a module decl:
+          // its definition comes from the module's ASTReader, not our
+          // PopulateRecord. Still record the cpp<->clang mapping so repeat
+          // lookups and MapClangTypeToClike round-trip.
+          m_generated[clike_type] = result.getAsOpaquePtr();
+          m_reverse[result.getAsOpaquePtr()] = clike_type;
+          m_type_owner[clike_type] = &ts;
+          if (!full_name.empty())
+            m_records_by_name[full_name] = result.getAsOpaquePtr();
+          return result;
+        }
         if (clang::CXXRecordDecl *spec = BuildClassTemplateSpecializationDecl(
                 ts, rec, kind, decl_ctx, base_name)) {
           result = ast.getCanonicalTagType(spec);
