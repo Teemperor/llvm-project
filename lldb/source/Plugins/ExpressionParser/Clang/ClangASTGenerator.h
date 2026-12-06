@@ -55,6 +55,7 @@ struct MemberFunction;
 class Namespace;
 class DeclarationContext;
 class FunctionType;
+struct ObjCMethod;
 } // namespace clike
 
 /// Synthesizes a Clang AST from TypeSystemClike types for LLDB's Clang-based
@@ -250,6 +251,13 @@ private:
   /// as ObjCIvarDecls rather than FieldDecls so clang uses the ObjC runtime
   /// layout; a C++ record layout mishandles runtime-offset bitfield ivars.
   void PopulateObjCInterface(clang::ObjCInterfaceDecl *iface_decl);
+
+  /// Add a single Objective-C method (\p method, owned by \p ts) to the
+  /// generated \p iface_decl as an ObjCMethodDecl, so the expression parser can
+  /// type-check and lower a message send. Mirrors
+  /// TypeSystemClang::AddMethodToObjCObjectType.
+  void AddObjCMethod(clang::ObjCInterfaceDecl *iface_decl, TypeSystemClike &ts,
+                     const clike::ObjCMethod &method);
 
   /// If \p rec is incomplete and its definition lives in another module of the
   /// target, rebind \p ts and \p rec to that definition and return true.
