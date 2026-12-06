@@ -10,6 +10,7 @@
 
 #include "ClangASTGeneratorInternal.h"
 #include "Plugins/TypeSystem/Clike/C/ArrayType.h"
+#include "Plugins/TypeSystem/Clike/C/BlockPointerType.h"
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
 #include "Plugins/TypeSystem/Clike/C/ComplexType.h"
 #include "Plugins/TypeSystem/Clike/C/EnumType.h"
@@ -123,6 +124,11 @@ clang::QualType ClangASTGenerator::GeneratePointerType(TypeSystemClike &ts,
   if (llvm::isa<ct::ObjCInterfaceType>(ptr.GetPointeeType()->Desugar()) &&
       pointee->isObjCObjectType())
     return ast.getObjCObjectPointerType(pointee);
+  // An Apple "blocks" pointer (`int (^)(int)`) wraps a function type but
+  // must be a real clang BlockPointerType so it stays callable and prints
+  // with `^` rather than `*`.
+  if (llvm::isa<ct::BlockPointerType>(ptr))
+    return ast.getBlockPointerType(pointee);
   return ast.getPointerType(pointee);
 }
 
