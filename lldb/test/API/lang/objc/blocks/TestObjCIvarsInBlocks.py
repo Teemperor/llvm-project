@@ -21,6 +21,7 @@ class TestObjCIvarsInBlocks(TestBase):
         archs=["i[3-6]86"],
         bugnumber="This test requires the 2.0 runtime, so it will fail on i386",
     )
+    @add_test_categories(["typesystem-clike"])
     def test_with_python_api(self):
         """Test printing the ivars of the self when captured in blocks"""
         self.build()
