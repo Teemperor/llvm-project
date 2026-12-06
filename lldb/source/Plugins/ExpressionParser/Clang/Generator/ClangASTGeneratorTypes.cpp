@@ -16,6 +16,7 @@
 #include "Plugins/TypeSystem/Clike/C/EnumType.h"
 #include "Plugins/TypeSystem/Clike/C/FunctionType.h"
 #include "Plugins/TypeSystem/Clike/C/PointerType.h"
+#include "Plugins/TypeSystem/Clike/C/PtrAuthType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
 #include "Plugins/TypeSystem/Clike/Cpp/ReferenceType.h"
 #include "Plugins/TypeSystem/Clike/ObjC/Interface.h"
@@ -191,6 +192,21 @@ ClangASTGenerator::GenerateCVQualifiedType(TypeSystemClike &ts,
   if (cv.IsVolatile())
     underlying.addVolatile();
   return underlying;
+}
+
+clang::QualType ClangASTGenerator::GeneratePtrAuthType(TypeSystemClike &ts,
+                                                       ct::PtrAuthType &pa) {
+  // Re-attach a PointerAuthQualifier (SignAndAuth, as for a source `__ptrauth`)
+  // so codegen authenticates the pointer before use. Otherwise the type
+  // collapses to an integer and e.g. calling a signed function pointer fails.
+  clang::QualType underlying = GenerateType(ts, pa.GetUnderlyingType());
+  if (underlying.isNull() || underlying.getPointerAuth())
+    return underlying;
+  clang::PointerAuthQualifier qual = clang::PointerAuthQualifier::Create(
+      pa.GetKey(), pa.IsAddressDiscriminated(), pa.GetExtraDiscriminator(),
+      clang::PointerAuthenticationMode::SignAndAuth,
+      /*IsIsaPointer=*/false, /*AuthenticatesNullValues=*/false);
+  return m_ast.getPointerAuthType(underlying, qual);
 }
 
 clang::QualType
