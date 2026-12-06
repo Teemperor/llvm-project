@@ -8,6 +8,7 @@
 
 #include "ClikeExpressionDeclMap.h"
 
+#include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
 #include "lldb/Core/Module.h"

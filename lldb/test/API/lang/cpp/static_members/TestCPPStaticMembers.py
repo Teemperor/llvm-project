@@ -10,6 +10,7 @@ from lldbsuite.test import lldbutil
 
 class TestCase(TestBase):
     @requireExpressionEvaluation
+    @add_test_categories(["typesystem-clike"])
     def test_access_from_main(self):
         self.build()
         lldbutil.run_to_source_breakpoint(
@@ -21,6 +22,7 @@ class TestCase(TestBase):
         self.expect_expr("my_a.s_c", result_type="int", result_value="3")
 
     @requireExpressionEvaluation
+    @add_test_categories(["typesystem-clike"])
     def test_access_from_member_function(self):
         self.build()
         lldbutil.run_to_source_breakpoint(
@@ -32,6 +34,7 @@ class TestCase(TestBase):
 
     # Currently lookups find variables that are in any scope.
     @expectedFailureAll()
+    @add_test_categories(["typesystem-clike"])
     def test_access_without_scope(self):
         self.build()
         self.createTestTarget()
@@ -42,6 +45,7 @@ class TestCase(TestBase):
         )
 
     @requireExpressionEvaluation
+    @add_test_categories(["typesystem-clike"])
     def test_no_crash_in_IR_arithmetic(self):
         """
         Test that LLDB doesn't crash on evaluating specific expression involving
@@ -73,6 +77,7 @@ class TestCase(TestBase):
         value = self.target().EvaluateExpression(expr)
         self.assertSuccess(value.GetError())
 
+    @add_test_categories(["typesystem-clike"])
     def test_IR_interpreter_can_handle_getelementptr_constants_args(self):
         self.build()
         lldbutil.run_to_source_breakpoint(

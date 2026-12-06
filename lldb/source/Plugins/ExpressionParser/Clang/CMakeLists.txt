@@ -32,6 +32,7 @@ add_lldb_library(lldbPluginExpressionParserClang
   IRDynamicChecks.cpp
   IRForTarget.cpp
   InjectPointerSigningFixups.cpp
+  Lookup/ClassContextLookup.cpp
   Lookup/ClikeExpressionDeclMap.cpp
   Lookup/FunctionLookup.cpp
   Lookup/Materialization.cpp
