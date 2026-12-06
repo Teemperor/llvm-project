@@ -46,6 +46,17 @@ public:
   /// Returns an error if language options cannot be derived for that target.
   static llvm::Expected<lldb::TypeSystemSP> Create(llvm::Triple triple);
 
+  /// The target namespaces of the `using namespace` directives lexically in
+  /// scope at \p block (innermost first). Empty unless this type system was
+  /// populated from DWARF.
+  std::vector<CompilerDeclContext> GetUsingDirectiveNamespaces(Block &block);
+
+  /// The `using` declarations lexically in scope at \p block (innermost
+  /// first), as pairs of the imported name and the namespace declaring it.
+  /// Empty unless this type system was populated from DWARF.
+  std::vector<std::pair<ConstString, CompilerDeclContext>>
+  GetUsingDeclarations(Block &block);
+
   /// Wrap one of our own Type nodes into a CompilerType owned by this system.
   CompilerType GetCompilerType(clike::Type *type);
   /// Constness of Type pointers is only a lock-scope safety net, so wrapping a
