@@ -12,6 +12,7 @@
 #include "ClangTypeConverter.h"
 
 #include "Plugins/Language/ObjC/ObjCLanguage.h"
+#include "Plugins/LanguageRuntime/ObjC/ObjCLanguageRuntime.h"
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
@@ -32,7 +33,6 @@
 #include "lldb/Symbol/Type.h"
 #include "lldb/Symbol/Variable.h"
 #include "lldb/Symbol/VariableList.h"
-#include "lldb/Target/Process.h"
 #include "lldb/Target/RegisterContext.h"
 #include "lldb/Target/StackFrame.h"
 #include "lldb/Target/Target.h"
@@ -1483,8 +1483,75 @@ bool ClikeExpressionDeclMap::LookupType(
     target->GetImages().FindTypes(nullptr, query, results);
   }
   lldb::TypeSP type_sp = results.GetFirstType();
-  if (!type_sp)
+  if (!type_sp) {
+    // No debug info at all defines this name (e.g. an Objective-C
+    // @implementation compiled with -g0, so it has no DWARF type in any
+    // module for FindTypes to find -- see TestObjCiVarIMP). Ask the ObjC
+    // runtime by class name as a last resort, building the interface's ivar
+    // list from its ClassDescriptor (mirrors
+    // TypeSystemClike::GetRuntimeCompletedObjCType, which does the same for a
+    // value whose *static* type is already known but incomplete; here there
+    // is no static type at all, only the bare name).
+    //
+    // Gate the runtime lookup so it never fires for a plain C++ identifier:
+    // ObjCLanguageRuntime::GetClassDescriptorFromClassName (called by
+    // CreateRuntimeObjCInterface) triggers a full class-list scan the first
+    // time it runs, which is itself a nested JIT'd expression evaluation --
+    // doing that for every non-ObjC identifier that merely lacks a debug-info
+    // type (e.g. a global C++ function looked up before its FunctionDecl is
+    // found) corrupted unrelated, concurrent expression-parser state
+    // (TestNamespaceLookup's `foo()` started resolving to the wrong candidate
+    // once this ran for it). Two things open the gate:
+    //   * The expression is compiled in Objective-C mode. This mirrors the
+    //     legacy ClangASTSource::FindDeclInObjCRuntime, which consults the
+    //     runtime DeclVendor whenever `getLangOpts().ObjC` is set and debug
+    //     info missed -- no symbol required. Needed for a system-framework
+    //     class like `NSString` whose `OBJC_CLASS_$_` symbol lives in a
+    //     framework that isn't loaded/searchable yet (see
+    //     TestObjCFromCppFramesWithoutDebugInfo).
+    //   * Otherwise, only when an `OBJC_CLASS_$_<name>` symbol actually exists
+    //     (cheap check), so a non-ObjC expression that happens to reference an
+    //     ObjC class by name still resolves it without paying the scan for
+    //     every identifier (see TestObjCiVarIMP).
+    bool objc_mode = m_ast_context && m_ast_context->getLangOpts().ObjC;
+    bool try_runtime = false;
+    if (!scope.IsValid()) {
+      if (objc_mode) {
+        try_runtime = true;
+      } else {
+        ConstString class_symbol(("OBJC_CLASS_$_" + name.GetStringRef()).str());
+        SymbolContextList sc_list;
+        target->GetImages().FindSymbolsWithNameAndType(
+            class_symbol, lldb::eSymbolTypeObjCClass, sc_list);
+        try_runtime = !sc_list.IsEmpty();
+      }
+    }
+    if (try_runtime) {
+      if (lldb::ProcessSP process_sp = target->GetProcessSP()) {
+        if (ObjCLanguageRuntime *runtime =
+                ObjCLanguageRuntime::Get(*process_sp)) {
+          if (TypeSystemClike *scratch = GetScratchClike(target)) {
+            CompilerType runtime_ct = scratch->CreateRuntimeObjCInterface(
+                name, *process_sp, *runtime);
+            if (runtime_ct) {
+              clang::QualType qt = GetGenerator().Generate(runtime_ct);
+              if (!qt.isNull()) {
+                if (const auto *obj_type = qt->getAs<clang::ObjCObjectType>()) {
+                  if (clang::ObjCInterfaceDecl *iface_decl =
+                          obj_type->getInterface()) {
+                    GetGenerator().CompleteObjCInterface(iface_decl);
+                    decls.push_back(iface_decl);
+                    return true;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
     return false;
+  }
   // Skip types that live in a JIT'd expression / utility-function module: those
   // are LLDB-internal artifacts (a previous expression's own structs, emitted
   // with debug info), not real program types. Surfacing one makes a later
