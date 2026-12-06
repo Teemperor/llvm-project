@@ -48,6 +48,7 @@ class TypedefType;
 class EnumType;
 class ArrayType;
 class ComplexType;
+class PtrAuthType;
 class RecordType;
 class ObjCInterfaceType;
 class Field;
@@ -215,6 +216,8 @@ private:
                                       clang::DeclContext *decl_ctx);
   clang::QualType GenerateCVQualifiedType(TypeSystemClike &ts,
                                           clike::CVQualifiedType *cv);
+  clang::QualType GeneratePtrAuthType(TypeSystemClike &ts,
+                                      clike::PtrAuthType *pa);
   clang::QualType GenerateEnumType(TypeSystemClike &ts, clike::EnumType *en,
                                    clang::DeclContext *decl_ctx);
   clang::QualType GenerateFunctionType(TypeSystemClike &ts,
