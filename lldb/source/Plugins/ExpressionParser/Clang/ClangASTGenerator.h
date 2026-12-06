@@ -48,6 +48,7 @@ class ComplexType;
 class RecordType;
 class Field;
 struct StaticDataMember;
+struct MemberFunction;
 class Namespace;
 class DeclarationContext;
 class FunctionType;
@@ -243,6 +244,15 @@ private:
   /// Complete a record's fields/bases from its clike description.
   void PopulateRecord(clang::RecordDecl *record_decl);
 
+  /// Delete \p decl's implicit copy constructor/assignment operator if it
+  /// declares a move constructor or move assignment operator (the cheap,
+  /// no-overload-resolution-needed rule from C++11 [class.copy]p7,p18 /
+  /// [class.copy.assign]p2). Called once a record's members are all in place,
+  /// so a *different* record that later embeds this one as a field/base gets
+  /// a correct answer from hasSimpleCopyConstructor() instead of tripping the
+  /// "not yet been computed by Sema" assert in DeclCXX.h.
+  void MarkImplicitCopyOpsDeletedByUserMove(clang::CXXRecordDecl *decl);
+
   /// If \p rec (owned by \p ts) is an incomplete record whose complete
   /// definition lives in a *different* module of the target, find that complete
   /// record and rebind \p ts / \p rec to it. Returns true if a cross-module
@@ -396,6 +406,8 @@ private:
                        bool &mark_no_unique_address);
   void AddStaticDataMember(TypeSystemClike &ts, clang::CXXRecordDecl *decl,
                            const clike::StaticDataMember &sm);
+  void AddMemberFunction(TypeSystemClike &ts, clang::CXXRecordDecl *decl,
+                         const clike::MemberFunction &mf);
 };
 
 } // namespace lldb_private
