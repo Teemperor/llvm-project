@@ -44,10 +44,14 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclarationName.h"
+#include "clang/Basic/OperatorKinds.h"
 #include "clang/Sema/ExternalSemaSource.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/Support/FormatVariadic.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 #include <algorithm>
 #include <functional>
@@ -263,6 +267,45 @@ bool ClikeExpressionDeclMap::FindExternalVisibleDecls(
     llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
   if (!m_ast_context)
     return false;
+
+  // An overloaded operator (`operator==`, `operator+`, ...) is looked up by a
+  // special DeclarationName that carries no identifier, so it never reaches the
+  // identifier-based path below. Resolve it to the matching free operator
+  // function(s) in the target so `a == b` / `operator==(a, b)` bind to them.
+  if (name.getNameKind() == clang::DeclarationName::CXXOperatorName) {
+    // Only genuine references from the expression (not the reconciliation
+    // lookups clang runs while we synthesize decls) should trigger the
+    // whole-module function search; see the note below.
+    if (IsGeneratingDecls())
+      return false;
+    // Placing a generated operator decl into its (external-visible) namespace
+    // makes clang reconcile the operator name there, routing an operator lookup
+    // back into this function; don't re-resolve while that is in flight.
+    if (m_resolving_operators)
+      return false;
+    // A self-contained utility function (lookups disabled, see the free-name
+    // path below) never uses an operator function from the target, so don't
+    // run the search for it. That search is not cheap: it matches every
+    // operator with this spelling in every module -- including every class's
+    // member operators -- and resolves each one, which on a large C++ program
+    // (debugging clang itself, say) takes over a second and hundreds of MiB.
+    // The Objective-C runtime compiles such a utility function the first time
+    // it is asked for a dynamic type, so `frame variable` would pay that too.
+    if (!m_lookups_enabled)
+      return false;
+    if (llvm::isa<clang::TranslationUnitDecl>(dc))
+      return LookupOperatorFunctions(dc, name, decls);
+    // A qualified operator reference (`A::operator<`): clang looks the operator
+    // name up directly in the namespace decl. Search the target for the
+    // operator and surface only the overloads that actually live in this
+    // namespace. The namespace decl may be one the generator created while
+    // placing a namespace-scoped type, so build its routing map on demand.
+    if (const auto *nsd = llvm::dyn_cast<clang::NamespaceDecl>(dc)) {
+      if (m_namespace_maps.count(nsd) || EnsureGeneratorNamespaceMap(nsd))
+        return LookupOperatorFunctions(dc, name, decls, nsd);
+    }
+    return false;
+  }
 
   clang::IdentifierInfo *ii = name.getAsIdentifierInfo();
   if (!ii)
@@ -746,6 +789,114 @@ bool ClikeExpressionDeclMap::LookupGlobalDataSymbol(
   // The decl is a reference type, so its value is the storage's address.
   entity->m_flags |= ClangExpressionVariable::EVTypeIsReference;
   return true;
+}
+
+bool ClikeExpressionDeclMap::LookupOperatorFunctions(
+    const clang::DeclContext *dc, clang::DeclarationName name,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls,
+    const clang::NamespaceDecl *scope_ns) {
+  Target *target = m_exe_ctx.GetTargetPtr();
+  if (!target)
+    return false;
+
+  // Guard against the reentrant operator lookup clang runs while we add a
+  // generated operator decl into its external-visible namespace below.
+  llvm::SaveAndRestore<bool> resolving(m_resolving_operators, true);
+
+  // The debug info / symbol table spells a free operator function as
+  // `operator<X>` (e.g. `operator==`), so reconstruct that spelling from the
+  // operator kind and search for it. A word-spelled operator (new/delete) needs
+  // a separating space (`operator new`), while symbol operators do not
+  // (`operator==`).
+  clang::OverloadedOperatorKind oo = name.getCXXOverloadedOperator();
+  const char *spelling = clang::getOperatorSpelling(oo);
+  if (!spelling)
+    return false;
+  llvm::StringRef spelling_ref(spelling);
+  const char *sep =
+      (!spelling_ref.empty() && llvm::isAlpha(spelling_ref.front())) ? " " : "";
+  ConstString search_name((llvm::Twine("operator") + sep + spelling_ref).str());
+
+  SymbolContextList sc_list;
+  ModuleFunctionSearchOptions options;
+  options.include_inlines = false;
+  options.include_symbols = true;
+  target->GetImages().FindFunctions(
+      search_name, lldb::eFunctionNameTypeFull | lldb::eFunctionNameTypeBase,
+      options, sc_list);
+
+  bool added = false;
+  for (const SymbolContext &sc : sc_list) {
+    Function *function = sc.function;
+    if (!function)
+      continue;
+    Type *func_type = function->GetType();
+    if (!func_type)
+      continue;
+    CompilerType func_clike_type = func_type->GetFullCompilerType();
+    if (!func_clike_type || !func_clike_type.GetTypeSystem<TypeSystemClike>())
+      continue;
+
+    // A qualified lookup (`A::operator<`) must only surface operators that
+    // actually live in the requested namespace; skip any operator declared
+    // elsewhere (including global scope).
+    clang::DeclContext *op_dc = GetOperatorDeclContext(function);
+    if (scope_ns && op_dc != static_cast<const clang::DeclContext *>(scope_ns))
+      continue;
+
+    // Build the asm label the JIT resolves the call through.
+    ConstString mangled = function->GetMangled().GetMangledName();
+    if (!mangled)
+      mangled = function->GetMangled().GetDemangledName();
+    lldb::user_id_t module_id =
+        sc.module_sp ? sc.module_sp->GetID() : LLDB_INVALID_UID;
+    std::string label =
+        FunctionCallLabel{/*discriminator=*/{}, module_id, function->GetID(),
+                          mangled.GetStringRef()}
+            .toString();
+
+    // Name the generated decl with the operator DeclarationName so operator
+    // syntax (`a == b`) and the explicit `operator==(a, b)` spelling both bind
+    // to it during overload resolution.
+    clang::FunctionDecl *fd =
+        GetGenerator().GenerateFunction(name, func_clike_type, label);
+    if (!fd)
+      continue;
+
+    // A namespace-scoped free operator (e.g. `A::operator<`) is found during
+    // operator-syntax overload resolution (`b < b` for an `A::B`) only through
+    // argument-dependent lookup, which searches the operands' associated
+    // namespaces -- here namespace `A`. Unqualified operator lookup alone
+    // (which is what a translation-unit-scoped decl would satisfy) does not
+    // find it, so place the generated decl in the clang NamespaceDecl matching
+    // the operator's own namespace. This both enables ADL and gives the decl
+    // the correct qualified/mangled name. A global operator stays at TU scope.
+    if (op_dc && op_dc != m_ast_context->getTranslationUnitDecl()) {
+      m_ast_context->getTranslationUnitDecl()->removeDecl(fd);
+      fd->setDeclContext(op_dc);
+      fd->setLexicalDeclContext(op_dc);
+      op_dc->addDecl(fd);
+    }
+    decls.push_back(fd);
+    added = true;
+  }
+  return added;
+}
+
+clang::DeclContext *
+ClikeExpressionDeclMap::GetOperatorDeclContext(Function *function) {
+  if (!function)
+    return nullptr;
+  CompilerDeclContext ctx = function->GetDeclContext();
+  if (!ctx || !llvm::isa_and_nonnull<TypeSystemClike>(ctx.GetTypeSystem()))
+    return nullptr;
+  // A free operator declared directly at global scope has no enclosing
+  // TypeSystemClike namespace; keep it at translation-unit scope.
+  const auto *clike_ns = llvm::dyn_cast_or_null<clike::Namespace>(
+      TypeSystemClike::GetDeclarationContext(ctx.GetOpaqueDeclContext()));
+  if (!clike_ns)
+    return nullptr;
+  return GetGenerator().GetDeclContextForNamespace(clike_ns);
 }
 
 void ClikeExpressionDeclMap::LookUpLldbClass(
