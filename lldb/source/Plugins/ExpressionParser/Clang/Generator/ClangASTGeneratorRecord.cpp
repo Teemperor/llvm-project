@@ -37,11 +37,28 @@ namespace ct = clike;
 
 clang::QualType ClangASTGenerator::GenerateTemplateSpecialization(
     TypeSystemClike &ts, ct::RecordType &rec, clang::TagTypeKind kind,
-    clang::DeclContext *decl_ctx, llvm::StringRef name) {
+    clang::DeclContext *decl_ctx, llvm::StringRef name,
+    llvm::StringRef full_name) {
   ts.GetCompilerType(&rec).GetCompleteType();
   if (!rec.IsTemplateInstantiation())
     return {};
   llvm::StringRef base_name = name.substr(0, name.find('<'));
+  // Prefer the std module's specialization, which has the inline member
+  // function bodies.
+  if (clang::CXXRecordDecl *mod_spec =
+          TryGetStdModuleSpecialization(ts, rec, full_name, base_name)) {
+    clang::QualType result = m_ast.getCanonicalTagType(mod_spec);
+    // Do NOT register a RecordInfo/completion callback for a module decl: its
+    // definition comes from the module's ASTReader, not our PopulateRecord.
+    // Still record the clike<->clang mapping so repeat lookups and
+    // MapClangTypeToClike round-trip.
+    m_generated[&rec] = result.getAsOpaquePtr();
+    m_reverse[result.getAsOpaquePtr()] = &rec;
+    m_type_owner[&rec] = &ts;
+    if (!full_name.empty())
+      m_records_by_name[full_name] = result.getAsOpaquePtr();
+    return result;
+  }
   clang::CXXRecordDecl *spec =
       BuildClassTemplateSpecializationDecl(ts, rec, kind, decl_ctx, base_name);
   if (!spec)
@@ -82,8 +99,8 @@ ClangASTGenerator::GenerateRecordType(TypeSystemClike &ts, ct::RecordType &rec,
     last_component = last_component.substr(scope + 2);
   if (build_template_spec &&
       (name.contains('<') || last_component.contains('<'))) {
-    clang::QualType spec =
-        GenerateTemplateSpecialization(ts, rec, kind, decl_ctx, name);
+    clang::QualType spec = GenerateTemplateSpecialization(
+        ts, rec, kind, decl_ctx, name, full_name);
     if (!spec.isNull())
       return spec;
   }
