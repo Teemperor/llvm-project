@@ -18,6 +18,7 @@ class NamespaceDefinitionsTestCase(TestBase):
         archs=["arm$", "aarch64"],
     )
     @expectedFailureAll(oslist=["windows"])
+    @add_test_categories(["typesystem-clike"])
     def test_expr(self):
         self.build()
         self.common_setup()
