@@ -2160,5 +2160,15 @@ lldb::addr_t ClikeExpressionDeclMap::GetSymbolAddress(ConstString name,
         return load_addr;
     }
   }
+  // Without a symbol table entry (e.g. stripped binary with a dSYM), ask the
+  // ObjC runtime, which can resolve ivar offset symbols from class metadata.
+  // Mirrors ClangExpressionDeclMap::GetSymbolAddress.
+  if (lldb::ProcessSP process_sp = m_exe_ctx.GetProcessSP()) {
+    if (ObjCLanguageRuntime *runtime = ObjCLanguageRuntime::Get(*process_sp)) {
+      lldb::addr_t runtime_addr = runtime->LookupRuntimeSymbol(name);
+      if (runtime_addr != LLDB_INVALID_ADDRESS)
+        return runtime_addr;
+    }
+  }
   return LLDB_INVALID_ADDRESS;
 }
