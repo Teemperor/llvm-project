@@ -55,6 +55,7 @@
 #include "clang/Basic/LangOptions.h"
 #include "clang/Basic/OperatorKinds.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Basic/Specifiers.h"
 #include "clang/Basic/TargetInfo.h"
 #include "clang/Basic/TargetOptions.h"
 #include "clang/Frontend/ASTConsumers.h"
@@ -2298,10 +2299,117 @@ void ClangASTGenerator::PopulateObjCInterface(
     iface_decl->addDecl(ivar);
   }
 
+  // Methods, added as ObjCMethodDecls so the expression parser can type-check
+  // and lower message sends (`[obj sel:arg]` / `[Class sel:arg]`). Mirrors
+  // TypeSystemClang::AddMethodToObjCObjectType. Methods are parsed lazily (like
+  // C++ member functions), so make sure they're available first.
+  ts->CompleteMemberFunctions(iface);
+  for (uint32_t i = 0; i < iface->GetNumObjCMethods(); ++i)
+    AddObjCMethod(iface_decl, *ts, *iface->GetObjCMethodAtIndex(i));
+
   // The members were added directly, so no external source is needed to
   // enumerate them.
   iface_decl->setHasExternalLexicalStorage(false);
   iface_decl->setHasExternalVisibleStorage(false);
+}
+
+void ClangASTGenerator::AddObjCMethod(clang::ObjCInterfaceDecl *iface_decl,
+                                      TypeSystemClike &ts,
+                                      const ct::ObjCMethod &method) {
+  clang::ASTContext &ast = m_ast;
+  llvm::StringRef full_name = method.name.GetName();
+
+  // The full name is `[+-][Class selector-part(s)]`; the selector starts after
+  // the first space.
+  size_t space = full_name.find(' ');
+  if (space == llvm::StringRef::npos)
+    return;
+  llvm::StringRef selector_str = full_name.substr(space + 1);
+  selector_str.consume_back("]");
+
+  // Split the selector into its identifier pieces, counting how many take an
+  // argument (`sel:`). A unary selector (`length`) has zero args.
+  llvm::SmallVector<const clang::IdentifierInfo *, 8> selector_idents;
+  unsigned num_selectors_with_args = 0;
+  llvm::StringRef rest = selector_str;
+  while (!rest.empty()) {
+    size_t colon = rest.find(':');
+    if (colon == llvm::StringRef::npos) {
+      selector_idents.push_back(&ast.Idents.get(rest));
+      break;
+    }
+    ++num_selectors_with_args;
+    selector_idents.push_back(&ast.Idents.get(rest.substr(0, colon)));
+    rest = rest.substr(colon + 1);
+  }
+  if (selector_idents.empty())
+    return;
+
+  clang::Selector sel = ast.Selectors.getSelector(
+      num_selectors_with_args ? selector_idents.size() : 0,
+      selector_idents.data());
+
+  // Build the (self/_cmd-stripped) function prototype for the return type and
+  // parameter types.
+  clang::QualType fn_qt = GenerateType(ts, &method.type.Get());
+  const auto *proto =
+      fn_qt.isNull() ? nullptr : fn_qt->getAs<clang::FunctionProtoType>();
+  if (!proto)
+    return;
+  if (proto->getNumParams() != num_selectors_with_args)
+    return; // Corrupt debug info; give up on this method.
+
+  const bool is_instance = !method.is_class_method;
+
+  // A related-result-type method returns `instancetype`, so a class-method send
+  // (`[NSURL URLWithString:...]`) types as the receiver class pointer rather
+  // than a bare `id` (whose dereference is unsized). The cpp method carries an
+  // `id` placeholder return; substitute `instancetype` and mark the decl.
+  clang::QualType return_type = method.returns_instancetype
+                                    ? ast.getObjCInstanceType()
+                                    : proto->getReturnType();
+
+  auto *method_decl =
+      clang::ObjCMethodDecl::CreateDeserialized(ast, clang::GlobalDeclID());
+  method_decl->setDeclName(sel);
+  method_decl->setReturnType(return_type);
+  method_decl->setDeclContext(iface_decl);
+  method_decl->setInstanceMethod(is_instance);
+  method_decl->setVariadic(method.is_variadic);
+  method_decl->setPropertyAccessor(false);
+  method_decl->setSynthesizedAccessorStub(false);
+  method_decl->setImplicit(true);
+  method_decl->setDefined(false);
+  method_decl->setDeclImplementation(clang::ObjCImplementationControl::None);
+  method_decl->setRelatedResultType(method.returns_instancetype);
+
+  const unsigned num_args = proto->getNumParams();
+  if (num_args > 0) {
+    llvm::SmallVector<clang::ParmVarDecl *, 8> params;
+    for (unsigned p = 0; p < num_args; ++p)
+      params.push_back(clang::ParmVarDecl::Create(
+          ast, method_decl, clang::SourceLocation(), clang::SourceLocation(),
+          /*Id=*/nullptr, proto->getParamType(p), /*TInfo=*/nullptr,
+          clang::SC_None, /*DefArg=*/nullptr));
+    method_decl->setMethodParams(ast, params, {});
+  }
+
+  if (method.is_direct) {
+    // Mirrors TypeSystemClang::AddMethodToObjCObjectType: mark the method
+    // `objc_direct` so the expression parser's message-send codegen emits a
+    // direct call to this implementation instead of an objc_msgSend dynamic
+    // dispatch. A direct method is never registered with the ObjC runtime, so
+    // dispatching it dynamically fails at runtime ("attempted to ... send it
+    // an unrecognized selector"). Sema normally synthesizes the method's
+    // implicit self/_cmd parameters while parsing; since there is no parsing
+    // Sema here, create them manually (createImplicitParams) so direct-call
+    // codegen (which reads them) doesn't crash.
+    method_decl->addAttr(
+        clang::ObjCDirectAttr::CreateImplicit(ast, clang::SourceLocation()));
+    method_decl->createImplicitParams(ast, iface_decl);
+  }
+
+  iface_decl->addDecl(method_decl);
 }
 
 bool ClangASTGenerator::CompleteObjCInterface(
