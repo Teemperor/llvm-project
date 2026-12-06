@@ -33,6 +33,19 @@ CompilerType ClangTypeConverter::Convert(clang::QualType qt) {
   if (qt.isNull())
     return {};
 
+  // We never generate AutoType/DeducedType nodes, so they aren't in the reverse
+  // map. Peel to the deduced type, which becomes the result type.
+  qt = Desugar(qt);
+  if (qt.isNull())
+    return {};
+
+  // typeof/decltype sugar isn't in the reverse map either. Map the underlying
+  // type and wrap it in display sugar that keeps the source spelling, like
+  // TypeSystemClang does for `decltype(i) j`.
+  if (llvm::isa<clang::TypeOfExprType, clang::TypeOfType, clang::DecltypeType>(
+          qt.getTypePtr()))
+    return ConvertTypeOf(qt);
+
   // Types we generated (including cv-qualified variants) map back directly.
   bool found = false;
   if (CompilerType mapped = ConvertViaReverseMap(qt, found); found)
@@ -73,6 +86,26 @@ CompilerType ClangTypeConverter::Convert(clang::QualType qt) {
   // e.g. the `T &` VarDecls we synthesize for locals or the result
   // synthesizer's pointer wrappers) aren't in the map. Reconstruct them.
   return ConvertDerived(qt);
+}
+
+CompilerType ClangTypeConverter::ConvertTypeOf(clang::QualType qt) {
+  CompilerType inner = Convert(qt.getCanonicalType());
+  if (!inner)
+    return {};
+  std::string spelling = qt.getAsString(m_ast.getPrintingPolicy());
+  if (spelling.empty())
+    return inner;
+  return clike::Builder(m_target).CreateElaboratedType(spelling, inner);
+}
+
+clang::QualType ClangTypeConverter::Desugar(clang::QualType qt) {
+  const auto *deduced = qt->getAs<clang::DeducedType>();
+  if (!deduced)
+    return qt;
+  if (deduced->getDeducedType().isNull())
+    return {};
+  return m_ast.getQualifiedType(deduced->getDeducedType(),
+                                qt.getLocalQualifiers());
 }
 
 CompilerType ClangTypeConverter::ConvertViaReverseMap(clang::QualType qt,
