@@ -10,6 +10,7 @@ class TestCase(TestBase):
     @expectedFailureAll(
         bugnumber="llvm.org/pr239769", oslist=["windows"], debug_info="dwarf"
     )
+    @add_test_categories(["typesystem-clike"])
     def test_constructors(self):
         self.build()
         lldbutil.run_to_source_breakpoint(
@@ -56,6 +57,7 @@ class TestCase(TestBase):
 
     @skipIfWindows  # Can't find operator new.
     @skipIfLinux  # Fails on some Linux systems with SIGABRT.
+    @add_test_categories(["typesystem-clike"])
     def test_constructors_new(self):
         self.build()
         lldbutil.run_to_source_breakpoint(
