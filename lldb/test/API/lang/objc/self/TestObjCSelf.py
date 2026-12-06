@@ -8,6 +8,7 @@ from lldbsuite.test import lldbutil
 
 
 class ObjCSelfTestCase(TestBase):
+    @add_test_categories(["typesystem-clike"])
     def test_with_run_command(self):
         """Test that the appropriate member variables are available when stopped in Objective-C class and instance methods"""
         self.build()

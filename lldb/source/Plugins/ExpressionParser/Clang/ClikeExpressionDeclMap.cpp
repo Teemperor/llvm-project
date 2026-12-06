@@ -11,6 +11,7 @@
 #include "ClangExpressionUtil.h"
 #include "ClangTypeConverter.h"
 
+#include "Plugins/Language/ObjC/ObjCLanguage.h"
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
@@ -392,6 +393,10 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     llvm::StringRef sname, llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
   if (sname == "$__lldb_class") {
     LookUpLldbClass(name, decls);
+    return !decls.empty();
+  }
+  if (sname == "$__lldb_objc_class") {
+    LookUpLldbObjCClass(name, decls);
     return !decls.empty();
   }
   if (sname == "$__lldb_local_vars") {
@@ -985,6 +990,99 @@ void ClikeExpressionDeclMap::LookUpLldbClass(
       ast, ast.getTranslationUnitDecl(), clang::SourceLocation(),
       clang::SourceLocation(), name.getAsIdentifierInfo(), ti);
   decls.push_back(td);
+}
+
+void ClikeExpressionDeclMap::LookUpLldbObjCClass(
+    clang::DeclarationName name,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  CompilerType class_clike_type;
+
+  // For a context-object evaluation, use the object's interface so the injected
+  // method's `self` has its type.
+  if (m_ctx_obj) {
+    // A computed rvalue has no live address to bind `self` to; refuse so the
+    // wrapper fails to compile rather than silently evaluating.
+    Status status;
+    lldb::ValueObjectSP ctx_obj_ptr = m_ctx_obj->AddressOf(status);
+    if (!ctx_obj_ptr || status.Fail())
+      return;
+    // The context object is the ObjC object itself; its type is the interface
+    // (or a pointer to it). Take the pointee when it is a pointer.
+    CompilerType ctx_type = m_ctx_obj->GetCompilerType();
+    class_clike_type =
+        ctx_type.IsPointerType(nullptr) ? ctx_type.GetPointeeType() : ctx_type;
+  } else {
+    StackFrame *frame = m_exe_ctx.GetFramePtr();
+    if (!frame)
+      return;
+
+    // In a class method `self` is a `Class`, so the interface can't be
+    // recovered from it. Look it up by the name in `+[Class sel]` instead,
+    // which also handles classes only known to the ObjC runtime.
+    SymbolContext sym_ctx =
+        frame->GetSymbolContext(lldb::eSymbolContextFunction);
+    llvm::StringRef fname = sym_ctx.function
+                                ? sym_ctx.function->GetName().GetStringRef()
+                                : llvm::StringRef();
+    std::optional<ObjCLanguage::ObjCMethodName> method_name =
+        ObjCLanguage::ObjCMethodName::Create(fname, /*strict=*/true);
+    if (method_name && method_name->IsClassMethod()) {
+      llvm::StringRef class_name = method_name->GetClassName();
+      if (class_name.empty())
+        return;
+      llvm::SmallVector<clang::NamedDecl *, 1> type_decls;
+      if (!LookupType(m_ast_context->getTranslationUnitDecl(),
+                      ConstString(class_name), /*module=*/nullptr,
+                      CompilerDeclContext(), type_decls))
+        return;
+      for (clang::NamedDecl *type_decl : type_decls) {
+        if (auto *iface_decl =
+                llvm::dyn_cast<clang::ObjCInterfaceDecl>(type_decl)) {
+          decls.push_back(iface_decl);
+          return;
+        }
+      }
+      return;
+    }
+
+    // In an instance method the interface is the pointee of `self`, so
+    // unqualified ivar names resolve as accesses on `self`.
+    VariableListSP vars = frame->GetInScopeVariableList(true);
+    VariableSP self_var =
+        vars ? vars->FindVariable(ConstString("self")) : VariableSP();
+    if (!self_var)
+      return;
+    Type *self_type = self_var->GetType();
+    if (!self_type)
+      return;
+
+    CompilerType self_clike_type = self_type->GetForwardCompilerType();
+    // `self` is a pointer to the interface (an ObjC object pointer); the class
+    // is its pointee.
+    class_clike_type = self_clike_type.GetPointeeType();
+  }
+  if (!class_clike_type || !class_clike_type.GetTypeSystem<TypeSystemClike>())
+    return;
+
+  clang::QualType class_qt = GetGenerator().Generate(class_clike_type);
+  if (class_qt.isNull())
+    return;
+
+  // The generated type for an ObjCInterfaceType is an ObjCInterfaceType (an
+  // ObjCObjectType); pull out its ObjCInterfaceDecl and make its ivars
+  // available for unqualified lookup through `self`.
+  clang::ObjCInterfaceDecl *iface_decl = nullptr;
+  if (const auto *obj_type = class_qt->getAs<clang::ObjCObjectType>())
+    iface_decl = obj_type->getInterface();
+  if (!iface_decl)
+    return;
+  GetGenerator().CompleteObjCInterface(iface_decl);
+
+  // Hand clang the real interface decl as the answer for `$__lldb_objc_class`.
+  // The wrapper declares `@interface $__lldb_objc_class (...)`; clang tolerates
+  // the returned interface carrying its true name (e.g. `A`), mirroring the
+  // legacy NameSearchContext::AddTypeDecl ObjC path.
+  decls.push_back(iface_decl);
 }
 
 bool ClikeExpressionDeclMap::LookupLocalVariable(
