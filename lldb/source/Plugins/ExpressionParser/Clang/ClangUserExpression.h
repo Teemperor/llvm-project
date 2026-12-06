@@ -217,6 +217,7 @@ private:
   void ScanForCPlusPlusMethod(StackFrame *frame, Block &function_block);
   void ScanForObjCMethod(StackFrame *frame, const SymbolContext &sym_ctx,
                          Block &function_block);
+  void ScanForObjCBlockCapturingSelf(StackFrame *frame, Block &function_block);
 
   bool AddArguments(ExecutionContext &exe_ctx, std::vector<lldb::addr_t> &args,
                     lldb::addr_t struct_address,
