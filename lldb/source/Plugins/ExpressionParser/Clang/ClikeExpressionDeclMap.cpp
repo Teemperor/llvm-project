@@ -43,6 +43,7 @@
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
+#include "clang/AST/DeclObjC.h"
 #include "clang/AST/DeclarationName.h"
 #include "clang/Basic/OperatorKinds.h"
 #include "clang/Sema/ExternalSemaSource.h"
@@ -87,6 +88,9 @@ public:
 
   void CompleteType(clang::TagDecl *tag_decl) override {
     m_map.CompleteType(tag_decl);
+  }
+  void CompleteType(clang::ObjCInterfaceDecl *iface_decl) override {
+    m_map.CompleteType(iface_decl);
   }
 
   bool layoutRecordType(
@@ -234,6 +238,12 @@ void ClikeExpressionDeclMap::CompleteType(clang::TagDecl *tag_decl) {
     GetGenerator().CompleteRecord(tag_decl);
 }
 
+void ClikeExpressionDeclMap::CompleteType(
+    clang::ObjCInterfaceDecl *iface_decl) {
+  if (m_ast_context)
+    GetGenerator().CompleteObjCInterface(iface_decl);
+}
+
 bool ClikeExpressionDeclMap::LayoutRecordType(
     const clang::RecordDecl *record, uint64_t &size, uint64_t &alignment,
     llvm::DenseMap<const clang::FieldDecl *, uint64_t> &field_offsets,
@@ -332,6 +342,21 @@ bool ClikeExpressionDeclMap::FindExternalVisibleDecls(
   // it has to reconcile that entry against the literally-named record already
   // sitting there.
   if (sname.contains('<'))
+    return false;
+
+  // When compiling Objective-C, clang provides id/Class/SEL/Protocol
+  // intrinsically. Never answer a lookup for these reserved names -- from the
+  // debug info, from a namespace, or (importantly) from the synthetic
+  // `$__lldb_local_vars` namespace a same-named local variable is injected
+  // into (`using $__lldb_local_vars::id;`). Answering from any of those would
+  // either make the reference ambiguous or let a local variable shadow the
+  // builtin type, breaking `id`/`Class` as type-ids in the expression. Let
+  // clang use its builtin instead. This mirrors ClangASTSource::IgnoreName's
+  // unconditional (namespace-independent) suppression. (In non-ObjC code
+  // these are ordinary identifiers, so only suppress them in ObjC mode.)
+  if (m_ast_context->getLangOpts().ObjC &&
+      (sname == "id" || sname == "Class" || sname == "SEL" ||
+       sname == "Protocol"))
     return false;
 
   // Never resolve a name whose resolution is already in flight. Placing a
@@ -474,6 +499,7 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     // leaving both visible and making a later matching call ambiguous.
     if (!m_lookups_enabled)
       return false;
+    // (id/Class/SEL/Protocol are already suppressed above.)
     // Skip the whole-module function search while we are synthesizing decls:
     // adding a named decl to the (external-visible) TU makes clang look that
     // name up here, but those are internal reconciliation lookups, not
@@ -1396,6 +1422,17 @@ bool ClikeExpressionDeclMap::LookupType(
       GetGenerator().CompleteRecord(record);
     decls.push_back(tag);
     return true;
+  }
+  // An Objective-C class (`@interface Foo`) is an ObjCObjectType, not a
+  // TagType. Surface its ObjCInterfaceDecl so a bare `Foo` names the class --
+  // needed for a class message send (`[Foo sel:...]`) and for casting. Complete
+  // it so its methods/ivars are available.
+  if (const auto *obj_type = qt->getAs<clang::ObjCObjectType>()) {
+    if (clang::ObjCInterfaceDecl *iface_decl = obj_type->getInterface()) {
+      GetGenerator().CompleteObjCInterface(iface_decl);
+      decls.push_back(iface_decl);
+      return true;
+    }
   }
   return false;
 }
