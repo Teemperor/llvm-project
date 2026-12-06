@@ -8,8 +8,11 @@
 
 #include "ClikeExpressionDeclMap.h"
 
+#include "ClangExpressionUtil.h"
 #include "ClangTypeConverter.h"
 
+#include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
+#include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
 #include "lldb/Core/Mangled.h"
@@ -37,6 +40,7 @@
 #include "lldb/ValueObject/ValueObjectVariable.h"
 
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclarationName.h"
@@ -112,9 +116,11 @@ private:
 ClikeExpressionDeclMap::ClikeExpressionDeclMap(
     bool keep_result_in_memory,
     Materializer::PersistentVariableDelegate *result_delegate,
-    const lldb::TargetSP &target)
-    : m_target(target), m_result_delegate(result_delegate),
-      m_keep_result_in_memory(keep_result_in_memory) {}
+    const lldb::TargetSP &target, ValueObject *ctx_obj,
+    bool ignore_context_qualifiers)
+    : m_target(target), m_ctx_obj(ctx_obj), m_result_delegate(result_delegate),
+      m_keep_result_in_memory(keep_result_in_memory),
+      m_ignore_context_qualifiers(ignore_context_qualifiers) {}
 
 ClikeExpressionDeclMap::~ClikeExpressionDeclMap() {
   // The parser ID is this object's address, so parser vars left behind on the
@@ -278,7 +284,7 @@ bool ClikeExpressionDeclMap::FindExternalVisibleDecls(
     return FindVisibleDeclsInRecord(rd, name, sname, decls);
 
   if (llvm::isa<clang::TranslationUnitDecl>(dc))
-    return FindVisibleDeclsInTranslationUnit(dc, sname, decls);
+    return FindVisibleDeclsInTranslationUnit(dc, name, sname, decls);
   return false;
 }
 
@@ -322,8 +328,12 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInRecord(
 }
 
 bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
-    const clang::DeclContext *dc, llvm::StringRef sname,
-    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+    const clang::DeclContext *dc, clang::DeclarationName name,
+    llvm::StringRef sname, llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  if (sname == "$__lldb_class") {
+    LookUpLldbClass(name, decls);
+    return !decls.empty();
+  }
   if (sname == "$__lldb_local_vars") {
     CreateLocalVarsNamespace(dc, decls);
     return !decls.empty();
@@ -364,18 +374,20 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     // parser runs (outside generation) and still resolve.
     if (IsGeneratingDecls())
       return false;
-    // A bare name at TU scope can refer to a local variable in the current
-    // frame even when local variables are not injected as members of the
-    // synthetic `$__lldb_local_vars` namespace (i.e. when the
-    // `target.experimental.inject-local-vars` setting is off). This mirrors
-    // ClangExpressionDeclMap, which always performs a local-variable lookup
-    // for unqualified names before falling back to globals.
-    if (LookupLocalVariable(dc, ConstString(sname), decls))
+    // Look up frame locals even when they aren't injected into
+    // `$__lldb_local_vars`, like ClangExpressionDeclMap. A context-object
+    // evaluation is scoped to the object, so locals must not shadow its members
+    // there.
+    if (!m_ctx_obj && LookupLocalVariable(dc, ConstString(sname), decls))
       return true;
     // Unqualified name: first honor the frame's enclosing namespace scope
     // (an expression in `A::B::f` should see names in `A::B`, then `A`), then
     // fall through to a global-scope search.
     if (LookupInFrameNamespaces(dc, ConstString(sname), decls))
+      return true;
+    // Static data members of the frame's class (e.g. `s_a` for `A::s_a`) are
+    // rejected by the global search below, so resolve them here.
+    if (LookupInFrameClass(dc, ConstString(sname), decls))
       return true;
     // A name at file scope can refer to a global variable or a function.
     // Prefer the variable (an object shadows a function of the same name in
@@ -408,66 +420,6 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
       found = LookupGlobalDataSymbol(dc, ConstString(sname), decls);
     return found;
   }
-  return false;
-}
-
-bool ClikeExpressionDeclMap::LookupLocalVariable(
-    const clang::DeclContext *dc, ConstString name,
-    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
-  Log *log = GetLog(LLDBLog::Expressions);
-  StackFrame *frame = m_exe_ctx.GetFramePtr();
-  if (!frame)
-    return false;
-
-  VariableListSP vars = frame->GetInScopeVariableList(true);
-  if (!vars)
-    return false;
-
-  for (size_t i = 0, e = vars->GetSize(); i != e; ++i) {
-    VariableSP var = vars->GetVariableAtIndex(i);
-    if (!var || var->GetName() != name)
-      continue;
-
-    Type *var_type = var->GetType();
-    if (!var_type)
-      return false;
-    CompilerType var_clike_type = var_type->GetFullCompilerType();
-    if (!var_clike_type)
-      return false;
-
-    clang::QualType qt = GetGenerator().Generate(var_clike_type);
-    if (qt.isNull()) {
-      LLDB_LOG(log, "ClikeEDM: couldn't generate a parser type for {0}", name);
-      return false;
-    }
-
-    // Locals are represented by a reference to their storage (matching the
-    // legacy Clang path), unless the variable is itself a reference.
-    clang::QualType var_qt =
-        qt->isReferenceType() ? qt : m_ast_context->getLValueReferenceType(qt);
-
-    auto *vd = clang::VarDecl::Create(
-        *m_ast_context, const_cast<clang::DeclContext *>(dc),
-        clang::SourceLocation(), clang::SourceLocation(),
-        name.GetCString() ? &m_ast_context->Idents.get(name.GetStringRef())
-                          : nullptr,
-        var_qt, nullptr, clang::SC_Static);
-    decls.push_back(vd);
-
-    ValueObjectSP valobj = ValueObjectVariable::Create(frame, var);
-    auto *entity = new ClangExpressionVariable(valobj);
-    m_found_entities.AddNewlyConstructedVariable(entity);
-    entity->EnableParserVars(GetParserID());
-    ClangExpressionVariable::ParserVars *pv =
-        entity->GetParserVars(GetParserID());
-    pv->m_named_decl = vd;
-    pv->m_llvm_value = nullptr;
-    pv->m_lldb_var = var;
-    if (var_qt->isReferenceType())
-      entity->m_flags |= ClangExpressionVariable::EVTypeIsReference;
-    return true;
-  }
-
   return false;
 }
 
@@ -719,6 +671,263 @@ bool ClikeExpressionDeclMap::LookupGlobalDataSymbol(
   // The decl is a reference type, so its value is the storage's address.
   entity->m_flags |= ClangExpressionVariable::EVTypeIsReference;
   return true;
+}
+
+/// The type of the object an expression is evaluated against: the context
+/// object, or the pointee of the frame's `this`. Returns an invalid type if
+/// there is none.
+CompilerType ClikeExpressionDeclMap::GetLldbClassType() {
+  // For a context-object evaluation, `this` is the context object, so
+  // unqualified names resolve to its members. Mirrors
+  // ClangExpressionDeclMap::LookUpLldbClass.
+  if (m_ctx_obj) {
+    // `this` is bound to the context object's address. A computed rvalue has
+    // none, so fail like ClangExpressionDeclMap does when `AddressOf` fails.
+    Status status;
+    lldb::ValueObjectSP ctx_obj_ptr = m_ctx_obj->AddressOf(status);
+    if (!ctx_obj_ptr || status.Fail())
+      return CompilerType();
+    return m_ctx_obj->GetCompilerType();
+  }
+
+  StackFrame *frame = m_exe_ctx.GetFramePtr();
+  if (!frame)
+    return CompilerType();
+
+  // The enclosing method's object type is the pointee of the frame's `this`.
+  VariableListSP vars = frame->GetInScopeVariableList(true);
+  VariableSP this_var =
+      vars ? vars->FindVariable(ConstString("this")) : VariableSP();
+  if (!this_var)
+    return CompilerType();
+  Type *this_type = this_var->GetType();
+  if (!this_type)
+    return CompilerType();
+  CompilerType class_clike_type =
+      this_type->GetForwardCompilerType().GetPointeeType();
+
+  // In a lambda that captured `this`, use the class of the captured `this`
+  // member (`__this` for CodeView) rather than the closure type.
+  if (ValueObjectSP this_valobj =
+          ValueObjectVariable::Create(frame, this_var)) {
+    ValueObjectSP captured = this_valobj->GetChildMemberWithName("this");
+    if (!captured)
+      captured = this_valobj->GetChildMemberWithName("__this");
+    if (captured) {
+      CompilerType captured_pointee =
+          captured->GetCompilerType().GetPointeeType();
+      if (captured_pointee)
+        class_clike_type = captured_pointee;
+    }
+  }
+  return class_clike_type;
+}
+
+/// Declare `void $__lldb_expr(void *)` in \p record so the wrapper's
+/// out-of-line `$__lldb_class::$__lldb_expr` definition has a matching
+/// declaration (and thus an implicit `this`). Mirror the cv-qualifiers of the
+/// frame's actual method so the implicit `this` is `const`/`volatile` too.
+static void AddLldbExprMethod(clang::ASTContext &ast,
+                              clang::CXXRecordDecl *record, bool this_is_const,
+                              bool this_is_volatile) {
+  clang::FunctionProtoType::ExtProtoInfo epi;
+  if (this_is_const || this_is_volatile) {
+    clang::Qualifiers quals = epi.TypeQuals;
+    if (this_is_const)
+      quals.addConst();
+    if (this_is_volatile)
+      quals.addVolatile();
+    epi.TypeQuals = quals;
+  }
+  clang::QualType param_types[] = {ast.VoidPtrTy};
+  clang::QualType method_qt = ast.getFunctionType(ast.VoidTy, param_types, epi);
+  auto *method =
+      clang::CXXMethodDecl::CreateDeserialized(ast, clang::GlobalDeclID());
+  method->setDeclContext(record);
+  method->setDeclName(&ast.Idents.get("$__lldb_expr"));
+  method->setType(method_qt);
+  method->setStorageClass(clang::SC_None);
+  method->setConstexprKind(clang::ConstexprSpecKind::Unspecified);
+  method->setAccess(clang::AS_public);
+  method->addAttr(clang::UsedAttr::CreateImplicit(ast));
+  auto *param =
+      clang::ParmVarDecl::CreateDeserialized(ast, clang::GlobalDeclID());
+  param->setDeclContext(method);
+  param->setType(ast.VoidPtrTy);
+  param->setStorageClass(clang::SC_None);
+  method->setParams({param});
+  record->addDecl(method);
+}
+
+void ClikeExpressionDeclMap::LookUpLldbClass(
+    clang::DeclarationName name,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  CompilerType class_clike_type = GetLldbClassType();
+  if (!class_clike_type || !class_clike_type.GetTypeSystem<TypeSystemClike>())
+    return;
+
+  // The injected `$__lldb_expr` method must have the cv-qualifiers of the
+  // frame's `this` so overload resolution and const checks work. Strip them
+  // from the class type itself.
+  bool this_is_const = false;
+  bool this_is_volatile = false;
+  {
+    // DWARF nests one qualifier per node, so `const volatile T` is a stack of
+    // CVQualifiedType nodes; walk the whole chain to collect the flags and to
+    // reach the unqualified record used for the class type itself.
+    unsigned quals = class_clike_type.GetTypeQualifiers();
+    // `--c++-ignore-context-qualifiers` drops the method's cv-qualifiers so
+    // members can be mutated; the wrapper's out-of-line definition is then
+    // emitted unqualified too (see ClangExpressionSourceCode), so keep them in
+    // sync here.
+    if (!m_ignore_context_qualifiers) {
+      this_is_const = (quals & 0x1) != 0;
+      this_is_volatile = (quals & 0x4) != 0;
+    }
+    auto ts = class_clike_type.GetTypeSystem<TypeSystemClike>();
+    while (auto *cv = llvm::dyn_cast<clike::CVQualifiedType>(
+               TypeSystemClike::GetClikeType(
+                   class_clike_type.GetOpaqueQualType()))) {
+      if (!ts)
+        break;
+      class_clike_type = ts->GetCompilerType(cv->GetUnderlyingType());
+    }
+  }
+  if (!class_clike_type)
+    return;
+
+  clang::QualType class_qt = GetGenerator().Generate(class_clike_type);
+  if (class_qt.isNull())
+    return;
+
+  clang::ASTContext &ast = *m_ast_context;
+
+  // Only records can host the injected method. For other context objects only
+  // emit the typedef, so the wrapper fails to compile like it does with
+  // TypeSystemClang.
+  auto *record = class_qt->getAsCXXRecordDecl();
+  if (record) {
+    // Make sure members are available for unqualified lookup.
+    GetGenerator().CompleteRecord(record);
+    // A record with no definition anywhere (e.g. -flimit-debug-info) stays a
+    // forward declaration, and adding a member to it asserts. Skip the method
+    // so the wrapper fails with an "incomplete type" error, like
+    // ClangExpressionDeclMap::AddContextClassType.
+    if (!record->hasDefinition()) {
+      LLDB_LOG(GetLog(LLDBLog::Expressions),
+               "ClikeEDM: $__lldb_class type {0} has no definition; not "
+               "injecting $__lldb_expr",
+               record->getQualifiedNameAsString());
+      record = nullptr;
+    }
+  }
+  if (record)
+    AddLldbExprMethod(ast, record, this_is_const, this_is_volatile);
+
+  // Provide the `$__lldb_class` typedef the wrapper names.
+  clang::TypeSourceInfo *ti = ast.getTrivialTypeSourceInfo(class_qt);
+  auto *td = clang::TypedefDecl::Create(
+      ast, ast.getTranslationUnitDecl(), clang::SourceLocation(),
+      clang::SourceLocation(), name.getAsIdentifierInfo(), ti);
+  decls.push_back(td);
+}
+
+bool ClikeExpressionDeclMap::LookupLocalVariable(
+    const clang::DeclContext *dc, ConstString name,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  Log *log = GetLog(LLDBLog::Expressions);
+  StackFrame *frame = m_exe_ctx.GetFramePtr();
+  if (!frame)
+    return false;
+
+  VariableListSP vars = frame->GetInScopeVariableList(true);
+  if (!vars)
+    return false;
+
+  for (size_t i = 0, e = vars->GetSize(); i != e; ++i) {
+    VariableSP var = vars->GetVariableAtIndex(i);
+    if (!var || var->GetName() != name)
+      continue;
+
+    Type *var_type = var->GetType();
+    if (!var_type)
+      return false;
+    CompilerType var_clike_type = var_type->GetFullCompilerType();
+    if (!var_clike_type)
+      return false;
+
+    clang::QualType qt = GetGenerator().Generate(var_clike_type);
+    if (qt.isNull()) {
+      LLDB_LOG(log, "ClikeEDM: couldn't generate a parser type for {0}", name);
+      return false;
+    }
+
+    // Locals are represented by a reference to their storage (matching the
+    // legacy Clang path), unless the variable is itself a reference.
+    clang::QualType var_qt =
+        qt->isReferenceType() ? qt : m_ast_context->getLValueReferenceType(qt);
+
+    auto *vd = clang::VarDecl::Create(
+        *m_ast_context, const_cast<clang::DeclContext *>(dc),
+        clang::SourceLocation(), clang::SourceLocation(),
+        name.GetCString() ? &m_ast_context->Idents.get(name.GetStringRef())
+                          : nullptr,
+        var_qt, nullptr, clang::SC_Static);
+    decls.push_back(vd);
+
+    ValueObjectSP valobj = ValueObjectVariable::Create(frame, var);
+    auto *entity = new ClangExpressionVariable(valobj);
+    m_found_entities.AddNewlyConstructedVariable(entity);
+    entity->EnableParserVars(GetParserID());
+    ClangExpressionVariable::ParserVars *pv =
+        entity->GetParserVars(GetParserID());
+    pv->m_named_decl = vd;
+    pv->m_llvm_value = nullptr;
+    pv->m_lldb_var = var;
+    if (var_qt->isReferenceType())
+      entity->m_flags |= ClangExpressionVariable::EVTypeIsReference;
+    return true;
+  }
+
+  // No local matched. Lambda captures are also exposed as locals, so look them
+  // up as members of the closure object, like ClangExpressionDeclMap.
+  auto find_capture = [](ConstString varname, StackFrame *f) -> ValueObjectSP {
+    if (auto lambda = ClangExpressionUtil::GetLambdaValueObject(f))
+      return lambda->GetChildMemberWithName(varname);
+    return nullptr;
+  };
+  if (ValueObjectSP capture = find_capture(name, frame)) {
+    CompilerType capture_type = capture->GetCompilerType();
+    if (!capture_type || !capture_type.GetTypeSystem<TypeSystemClike>())
+      return false;
+    clang::QualType qt = GetGenerator().Generate(capture_type);
+    if (qt.isNull()) {
+      LLDB_LOG(log, "ClikeEDM: couldn't generate a parser type for capture {0}",
+               name);
+      return false;
+    }
+    clang::QualType var_qt =
+        qt->isReferenceType() ? qt : m_ast_context->getLValueReferenceType(qt);
+    auto *vd = clang::VarDecl::Create(
+        *m_ast_context, const_cast<clang::DeclContext *>(dc),
+        clang::SourceLocation(), clang::SourceLocation(),
+        &m_ast_context->Idents.get(name.GetStringRef()), var_qt, nullptr,
+        clang::SC_Static);
+    decls.push_back(vd);
+
+    auto *entity = new ClangExpressionVariable(capture);
+    m_found_entities.AddNewlyConstructedVariable(entity);
+    entity->EnableParserVars(GetParserID());
+    ClangExpressionVariable::ParserVars *pv =
+        entity->GetParserVars(GetParserID());
+    pv->m_named_decl = vd;
+    pv->m_llvm_value = nullptr;
+    pv->m_lldb_valobj_provider = std::move(find_capture);
+    if (var_qt->isReferenceType())
+      entity->m_flags |= ClangExpressionVariable::EVTypeIsReference;
+    return true;
+  }
+  return false;
 }
 
 bool ClikeExpressionDeclMap::LookupGlobalVariable(
@@ -1186,6 +1395,104 @@ bool ClikeExpressionDeclMap::LookupInFrameNamespaces(
       return true;
   }
   return found_function;
+}
+
+bool ClikeExpressionDeclMap::LookupInFrameClass(
+    const clang::DeclContext *dc, ConstString name,
+    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  Log *log = GetLog(LLDBLog::Expressions);
+  StackFrame *frame = m_exe_ctx.GetFramePtr();
+  Target *target = m_exe_ctx.GetTargetPtr();
+  if (!frame || !target)
+    return false;
+
+  SymbolContext sc = frame->GetSymbolContext(lldb::eSymbolContextFunction |
+                                             lldb::eSymbolContextBlock);
+  Block *function_block = sc.GetFunctionBlock();
+  if (!function_block || !sc.module_sp)
+    return false;
+
+  auto ts_or_err =
+      sc.module_sp->GetTypeSystemForLanguage(lldb::eLanguageTypeC_plus_plus);
+  if (!ts_or_err) {
+    llvm::consumeError(ts_or_err.takeError());
+    return false;
+  }
+  auto *ts = llvm::dyn_cast_or_null<TypeSystemClike>(ts_or_err->get());
+  if (!ts)
+    return false;
+
+  // The class the frame function is a member of (if any). Derived from the
+  // function itself, so this also covers static member functions (no `this`).
+  CompilerType class_type = ts->GetOwningClassForFunction(*function_block);
+  if (!class_type)
+    return false;
+
+  // A static data member of `Class` is emitted as a global whose qualified name
+  // is `Class::member` (e.g. `A<int>::s_a`). Build that spelling to match it.
+  ConstString class_name = class_type.GetTypeName();
+  if (!class_name)
+    return false;
+  std::string qualified = class_name.GetStringRef().str();
+  qualified += "::";
+  qualified += name.GetStringRef();
+  ConstString qualified_name(qualified);
+
+  VariableList vars;
+  target->GetImages().FindGlobalVariables(name, -1, vars);
+  for (size_t i = 0, e = vars.GetSize(); i != e; ++i) {
+    VariableSP var = vars.GetVariableAtIndex(i);
+    // Only a static data member of exactly this class (matched by its
+    // fully-qualified name) resolves for an unqualified reference here.
+    if (!var || !var->IsStaticMember() || var->GetName() != qualified_name)
+      continue;
+    if (var->GetUnqualifiedName() != name)
+      continue;
+
+    Type *var_type = var->GetType();
+    if (!var_type)
+      continue;
+    CompilerType var_clike_type = var_type->GetFullCompilerType();
+    if (!var_clike_type || !var_clike_type.GetTypeSystem<TypeSystemClike>())
+      continue;
+
+    clang::QualType qt = GetGenerator().Generate(var_clike_type);
+    if (qt.isNull()) {
+      LLDB_LOG(
+          log,
+          "ClikeEDM: couldn't generate a parser type for static member {0}",
+          qualified_name);
+      continue;
+    }
+
+    // Represented by a reference to its storage (unless already a reference),
+    // like the global-variable path, so the materializer binds it to the
+    // member's load address.
+    clang::QualType var_qt =
+        qt->isReferenceType() ? qt : m_ast_context->getLValueReferenceType(qt);
+
+    auto *vd = clang::VarDecl::Create(
+        *m_ast_context, const_cast<clang::DeclContext *>(dc),
+        clang::SourceLocation(), clang::SourceLocation(),
+        &m_ast_context->Idents.get(name.GetStringRef()), var_qt, nullptr,
+        clang::SC_Static);
+    decls.push_back(vd);
+
+    ValueObjectSP valobj = ValueObjectVariable::Create(
+        m_exe_ctx.GetBestExecutionContextScope(), var);
+    auto *entity = new ClangExpressionVariable(valobj);
+    m_found_entities.AddNewlyConstructedVariable(entity);
+    entity->EnableParserVars(GetParserID());
+    ClangExpressionVariable::ParserVars *pv =
+        entity->GetParserVars(GetParserID());
+    pv->m_named_decl = vd;
+    pv->m_llvm_value = nullptr;
+    pv->m_lldb_var = var;
+    if (var_qt->isReferenceType())
+      entity->m_flags |= ClangExpressionVariable::EVTypeIsReference;
+    return true;
+  }
+  return false;
 }
 
 bool ClikeExpressionDeclMap::LookupPersistentVariable(
