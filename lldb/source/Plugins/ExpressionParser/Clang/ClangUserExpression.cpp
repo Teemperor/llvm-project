@@ -142,6 +142,31 @@ void ClangUserExpression::ScanForObjCMethod(StackFrame *frame,
       if (is_class_method)
         m_in_static_method = true;
     }
+  } else if (fname.contains("_block_invoke")) {
+    ScanForObjCBlockCapturingSelf(frame, function_block);
+  }
+}
+
+/// A block that captured an ObjC method's `self` has a synthetic local "self"
+/// variable of the captured type that reads it from the block literal. Class
+/// method blocks are skipped: LookUpLldbObjCClass can only recover the class
+/// from a "+[Class sel]" function name, which a block-invoke name isn't.
+void ClangUserExpression::ScanForObjCBlockCapturingSelf(StackFrame *frame,
+                                                        Block &function_block) {
+  lldb::VariableSP self_var = FindLiveVariable(function_block, frame, "self");
+  if (!self_var)
+    return;
+  Type *self_type = self_var->GetType();
+  if (!self_type)
+    return;
+  CompilerType self_clike_type = self_type->GetForwardCompilerType();
+  CompilerType pointee;
+  // Exclude class method blocks, whose `self` is `Class`. Compare the pointer
+  // type's own name since `Class` desugars to a pointer to `objc_class`.
+  if (self_clike_type.IsPointerType(&pointee) && pointee &&
+      self_clike_type.GetTypeName() != ConstString("Class")) {
+    m_in_objectivec_method = true;
+    m_needs_object_ptr = true;
   }
 }
 
