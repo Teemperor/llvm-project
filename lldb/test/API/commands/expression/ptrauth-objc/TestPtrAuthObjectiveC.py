@@ -9,6 +9,7 @@ class TestPtrAuthObjectiveC(Arm64eTestBase):
     NO_DEBUG_INFO_TESTCASE = True
     SHARED_BUILD_TESTCASE = False
 
+    @add_test_categories(["typesystem-clike"])
     def test_objc_message_send(self):
         self.build()
 
@@ -22,6 +23,7 @@ class TestPtrAuthObjectiveC(Arm64eTestBase):
             result_value="42",
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test_objc_message_send_with_arg(self):
         self.build()
 
@@ -35,6 +37,7 @@ class TestPtrAuthObjectiveC(Arm64eTestBase):
             result_value="30",
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test_objc_alloc_and_message(self):
         self.build()
 
@@ -49,6 +52,7 @@ class TestPtrAuthObjectiveC(Arm64eTestBase):
             result_value="14",
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test_objc_derived_class(self):
         self.build()
 
@@ -68,6 +72,7 @@ class TestPtrAuthObjectiveC(Arm64eTestBase):
             result_value="20",
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test_objc_isa_check(self):
         self.build()
 

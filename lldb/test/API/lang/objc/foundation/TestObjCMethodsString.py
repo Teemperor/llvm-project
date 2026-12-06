@@ -10,6 +10,7 @@ from lldbsuite.test import lldbutil
 
 
 class FoundationTestCaseString(TestBase):
+    @add_test_categories(["typesystem-clike"])
     def test_NSString_expr_commands(self):
         """Test expression commands for NSString."""
         self.build()
@@ -34,6 +35,7 @@ class FoundationTestCaseString(TestBase):
         self.runCmd("process continue")
 
     @expectedFailureAll(archs=["i[3-6]86"], bugnumber="<rdar://problem/28814052>")
+    @add_test_categories(["typesystem-clike"])
     def test_MyString_dump_with_runtime(self):
         """Test dump of a known Objective-C object by dereferencing it."""
         self.build()
