@@ -9,6 +9,7 @@ import lldbsuite.test.lldbutil as lldbutil
 @requireExpressionEvaluation
 class BlocksTestCase(TestBase):
     @requireDarwin
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         self.build()
         src = lldb.SBFileSpec("main.c")
@@ -53,6 +54,7 @@ class BlocksTestCase(TestBase):
         self.expect_expr("captured_struct.x", result_type="int", result_value="10")
 
     @requireDarwin
+    @add_test_categories(["typesystem-clike"])
     def test_define(self):
         """Test defining and calling a block from the expression evaluator."""
         self.build()
