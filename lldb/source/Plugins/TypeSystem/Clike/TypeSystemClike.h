@@ -50,6 +50,21 @@ public:
   static llvm::Expected<lldb::TypeSystemSP> Create(llvm::StringRef name,
                                                    llvm::Triple triple);
 
+  /// The target namespaces of the `using namespace` directives lexically in
+  /// scope at \p block (innermost first). Used by the expression evaluator so
+  /// an unqualified name is resolved through an active using-directive. Empty
+  /// unless this type system was populated from DWARF.
+  std::vector<CompilerDeclContext> GetUsingDirectiveNamespaces(Block &block);
+
+  /// The `using` declarations (e.g. `using Single::single;`) lexically in scope
+  /// at \p block (innermost first), each reported as the imported unqualified
+  /// name paired with the namespace it names the entity in. Used by the
+  /// expression evaluator so an unqualified name brought in by a using
+  /// declaration resolves to that namespace's entity. Empty unless this type
+  /// system was populated from DWARF.
+  std::vector<std::pair<ConstString, CompilerDeclContext>>
+  GetUsingDeclarations(Block &block);
+
   /// Wrap one of our own Type nodes into a CompilerType owned by this system.
   CompilerType GetCompilerType(clike::Type *type);
   /// A CompilerType's opaque pointer isn't itself const-tracked -- constness
