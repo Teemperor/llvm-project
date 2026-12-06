@@ -8,6 +8,9 @@
 
 #include "ClangASTGenerator.h"
 
+#include "Plugins/ExpressionParser/Clang/ClangModulesDeclVendor.h"
+#include "Plugins/ExpressionParser/Clang/ClangPersistentVariables.h"
+#include "Plugins/ExpressionParser/Clang/ClangTypeConverter.h"
 #include "Plugins/LanguageRuntime/ObjC/ObjCLanguageRuntime.h"
 #include "Plugins/TypeSystem/Clike/C/ArrayType.h"
 #include "Plugins/TypeSystem/Clike/C/BlockPointerType.h"
@@ -31,6 +34,7 @@
 #include "lldb/Core/Module.h"
 #include "lldb/Core/ModuleList.h"
 #include "lldb/Host/FileSystem.h"
+#include "lldb/Symbol/CompilerDecl.h"
 #include "lldb/Symbol/Type.h"
 #include "lldb/Symbol/TypeMap.h"
 #include "lldb/Target/Target.h"
@@ -1159,6 +1163,65 @@ bool ClangASTGenerator::RedirectObjCInterfaceToRuntimeDefinition(
   return true;
 }
 
+clike::ObjCInterfaceType *
+ClangASTGenerator::GetModuleObjCInterface(llvm::StringRef class_name,
+                                          TypeSystemClike *&ts) {
+  if (!m_target || class_name.empty())
+    return nullptr;
+
+  // Only consult the module vendor if one already exists (some `@import`
+  // brought a module in this session); never lazily create it here.
+  auto *persistent = llvm::dyn_cast_or_null<ClangPersistentVariables>(
+      m_target->GetPersistentExpressionStateForLanguage(lldb::eLanguageTypeC));
+  if (!persistent)
+    return nullptr;
+  std::shared_ptr<ClangModulesDeclVendor> vendor =
+      persistent->GetExistingClangModulesDeclVendor();
+  if (!vendor)
+    return nullptr;
+
+  std::vector<CompilerDecl> found;
+  if (!vendor->FindDecls(ConstString(class_name), /*append=*/false,
+                         /*max_matches=*/UINT32_MAX, found))
+    return nullptr;
+
+  const clang::ObjCInterfaceDecl *iface_decl = nullptr;
+  clang::ASTContext *vendor_ast = nullptr;
+  for (const CompilerDecl &cd : found) {
+    if (auto *d = llvm::dyn_cast_or_null<clang::ObjCInterfaceDecl>(
+            static_cast<clang::Decl *>(cd.GetOpaqueDecl()))) {
+      iface_decl = d;
+      vendor_ast = &d->getASTContext();
+      break;
+    }
+  }
+  if (!iface_decl || !iface_decl->getDefinition())
+    return nullptr;
+
+  auto scratch_or = m_target->GetScratchTypeSystemForLanguage(
+      lldb::eLanguageTypeObjC_plus_plus);
+  if (!scratch_or) {
+    llvm::consumeError(scratch_or.takeError());
+    return nullptr;
+  }
+  auto *scratch = llvm::dyn_cast_or_null<TypeSystemClike>(scratch_or->get());
+  if (!scratch)
+    return nullptr;
+
+  // Translate the module's clang interface (methods with typedef'd signatures,
+  // ivars, superclass) into a cpp interface owned by the scratch
+  // TypeSystemClike.
+  ClangTypeConverter converter(*this, *scratch, vendor_ast);
+  CompilerType iface_ct =
+      converter.ConvertObjCInterface(iface_decl, /*complete=*/true);
+  auto *iface = llvm::dyn_cast_or_null<ct::ObjCInterfaceType>(
+      TypeSystemClike::GetClikeType(iface_ct.GetOpaqueQualType()));
+  if (!iface)
+    return nullptr;
+  ts = scratch;
+  return iface;
+}
+
 static bool IsEmptyFieldForLayout(const clang::FieldDecl *fd);
 
 /// Whether a field of type \p qt gets no storage in record lowering. Duplicates
@@ -1940,10 +2003,9 @@ void ClangASTGenerator::BuildParams(clang::FunctionDecl *func,
   func->setParams(params);
 }
 
-clang::FunctionDecl *
-ClangASTGenerator::GenerateFunction(llvm::StringRef name,
-                                    const CompilerType &function_clike_type,
-                                    llvm::StringRef asm_label) {
+clang::FunctionDecl *ClangASTGenerator::GenerateFunction(
+    llvm::StringRef name, const CompilerType &function_clike_type,
+    llvm::StringRef asm_label, bool is_extern_c) {
   GenerationGuard guard(*this);
   clang::QualType function_qt = Generate(function_clike_type);
   if (function_qt.isNull() || !function_qt->getAs<clang::FunctionProtoType>())
@@ -1952,7 +2014,7 @@ ClangASTGenerator::GenerateFunction(llvm::StringRef name,
   auto *clike_fn = llvm::dyn_cast_or_null<ct::FunctionType>(Desugar(
       TypeSystemClike::GetClikeType(function_clike_type.GetOpaqueQualType())));
   return BuildFunction(clang::DeclarationName(&ast.Idents.get(name)),
-                       function_qt, asm_label, clike_fn);
+                       function_qt, asm_label, is_extern_c, clike_fn);
 }
 
 clang::FunctionDecl *
@@ -1965,7 +2027,8 @@ ClangASTGenerator::GenerateFunction(clang::DeclarationName name,
     return nullptr;
   auto *clike_fn = llvm::dyn_cast_or_null<ct::FunctionType>(Desugar(
       TypeSystemClike::GetClikeType(function_clike_type.GetOpaqueQualType())));
-  return BuildFunction(name, function_qt, asm_label, clike_fn);
+  return BuildFunction(name, function_qt, asm_label, /*is_extern_c=*/false,
+                       clike_fn);
 }
 
 clang::FunctionDecl *
@@ -1988,11 +2051,26 @@ ClangASTGenerator::GenerateGenericFunction(llvm::StringRef name) {
                        /*asm_label=*/{});
 }
 
-clang::FunctionDecl *ClangASTGenerator::BuildFunction(
-    clang::DeclarationName name, clang::QualType function_qt,
-    llvm::StringRef asm_label, const clike::FunctionType *clike_fn) {
+clang::DeclContext *ClangASTGenerator::GetOrCreateExternCContext() {
   clang::ASTContext &ast = m_ast;
-  clang::DeclContext *dc = ast.getTranslationUnitDecl();
+  if (!m_extern_c_decl) {
+    m_extern_c_decl = clang::LinkageSpecDecl::Create(
+        ast, ast.getTranslationUnitDecl(), clang::SourceLocation(),
+        clang::SourceLocation(), clang::LinkageSpecLanguageIDs::C,
+        /*HasBraces=*/true);
+    ast.getTranslationUnitDecl()->addDecl(m_extern_c_decl);
+  }
+  return m_extern_c_decl;
+}
+
+clang::FunctionDecl *
+ClangASTGenerator::BuildFunction(clang::DeclarationName name,
+                                 clang::QualType function_qt,
+                                 llvm::StringRef asm_label, bool is_extern_c,
+                                 const clike::FunctionType *clike_fn) {
+  clang::ASTContext &ast = m_ast;
+  clang::DeclContext *dc =
+      is_extern_c ? GetOrCreateExternCContext() : ast.getTranslationUnitDecl();
   auto *fd =
       clang::FunctionDecl::CreateDeserialized(ast, clang::GlobalDeclID());
   fd->setDeclContext(dc);
@@ -2127,19 +2205,20 @@ void ClangASTGenerator::PopulateObjCInterface(
     iface_decl->addDecl(ivar);
   }
 
-  // Methods, added as ObjCMethodDecls so the expression parser can type-check
-  // and lower message sends (`[obj sel:arg]` / `[Class sel:arg]`). Mirrors
-  // TypeSystemClang::AddMethodToObjCObjectType. Methods are parsed lazily (like
-  // C++ member functions), so make sure they're available first.
-  // Method-signature source preference (merged by the full `[+-][Class
-  // selector]` name, which every path formats identically):
-  //   1. debug info -- carries real typedef'd types (e.g. a `@property
-  //      NSUInteger length` becomes a getter returning `NSUInteger`), and is
-  //      captured *before* the runtime redirect above replaced `iface`;
-  //   2. the ObjC runtime -- last resort, whose type encodings lose typedef
-  //      names (`unsigned long long`, opaque `id`) but cover methods debug
-  //      info doesn't declare.
+  // Add methods as ObjCMethodDecls so message sends type-check. Signatures are
+  // merged by full name, preferring imported Clang modules, then debug info
+  // (both keep typedefs), then the runtime, whose encodings lose typedefs but
+  // which knows all methods.
   llvm::StringSet<> seen_methods;
+  TypeSystemClike *module_ts = nullptr;
+  if (ct::ObjCInterfaceType *module_iface =
+          GetModuleObjCInterface(iface->GetName().GetName(), module_ts)) {
+    for (uint32_t i = 0; i < module_iface->GetNumObjCMethods(); ++i) {
+      const ct::ObjCMethod *method = module_iface->GetObjCMethodAtIndex(i);
+      if (seen_methods.insert(method->name.GetName()).second)
+        AddObjCMethod(iface_decl, *module_ts, *method);
+    }
+  }
   if (debug_iface != iface) {
     for (uint32_t i = 0; i < debug_iface->GetNumObjCMethods(); ++i) {
       const ct::ObjCMethod *method = debug_iface->GetObjCMethodAtIndex(i);
