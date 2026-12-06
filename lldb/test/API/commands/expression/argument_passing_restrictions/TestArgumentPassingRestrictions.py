@@ -19,6 +19,7 @@ from lldbsuite.test import lldbutil
 class TestArgumentPassingRestrictions(TestBase):
     @skipIf(compiler="clang", compiler_version=["<", "7.0"])
     @expectedFailureAll(debug_info=["pdb"], bugnumber="llvm.org/pr149498")
+    @add_test_categories(["typesystem-clike"])
     def test_argument_passing_restrictions(self):
         self.build()
 
