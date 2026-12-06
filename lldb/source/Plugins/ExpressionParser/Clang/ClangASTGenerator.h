@@ -31,6 +31,7 @@ class CXXRecordDecl;
 class FieldDecl;
 class FunctionDecl;
 class TagDecl;
+class ClassTemplateSpecializationDecl;
 } // namespace clang
 
 namespace lldb_private {
@@ -180,14 +181,19 @@ private:
     ClangASTGenerator &m_gen;
   };
 
-  /// Generate the clang type for \p clike_type, which is owned by \p ts.
-  clang::QualType GenerateType(TypeSystemClike &ts, clike::Type *clike_type);
+  /// Generate the clang type for \p clike_type, owned by \p ts. If \p
+  /// build_template_spec is set, a template instantiation is built as a
+  /// ClassTemplateSpecializationDecl so template-ids resolve. That requires
+  /// completing the record, so only Generate() sets it.
+  clang::QualType GenerateType(TypeSystemClike &ts, clike::Type *clike_type,
+                               bool build_template_spec = false);
 
   /// GenerateType for the individual kinds of clike types.
   /// @{
   clang::QualType GenerateRecordType(TypeSystemClike &ts,
                                      clike::RecordType *rec,
-                                     clang::DeclContext *decl_ctx);
+                                     clang::DeclContext *decl_ctx,
+                                     bool build_template_spec);
   clang::QualType GeneratePointerType(TypeSystemClike &ts,
                                       clike::PointerType *ptr);
   clang::QualType GenerateReferenceType(TypeSystemClike &ts,
@@ -237,6 +243,14 @@ private:
   /// called when completing a record by value, so lazy completion is preserved.
   bool RedirectToCrossModuleDefinition(TypeSystemClike *&ts,
                                        clike::RecordType *&rec);
+
+  /// Build a ClassTemplateSpecializationDecl, with a synthesized
+  /// ClassTemplateDecl, for the template instantiation \p rec so a template-id
+  /// like `TestObj<int>` in an expression resolves. The decl is created as a
+  /// forward declaration.
+  clang::CXXRecordDecl *BuildClassTemplateSpecializationDecl(
+      TypeSystemClike &ts, clike::RecordType *rec, clang::TagTypeKind kind,
+      clang::DeclContext *decl_ctx, llvm::StringRef base_name);
 
   /// Complete any record type embedded by value in \p qt (the type itself, or
   /// an array element) so it can be used as a base/field.
