@@ -9,6 +9,7 @@
 #include "ClangASTGenerator.h"
 
 #include "Plugins/TypeSystem/Clike/C/FunctionType.h"
+#include "Plugins/TypeSystem/Clike/Cpp/ClassType.h"
 #include "Plugins/TypeSystem/Clike/Cpp/Namespace.h"
 #include "Plugins/TypeSystem/Clike/RecordType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
@@ -19,6 +20,7 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/Expr.h"
+#include "clang/AST/ExprCXX.h"
 #include "llvm/ADT/StringSwitch.h"
 
 #include <algorithm>
@@ -72,6 +74,46 @@ ClangASTGenerator::GetDeclContextForNamespace(const ct::Namespace *clike_ns) {
   RegisterNamespace(*clike_ns, nsd);
   m_namespace_decls[nsd] = clike_ns;
   return clang::Decl::castToDeclContext(nsd);
+}
+
+void ClangASTGenerator::AddStaticDataMember(TypeSystemClike &ts,
+                                            clang::CXXRecordDecl *decl,
+                                            const ct::StaticDataMember &sm) {
+  clang::ASTContext &ast = m_ast;
+  clang::QualType member_qt = GenerateType(ts, sm.type.Get());
+  if (member_qt.isNull())
+    return;
+
+  auto *vd = clang::VarDecl::CreateDeserialized(ast, clang::GlobalDeclID());
+  vd->setDeclContext(decl);
+  if (!sm.name.GetName().empty())
+    vd->setDeclName(&ast.Idents.get(sm.name.GetName()));
+  vd->setType(member_qt);
+  vd->setStorageClass(clang::SC_Static);
+  vd->setAccess(clang::AS_public);
+  if (!sm.mangled_name.GetName().empty())
+    vd->addAttr(
+        clang::AsmLabelAttr::CreateImplicit(ast, sm.mangled_name.GetName()));
+
+  // For a constant integral member, attach an initializer so `Record::c`
+  // folds to a compile-time constant (usable without a running target).
+  if (sm.HasConstValue() && member_qt->isIntegralOrEnumerationType()) {
+    clang::QualType init_qt = member_qt;
+    if (const auto *et = init_qt->getAs<clang::EnumType>())
+      init_qt = et->getDecl()->getDefinitionOrSelf()->getIntegerType();
+    llvm::APSInt value = sm.const_value->extOrTrunc(ast.getIntWidth(init_qt));
+    value.setIsSigned(init_qt->isSignedIntegerOrEnumerationType());
+    if (init_qt->isSpecificBuiltinType(clang::BuiltinType::Bool))
+      vd->setInit(clang::CXXBoolLiteralExpr::Create(
+          ast, !value.isZero(), init_qt.getUnqualifiedType(),
+          clang::SourceLocation()));
+    else
+      vd->setInit(clang::IntegerLiteral::Create(
+          ast, value, init_qt.getUnqualifiedType(), clang::SourceLocation()));
+    vd->setConstexpr(true);
+  }
+
+  decl->addDecl(vd);
 }
 
 clang::NamedDecl *
