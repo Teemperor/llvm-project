@@ -758,6 +758,76 @@ DWARFASTParserClike::GetDeclContextContainingUIDFromDWARF(const DWARFDIE &die) {
   return m_ts.GetCompilerDeclContext(ns);
 }
 
+DWARFDIE DWARFASTParserClike::GetDIEForBlock(Block &block) {
+  SymbolFile *sym_file = block.GetSymbolFile();
+  // With a debug map the module's SymbolFile is the SymbolFileDWARFDebugMap;
+  // the DIE lives in the SymbolFileDWARF of the object file encoded in the
+  // block's UID.
+  if (auto *debug_map =
+          llvm::dyn_cast_or_null<SymbolFileDWARFDebugMap>(sym_file))
+    sym_file = debug_map->GetSymbolFileByOSOIndex(
+        SymbolFileDWARFDebugMap::GetOSOIndexFromUserID(block.GetID()));
+  auto *dwarf = llvm::dyn_cast_or_null<SymbolFileDWARF>(sym_file);
+  if (!dwarf)
+    return DWARFDIE();
+  return dwarf->GetDIE(block.GetID());
+}
+
+void DWARFASTParserClike::CollectUsingDirectiveNamespaces(
+    const DWARFDIE &block_die, std::vector<CompilerDeclContext> &namespaces) {
+  clike::Builder builder(m_ts);
+  // Walk the block and its enclosing lexical blocks, function, namespaces and
+  // finally the compile unit, innermost first, collecting each
+  // `using namespace N;` (DW_TAG_imported_module). File-scope directives must
+  // be collected too: the unscoped global search deliberately ignores variables
+  // that live in a named namespace (so `NN::a` can't shadow `::a`), so it would
+  // never find `N::x` for a bare `x` that a file-scope directive makes visible.
+  for (DWARFDIE scope = block_die; scope; scope = scope.GetParent()) {
+    for (DWARFDIE child : scope.children()) {
+      if (child.Tag() != DW_TAG_imported_module)
+        continue;
+      DWARFDIE imported = child.GetAttributeValueAsReferenceDIE(DW_AT_import);
+      const clike::Namespace *ns = BuildNamespaceForDIE(imported, builder);
+      if (ns)
+        namespaces.push_back(m_ts.GetCompilerDeclContext(ns));
+    }
+    if (scope.Tag() == DW_TAG_compile_unit ||
+        scope.Tag() == DW_TAG_partial_unit)
+      break;
+  }
+}
+
+void DWARFASTParserClike::CollectUsingDeclarations(
+    const DWARFDIE &block_die,
+    std::vector<std::pair<ConstString, CompilerDeclContext>> &decls) {
+  clike::Builder builder(m_ts);
+  // Walk the block and its enclosing lexical blocks, function, namespaces and
+  // finally the compile unit, innermost first, collecting each
+  // `using ns::name;` (DW_TAG_imported_declaration). File-scope declarations
+  // are collected for the same reason as in CollectUsingDirectiveNamespaces.
+  for (DWARFDIE scope = block_die; scope; scope = scope.GetParent()) {
+    for (DWARFDIE child : scope.children()) {
+      if (child.Tag() != DW_TAG_imported_declaration)
+        continue;
+      DWARFDIE imported = child.GetAttributeValueAsReferenceDIE(DW_AT_import);
+      if (!imported)
+        continue;
+      const char *name = imported.GetName();
+      if (!name || !name[0])
+        continue;
+      // The namespace the imported entity lives in is the innermost enclosing
+      // namespace of the imported DIE (e.g. `Single` for `Single::single`).
+      const clike::Namespace *ns = BuildDeclNamespace(imported, builder);
+      if (!ns)
+        continue;
+      decls.emplace_back(ConstString(name), m_ts.GetCompilerDeclContext(ns));
+    }
+    if (scope.Tag() == DW_TAG_compile_unit ||
+        scope.Tag() == DW_TAG_partial_unit)
+      break;
+  }
+}
+
 /// The asm label (a FunctionCallLabel) for the function described by \p die, so
 /// the JIT can resolve the call to the right symbol in the inferior. Mirrors
 /// DWARFASTParserClang's MakeLLDBFuncAsmLabel.

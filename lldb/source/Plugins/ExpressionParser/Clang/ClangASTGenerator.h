@@ -24,6 +24,7 @@
 namespace clang {
 class ASTContext;
 class DeclContext;
+class NamespaceDecl;
 class RecordDecl;
 class CXXRecordDecl;
 class FieldDecl;
@@ -45,6 +46,8 @@ class EnumType;
 class ArrayType;
 class ComplexType;
 class RecordType;
+class Namespace;
+class DeclarationContext;
 class FunctionType;
 } // namespace clike
 
@@ -133,6 +136,35 @@ public:
   /// ClikeExpressionDeclMap::FindExternalVisibleDecls.
   bool IsGenerating() const { return m_generation_depth != 0; }
 
+  /// Register the clang::NamespaceDecl that the decl map created for the
+  /// clike namespace \p clike_ns. Types whose declaration context is
+  /// \p clike_ns are then generated inside \p clang_ns (rather than the
+  /// translation unit) so their qualified names mangle correctly for the JIT.
+  void RegisterNamespace(const clike::Namespace *clike_ns,
+                         clang::NamespaceDecl *clang_ns);
+
+  /// The clang DeclContext a type declared in \p clike_ns should be placed in:
+  /// the registered clang::NamespaceDecl if one exists, otherwise the
+  /// translation unit (the global namespace, or a namespace not yet mapped).
+  clang::DeclContext *
+  GetDeclContextForNamespace(const clike::Namespace *clike_ns);
+
+  /// The clang::NamespaceDecl already registered for \p clike_ns, or null if
+  /// none exists yet. Unlike GetDeclContextForNamespace this never materializes
+  /// a new decl, so the decl map can reuse an existing one rather than create a
+  /// duplicate NamespaceDecl (which would become a redeclaration whose primary
+  /// context lacks the map's external visible storage).
+  clang::NamespaceDecl *
+  GetRegisteredNamespace(const clike::Namespace *clike_ns) const;
+
+  /// The clike::Namespace a generator-created clang::NamespaceDecl
+  /// stands for, or null if \p clang_ns was not produced here. Lets the decl
+  /// map build the namespace's lookup map on demand so member lookups (types,
+  /// functions, operators) inside a namespace the generator materialized still
+  /// route back to it.
+  const clike::Namespace *
+  GetNamespaceForDecl(const clang::NamespaceDecl *clang_ns) const;
+
 private:
   /// RAII marker for IsGenerating(): held for the duration of each public
   /// AST-synthesizing entry point (so nested/recursive generation stays
@@ -175,6 +207,13 @@ private:
   clang::QualType GenerateComplexType(TypeSystemClike &ts,
                                       clike::ComplexType *cx);
   /// @}
+
+  /// The clang DeclContext to create a type declared in \p clike_ctx in: the
+  /// clang::NamespaceDecl of a namespace (see GetDeclContextForNamespace).
+  /// Types declared anywhere else are placed in the translation unit.
+  clang::DeclContext *
+  GetDeclContextFor(TypeSystemClike &ts,
+                    const clike::DeclarationContext *clike_ctx);
 
   /// Complete a record's fields/bases from its clike description.
   void PopulateRecord(clang::RecordDecl *record_decl);
@@ -238,6 +277,16 @@ private:
   /// per name in a program). Records with an empty name (unnamed /
   /// expression-local) are never entered here.
   llvm::StringMap<void *> m_records_by_name;
+
+  /// clike::Namespace -> the clang::NamespaceDecl the decl map created
+  /// for it, so generated types are placed in the matching namespace.
+  llvm::DenseMap<const clike::Namespace *, clang::NamespaceDecl *> m_namespaces;
+
+  /// Reverse of m_namespaces for decls this generator created itself, so the
+  /// decl map can recover the cpp namespace behind a clang::NamespaceDecl it
+  /// finds during a qualified lookup.
+  llvm::DenseMap<const clang::NamespaceDecl *, const clike::Namespace *>
+      m_namespace_decls;
 
   /// Reverse map: opaque QualType (quals included) -> originating
   /// clike::Type, so cv-qualified variants stay distinct.
