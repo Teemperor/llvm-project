@@ -31,6 +31,7 @@ class CXXRecordDecl;
 class FieldDecl;
 class FunctionDecl;
 class TagDecl;
+class ObjCInterfaceDecl;
 } // namespace clang
 
 namespace lldb_private {
@@ -47,6 +48,7 @@ class EnumType;
 class ArrayType;
 class ComplexType;
 class RecordType;
+class ObjCInterfaceType;
 class Field;
 struct StaticDataMember;
 struct MemberFunction;
@@ -96,6 +98,11 @@ public:
   /// external source when Clang requires the full definition. Returns true if
   /// \p tag_decl was created by this generator (and is now complete).
   bool CompleteRecord(clang::TagDecl *tag_decl);
+
+  /// Complete an Objective-C interface (ivars, superclass) previously handed
+  /// out by Generate(). Returns true if \p iface_decl was created by this
+  /// generator.
+  bool CompleteObjCInterface(clang::ObjCInterfaceDecl *iface_decl);
 
   /// Return the decl of the type \p name nested in \p record_decl, or null.
   /// Nested types are generated on lookup rather than when the record is
@@ -188,6 +195,9 @@ private:
 
   /// GenerateType for the individual kinds of clike types.
   /// @{
+  clang::QualType GenerateObjCInterfaceType(TypeSystemClike &ts,
+                                            clike::ObjCInterfaceType &iface,
+                                            clang::DeclContext *decl_ctx);
   clang::QualType GenerateRecordType(TypeSystemClike &ts,
                                      clike::RecordType &rec,
                                      clang::DeclContext *decl_ctx,
@@ -235,6 +245,11 @@ private:
   /// Otherwise hasSimpleCopyConstructor() on records embedding \p decl asserts
   /// because Sema never computed it.
   void MarkImplicitCopyOpsDeletedByUserMove(clang::CXXRecordDecl *decl);
+
+  /// Complete an Objective-C interface's ivars and superclass. Ivars are added
+  /// as ObjCIvarDecls rather than FieldDecls so clang uses the ObjC runtime
+  /// layout; a C++ record layout mishandles runtime-offset bitfield ivars.
+  void PopulateObjCInterface(clang::ObjCInterfaceDecl *iface_decl);
 
   /// If \p rec is incomplete and its definition lives in another module of the
   /// target, rebind \p ts and \p rec to that definition and return true.
@@ -289,6 +304,11 @@ private:
   /// become distinct, incompatible clang types, so by the ODR the first decl
   /// generated for a name is reused. Unnamed records are not entered.
   llvm::StringMap<void *> m_records_by_name;
+
+  /// Like m_records_by_name, for Objective-C interfaces keyed by class name.
+  /// The same class can come from the runtime, an imported module and debug
+  /// info; without unifying them, name lookups become ambiguous.
+  llvm::StringMap<clang::ObjCInterfaceDecl *> m_objc_interfaces_by_name;
 
   /// clike::Namespace -> the clang::NamespaceDecl the decl map created
   /// for it, so generated types are placed in the matching namespace.
@@ -346,6 +366,17 @@ private:
   llvm::DenseMap<const clang::RecordDecl *, llvm::SmallVector<clang::Decl *, 1>>
       m_pending_nested_decls;
 
+  /// Per-interface bookkeeping for lazy completion of Objective-C classes,
+  /// mirroring m_records but for ObjCInterfaceDecls (which are not RecordDecls
+  /// so they don't route through m_records / CompleteRecord).
+  struct ObjCInterfaceInfo {
+    TypeSystemClike *ts = nullptr;
+    clike::ObjCInterfaceType *clike_iface = nullptr;
+    bool completed = false;
+  };
+  llvm::DenseMap<const clang::ObjCInterfaceDecl *,
+                 std::unique_ptr<ObjCInterfaceInfo>>
+      m_objc_interfaces;
   // Helpers of PopulateRecord.
   struct RecordLayoutState;
   clang::FieldDecl *AddField(TypeSystemClike &ts, RecordInfo &info,
