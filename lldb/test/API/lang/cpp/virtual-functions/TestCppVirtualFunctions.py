@@ -12,11 +12,13 @@ class TestCase(TestBase):
             self, "// break here", lldb.SBFileSpec("main.cpp")
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test_call_on_base(self):
         self.common_setup()
         self.expect_expr("base_with_dtor.foo()", result_type="int", result_value="1")
         self.expect_expr("base_without_dtor.foo()", result_type="int", result_value="2")
 
+    @add_test_categories(["typesystem-clike"])
     def test_call_on_derived(self):
         self.common_setup()
         self.expect_expr("derived_with_dtor.foo()", result_type="int", result_value="3")
@@ -32,6 +34,7 @@ class TestCase(TestBase):
             result_value="6",
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test_call_on_derived_as_base(self):
         self.common_setup()
         self.expect_expr(
@@ -49,6 +52,7 @@ class TestCase(TestBase):
             result_value="6",
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test_call_overloaded(self):
         self.common_setup()
         self.expect(
