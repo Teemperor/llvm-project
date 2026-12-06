@@ -14,6 +14,7 @@ class AbiTagLookupTestCase(TestBase):
 
     @skipIfWindows
     @expectedFailureAll(debug_info=["dwarf", "gmodules", "dwo"])
+    @add_test_categories(["typesystem-clike"])
     def test_abi_tag_lookup(self):
         self.build()
         lldbutil.run_to_source_breakpoint(
