@@ -12,6 +12,7 @@
 #include "ClangTypeConverter.h"
 
 #include "Plugins/Language/ObjC/ObjCLanguage.h"
+#include "Plugins/LanguageRuntime/ObjC/ObjCLanguageRuntime.h"
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
@@ -32,7 +33,6 @@
 #include "lldb/Symbol/Type.h"
 #include "lldb/Symbol/Variable.h"
 #include "lldb/Symbol/VariableList.h"
-#include "lldb/Target/Process.h"
 #include "lldb/Target/RegisterContext.h"
 #include "lldb/Target/StackFrame.h"
 #include "lldb/Target/Target.h"
@@ -1301,8 +1301,50 @@ bool ClikeExpressionDeclMap::LookupType(
     target->GetImages().FindTypes(nullptr, query, results);
   }
   lldb::TypeSP type_sp = results.GetFirstType();
-  if (!type_sp)
+  if (!type_sp) {
+    // No debug info defines this name (e.g. an ObjC class built with -g0), so
+    // ask the ObjC runtime. Its first class lookup is a nested expression
+    // evaluation that corrupted parser state (TestNamespaceLookup), so only try
+    // it in ObjC mode or when an `OBJC_CLASS_$_` symbol exists.
+    bool objc_mode = m_ast_context && m_ast_context->getLangOpts().ObjC;
+    bool try_runtime = false;
+    if (!scope.IsValid()) {
+      if (objc_mode) {
+        try_runtime = true;
+      } else {
+        ConstString class_symbol(("OBJC_CLASS_$_" + name.GetStringRef()).str());
+        SymbolContextList sc_list;
+        target->GetImages().FindSymbolsWithNameAndType(
+            class_symbol, lldb::eSymbolTypeObjCClass, sc_list);
+        try_runtime = !sc_list.IsEmpty();
+      }
+    }
+    if (try_runtime) {
+      if (lldb::ProcessSP process_sp = target->GetProcessSP()) {
+        if (ObjCLanguageRuntime *runtime =
+                ObjCLanguageRuntime::Get(*process_sp)) {
+          if (TypeSystemClike *scratch = GetScratchClike(target)) {
+            CompilerType runtime_ct = scratch->CreateRuntimeObjCInterface(
+                name, *process_sp, *runtime);
+            if (runtime_ct) {
+              clang::QualType qt = GetGenerator().Generate(runtime_ct);
+              if (!qt.isNull()) {
+                if (const auto *obj_type = qt->getAs<clang::ObjCObjectType>()) {
+                  if (clang::ObjCInterfaceDecl *iface_decl =
+                          obj_type->getInterface()) {
+                    GetGenerator().CompleteObjCInterface(iface_decl);
+                    decls.push_back(iface_decl);
+                    return true;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
     return false;
+  }
   // Skip types from JIT'd expression modules. These are LLDB-internal (e.g. the
   // ObjC runtime's `struct ClassInfo`) and would cause spurious redefinition
   // errors.
