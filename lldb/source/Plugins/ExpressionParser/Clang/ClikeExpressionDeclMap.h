@@ -179,6 +179,26 @@ private:
   void LookUpLldbClass(clang::DeclarationName name,
                        llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
+  /// Resolve free overloaded operator functions (e.g. `operator==`) referenced
+  /// by an expression -- either explicitly (`operator==(a, b)`) or via operator
+  /// syntax (`a == b`). \p name is the CXXOperatorName DeclarationName clang
+  /// looked up; the target is searched for functions spelled `operator<X>` and
+  /// the generated FunctionDecls carry that same operator DeclarationName so
+  /// overload resolution binds to them. When \p scope_ns is non-null the lookup
+  /// is qualified (`A::operator<`): only operators whose own namespace matches
+  /// \p scope_ns are surfaced, and their generated decls are placed in it.
+  bool LookupOperatorFunctions(const clang::DeclContext *dc,
+                               clang::DeclarationName name,
+                               llvm::SmallVectorImpl<clang::NamedDecl *> &decls,
+                               const clang::NamespaceDecl *scope_ns = nullptr);
+
+  /// The clang DeclContext a generated free-operator FunctionDecl for
+  /// \p function should be placed in: the clang::NamespaceDecl matching the
+  /// operator's own TypeSystemClike namespace (so argument-dependent lookup
+  /// finds it for operator syntax like `a < b`), or null for an operator at
+  /// global scope (which stays at translation-unit scope).
+  clang::DeclContext *GetOperatorDeclContext(Function *function);
+
   /// Resolve free functions named \p name and generate FunctionDecls (with asm
   /// labels) for them so an expression can call them. When \p scope is a valid
   /// namespace CompilerDeclContext the search is restricted to that namespace
@@ -389,6 +409,11 @@ private:
   /// this off for its self-contained utility-function decl maps, the one
   /// case that actually needs the gate.
   bool m_lookups_enabled = true;
+  /// Set while LookupOperatorFunctions is running. Adding a generated operator
+  /// decl into its (external-visible) namespace makes clang reconcile that
+  /// name, which routes an operator lookup back here; this guard stops that
+  /// reentrant lookup from recursively resolving the same operators.
+  bool m_resolving_operators = false;
   /// The names whose resolution is currently in flight, so that a lookup clang
   /// routes back here while a generated decl is being placed into an
   /// external-visible decl context is not serviced a second time. See the
