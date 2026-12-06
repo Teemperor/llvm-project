@@ -54,7 +54,8 @@ public:
   ClikeExpressionDeclMap(
       bool keep_result_in_memory,
       Materializer::PersistentVariableDelegate *result_delegate,
-      const lldb::TargetSP &target);
+      const lldb::TargetSP &target, ValueObject *ctx_obj,
+      bool ignore_context_qualifiers);
   ~ClikeExpressionDeclMap() override;
 
   // ExpressionDeclMap
@@ -149,11 +150,11 @@ private:
                            clang::DeclarationName name, llvm::StringRef sname,
                            llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
-  /// FindExternalVisibleDecls for the identifier \p sname in the translation
-  /// unit \p dc.
+  /// FindExternalVisibleDecls for \p name (spelled \p sname) in the
+  /// translation unit \p dc.
   bool FindVisibleDeclsInTranslationUnit(
-      const clang::DeclContext *dc, llvm::StringRef sname,
-      llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+      const clang::DeclContext *dc, clang::DeclarationName name,
+      llvm::StringRef sname, llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
   /// Look up a local variable by name in the current frame and create a
   /// reference-typed VarDecl for it in \p dc.
@@ -164,6 +165,14 @@ private:
   clang::NamedDecl *
   CreateLocalVarsNamespace(const clang::DeclContext *dc,
                            llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
+  /// Provide `$__lldb_class` (the type of the enclosing method's object) so an
+  /// expression evaluated in a member function can use `this` and reach members
+  /// unqualified. Mirrors ClangExpressionDeclMap::LookUpLldbClass' `this`-based
+  /// path.
+  void LookUpLldbClass(clang::DeclarationName name,
+                       llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+  CompilerType GetLldbClassType();
 
   /// Generate FunctionDecls in \p dc for free functions named \p name, in
   /// \p scope if valid, otherwise target-wide. \p shared_seen dedups by
@@ -250,6 +259,13 @@ private:
   LookupInFrameNamespaces(const clang::DeclContext *dc, ConstString name,
                           llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
+  /// If the frame function is a (possibly static) member function, resolve
+  /// \p name to a static data member of its class (e.g. `s_a` to `A::s_a`),
+  /// which the global search rejects so it can't shadow `::s_a`. Decls are
+  /// created in \p dc (the translation unit).
+  bool LookupInFrameClass(const clang::DeclContext *dc, ConstString name,
+                          llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
   /// Look up a persistent expression variable (e.g. a prior result \c $0 or a
   /// user variable \c $foo) and create a reference-typed VarDecl for it.
   bool
@@ -270,8 +286,13 @@ private:
                       llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
   const lldb::TargetSP m_target;
+  ValueObject *m_ctx_obj;
   Materializer::PersistentVariableDelegate *m_result_delegate;
   bool m_keep_result_in_memory;
+  /// Set for `--c++-ignore-context-qualifiers`: the synthesized `$__lldb_expr`
+  /// method drops the enclosing method's cv-qualifiers, matching the
+  /// definition emitted by ClangExpressionSourceCode.
+  bool m_ignore_context_qualifiers = false;
 
   clang::ASTContext *m_ast_context = nullptr;
   std::optional<ClangASTGenerator> m_generator;

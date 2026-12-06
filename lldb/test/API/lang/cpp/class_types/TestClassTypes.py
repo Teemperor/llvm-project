@@ -15,6 +15,7 @@ class ClassTypesTestCase(TestBase):
         # Find the line number to break for main.cpp.
         self.line = line_number("main.cpp", "// Set break point at this line.")
 
+    @add_test_categories(["typesystem-clike"])
     def test_with_run_command(self):
         """Test 'frame variable this' when stopped on a class constructor."""
         self.build()
@@ -53,6 +54,7 @@ class ClassTypesTestCase(TestBase):
         )
 
     @add_test_categories(["pyapi"])
+    @add_test_categories(["typesystem-clike"])
     def test_with_python_api(self):
         """Use Python APIs to create a breakpoint by (filespec, line)."""
         self.build()
@@ -106,6 +108,7 @@ class ClassTypesTestCase(TestBase):
 
         process.Continue()
 
+    @add_test_categories(["typesystem-clike"])
     def test_with_expr_parser(self):
         """Test 'frame variable this' and 'expr this' when stopped inside a constructor."""
         self.build()
@@ -169,6 +172,7 @@ class ClassTypesTestCase(TestBase):
             patterns=[r"\(int\) \$[0-9]+ = 66"],
         )
 
+    @add_test_categories(["typesystem-clike"])
     def test_with_constructor_name(self):
         """Test 'frame variable this' and 'expr this' when stopped inside a constructor."""
         self.build()
