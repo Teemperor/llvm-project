@@ -21,6 +21,8 @@
 #include "clang/AST/Expr.h"
 #include "llvm/ADT/StringSwitch.h"
 
+#include <algorithm>
+
 using namespace lldb_private;
 namespace ct = clike;
 
