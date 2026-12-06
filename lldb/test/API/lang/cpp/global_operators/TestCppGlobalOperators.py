@@ -18,6 +18,7 @@ class TestCppGlobalOperators(TestBase):
 
         return thread.GetSelectedFrame()
 
+    @add_test_categories(["typesystem-clike"])
     def test_equals_operator(self):
         frame = self.prepare_executable_and_get_frame()
 
@@ -60,6 +61,7 @@ class TestCppGlobalOperators(TestBase):
         self.assertEqual(got_type.GetPointeeType().GetName(), "Struct")
 
     @skipIfMTE  # Expression evaluation of overridden operator new fails under MTE.
+    @add_test_categories(["typesystem-clike"])
     def test_operator_new(self):
         frame = self.prepare_executable_and_get_frame()
 
