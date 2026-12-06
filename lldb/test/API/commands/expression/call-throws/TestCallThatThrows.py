@@ -19,6 +19,7 @@ class ExprCommandWithThrowTestCase(TestBase):
 
     @add_test_categories(["objc"])
     @expectedFailureAll(archs=["arm64e"])
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         """Test calling a function that throws and ObjC exception."""
         self.build()
