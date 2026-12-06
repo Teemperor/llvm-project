@@ -21,6 +21,7 @@ add_lldb_library(lldbPluginExpressionParserClang
   ClangUtil.cpp
   ClangUtilityFunction.cpp
   CppModuleConfiguration.cpp
+  CppModuleHandler.cpp
   CxxModuleHandler.cpp
   ExpressionDeclMap.cpp
   Generator/ClangASTGenerator.cpp
