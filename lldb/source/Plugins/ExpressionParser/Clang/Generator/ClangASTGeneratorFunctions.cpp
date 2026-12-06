@@ -15,6 +15,7 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
+#include "clang/AST/DeclarationName.h"
 
 using namespace lldb_private;
 namespace ct = clike;
@@ -58,6 +59,19 @@ ClangASTGenerator::GenerateFunction(llvm::StringRef name,
       TypeSystemClike::GetClikeType(function_clike_type.GetOpaqueQualType())));
   return BuildFunction(clang::DeclarationName(&ast.Idents.get(name)),
                        function_qt, asm_label, clike_fn);
+}
+
+clang::FunctionDecl *
+ClangASTGenerator::GenerateFunction(clang::DeclarationName name,
+                                    const CompilerType &function_clike_type,
+                                    llvm::StringRef asm_label) {
+  GenerationGuard guard(*this);
+  clang::QualType function_qt = Generate(function_clike_type);
+  if (function_qt.isNull() || !function_qt->getAs<clang::FunctionProtoType>())
+    return nullptr;
+  auto *clike_fn = llvm::dyn_cast_or_null<ct::FunctionType>(Desugar(
+      TypeSystemClike::GetClikeType(function_clike_type.GetOpaqueQualType())));
+  return BuildFunction(name, function_qt, asm_label, clike_fn);
 }
 
 clang::FunctionDecl *
