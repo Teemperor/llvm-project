@@ -85,6 +85,11 @@ private:
   /// TypedefType aliasing the recursively-converted underlying type.
   CompilerType ConvertTypedef(const clang::TypedefType *tdt);
 
+  /// Rebuild the `id` / `Class` pseudo-types or an Objective-C class pointer
+  /// (`Foo *`) the parser formed, neither of which is in the reverse map.
+  CompilerType
+  ConvertObjCObjectPointer(const clang::ObjCObjectPointerType *objc_ptr);
+
   /// Rebuild a simple derived type the parser formed on its own (a reference,
   /// pointer, complex, function, vector, or array) from its recursively-mapped
   /// pointee/element.

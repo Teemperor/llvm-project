@@ -400,7 +400,39 @@ CompilerType ClangTypeConverter::ConvertTypedef(const clang::TypedefType *tdt) {
                                    builder.GetIdentifier(decl->getName()));
 }
 
+CompilerType ClangTypeConverter::ConvertObjCObjectPointer(
+    const clang::ObjCObjectPointerType *objc_ptr) {
+  // The built-in `id` / `Class` pseudo-types (an ObjCObjectPointerType whose
+  // object type has no backing interface). We generate these from the `id` /
+  // `Class` typedefs (see GenerateType), so they aren't in the reverse map;
+  // rebuild them as a pointer to the opaque `objc_object` / `objc_class`
+  // record, matching how TypeSystemClike models `id` (see IsPossibleDynamicType
+  // / the DWARF parser).
+  if (objc_ptr->isObjCIdType() || objc_ptr->isObjCClassType()) {
+    clike::Builder builder(m_target);
+    const bool is_class = objc_ptr->isObjCClassType();
+    CompilerType opaque = builder.CreateRecordType(
+        builder.GetGlobalScope(), is_class ? "objc_class" : "objc_object",
+        /*byte_size=*/std::nullopt, /*is_cpp_class=*/false,
+        /*is_union=*/false);
+    CompilerType ptr = builder.CreatePointerType(opaque);
+    // `id` / `Class` are typedefs over `objc_object *` / `objc_class *`;
+    // preserve that spelling so an expression result prints as `(id)` /
+    // `(Class)` rather than the underlying `objc_object *` (matching how the
+    // DWARF parser models `id` and TypeSystemClang's result type).
+    return builder.CreateTypedefType(builder.GetGlobalScope(),
+                                     is_class ? "Class" : "id", ptr);
+  }
+  // A pointer to an Objective-C class (`Foo *`) the parser formed. Map the
+  // pointee interface and wrap it in a cpp pointer.
+  if (CompilerType pointee = Convert(objc_ptr->getPointeeType()))
+    return clike::Builder(m_target).CreatePointerType(pointee);
+  return {};
+}
+
 CompilerType ClangTypeConverter::ConvertDerived(clang::QualType qt) {
+  if (const auto *objc_ptr = qt->getAs<clang::ObjCObjectPointerType>())
+    return ConvertObjCObjectPointer(objc_ptr);
   if (qt->isReferenceType()) {
     if (CompilerType pointee = Convert(qt->getPointeeType()))
       return clike::Builder(m_target).CreateReferenceType(

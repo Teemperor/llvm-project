@@ -31,6 +31,7 @@ class CXXRecordDecl;
 class FieldDecl;
 class FunctionDecl;
 class TagDecl;
+class ObjCInterfaceDecl;
 class ClassTemplateSpecializationDecl;
 } // namespace clang
 
@@ -41,6 +42,7 @@ class TypeSystemClike;
 namespace clike {
 class Type;
 class RecordType;
+class ObjCInterfaceType;
 class Namespace;
 class DeclarationContext;
 class FunctionType;
@@ -119,6 +121,13 @@ public:
   /// external source when Clang requires the full definition. Returns true if
   /// \p tag_decl was created by this generator (and is now complete).
   bool CompleteRecord(clang::TagDecl *tag_decl);
+
+  /// Complete an Objective-C interface previously handed out by Generate().
+  /// Called by the external source (via
+  /// ExternalASTSource::CompleteType(ObjCInterfaceDecl*)) when Clang requires
+  /// the full definition (its ivars/superclass). Returns true if \p iface_decl
+  /// was created by this generator (and is now complete).
+  bool CompleteObjCInterface(clang::ObjCInterfaceDecl *iface_decl);
 
   /// Resolve a type declared inside a record created by this generator (a
   /// nested class/union/enum/typedef) by its unqualified \p name, so a
@@ -268,6 +277,14 @@ private:
   /// "not yet been computed by Sema" assert in DeclCXX.h.
   void MarkImplicitCopyOpsDeletedByUserMove(clang::CXXRecordDecl *decl);
 
+  /// Complete an Objective-C interface's ivars/superclass from its
+  /// clike description. The ivars are added as clang::ObjCIvarDecls
+  /// (not FieldDecls) and the superclass wired up via setSuperClass, so clang
+  /// lays it out with the Objective-C runtime ABI rather than as a C++ record
+  /// (which would misclassify runtime-offset bitfield ivars and assert in
+  /// checkBitfieldClipping during expression codegen).
+  void PopulateObjCInterface(clang::ObjCInterfaceDecl *iface_decl);
+
   /// If \p rec (owned by \p ts) is an incomplete record whose complete
   /// definition lives in a *different* module of the target, find that complete
   /// record and rebind \p ts / \p rec to it. Returns true if a cross-module
@@ -340,6 +357,16 @@ private:
   /// per name in a program). Records with an empty name (unnamed /
   /// expression-local) are never entered here.
   llvm::StringMap<void *> m_records_by_name;
+
+  /// Like m_records_by_name, but for Objective-C interfaces (keyed by class
+  /// name). ObjC classes have no ASTImporter to unify them either, and the same
+  /// class can arrive from several sources with no shared cpp type: the ObjC
+  /// runtime (LookupType), an imported Clang module (GetModuleObjCInterface),
+  /// and plain debug info. Without unification each produces a distinct
+  /// clang::ObjCInterfaceDecl, so a name lookup finds several `NSString` (a
+  /// spurious "ambiguous" reference) and `NSString *` from two sources are
+  /// incompatible types. Reuse the first decl generated for a given class name.
+  llvm::StringMap<clang::ObjCInterfaceDecl *> m_objc_interfaces_by_name;
 
   /// clike::Namespace -> the clang::NamespaceDecl the decl map created
   /// for it, so generated types are placed in the matching namespace.
@@ -418,6 +445,19 @@ private:
   /// definition (see AddDeclToContext), added to it by PopulateRecord.
   llvm::DenseMap<const clang::RecordDecl *, llvm::SmallVector<clang::Decl *, 1>>
       m_pending_nested_decls;
+
+  /// Per-interface bookkeeping for lazy completion of Objective-C classes,
+  /// mirroring m_records but for ObjCInterfaceDecls (which are not RecordDecls
+  /// so they don't route through m_records / CompleteRecord).
+  struct ObjCInterfaceInfo {
+    TypeSystemClike *ts = nullptr;
+    clike::ObjCInterfaceType *clike_iface = nullptr;
+    clang::ObjCInterfaceDecl *clang_decl = nullptr;
+    bool completed = false;
+  };
+  llvm::DenseMap<const clang::ObjCInterfaceDecl *,
+                 std::unique_ptr<ObjCInterfaceInfo>>
+      m_objc_interfaces;
 };
 
 } // namespace lldb_private
