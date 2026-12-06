@@ -43,6 +43,7 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/RecordLayout.h"
+#include "clang/AST/VTableBuilder.h"
 #include "clang/Basic/Builtins.h"
 #include "clang/Basic/Diagnostic.h"
 #include "clang/Basic/DiagnosticOptions.h"
@@ -414,6 +415,58 @@ void ClangASTGenerator::DumpRecords(const llvm::Triple &triple,
       /*Deserialize=*/false, /*DumpLookups=*/false, /*DumpDeclTypes=*/false,
       clang::ADOF_Default);
   consumer->HandleTranslationUnit(ast);
+}
+
+std::optional<uint64_t>
+ClangASTGenerator::ComputeVBaseOffsetOffset(const llvm::Triple &triple,
+                                            const CompilerType &derived,
+                                            const CompilerType &vbase) {
+  ScratchClangAST scratch(triple);
+  if (!scratch.target_info)
+    return std::nullopt;
+  clang::ASTContext &ast = scratch.ast;
+
+  // EnsureComplete also completes the bases. LayoutRecord omits virtual bases
+  // from its offsets, so clang lays them out itself, giving the vtable layout
+  // we query.
+  ClangASTGenerator generator(ast);
+  clang::QualType derived_qt = generator.Generate(derived);
+  if (derived_qt.isNull())
+    return std::nullopt;
+  generator.EnsureComplete(derived_qt);
+
+  // The vbase decl must live in the same context; generating it just returns
+  // the record already created while completing the derived record (identity is
+  // keyed on the clike record), so this does not create a second decl.
+  clang::QualType vbase_qt = generator.Generate(vbase);
+  if (vbase_qt.isNull())
+    return std::nullopt;
+
+  const auto *derived_decl = derived_qt->getAsCXXRecordDecl();
+  const auto *vbase_decl = vbase_qt->getAsCXXRecordDecl();
+  if (!derived_decl || !vbase_decl || !derived_decl->isCompleteDefinition())
+    return std::nullopt;
+  // A vtable-relative vbase offset only exists when the derived type has a
+  // vtable. A class with a virtual base is a "dynamic class" (it needs a vtable
+  // to store the vbase offset) even if it declares no virtual member functions,
+  // so query isDynamicClass() rather than isPolymorphic().
+  if (!derived_decl->isDynamicClass())
+    return std::nullopt;
+
+  clang::VTableContextBase *vtable_ctx = ast.getVTableContext();
+  if (!vtable_ctx || vtable_ctx->isMicrosoft())
+    return std::nullopt;
+  auto &itanium = static_cast<clang::ItaniumVTableContext &>(*vtable_ctx);
+
+  clang::CharUnits ooo =
+      itanium.getVirtualBaseOffsetOffset(derived_decl, vbase_decl);
+  // getVirtualBaseOffsetOffset returns a negative offset from the vtable
+  // pointer; TypeSystemClike's ReadVirtualBaseOffset subtracts a positive
+  // value.
+  int64_t q = ooo.getQuantity();
+  if (q >= 0)
+    return std::nullopt;
+  return static_cast<uint64_t>(-q);
 }
 
 clang::QualType ClangASTGenerator::GenerateBuiltin(ct::Type *clike_type) {
