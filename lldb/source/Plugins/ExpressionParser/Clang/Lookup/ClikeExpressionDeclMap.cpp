@@ -396,6 +396,10 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     found |= LookupType(dc, ConstString(sname), /*module=*/nullptr,
                         CompilerDeclContext(), decls);
     found |= LookupNamespace(dc, ConstString(sname), decls);
+    // Tried before the symbol fallback so a module function like `getpid` gets
+    // its real signature instead of `__unknown_anytype`.
+    if (!found)
+      found = LookupModuleFunctions(ConstString(sname), decls);
     // Last resort: a code symbol without debug info (e.g. `strlen`). The
     // expression must cast the call to a concrete type.
     if (!found)
