@@ -86,6 +86,12 @@ public:
   /// \p tag_decl was created by this generator (and is now complete).
   bool CompleteRecord(clang::TagDecl *tag_decl);
 
+  /// Return the decl of the type \p name nested in \p record_decl, or null.
+  /// Nested types are generated on lookup rather than when the record is
+  /// completed, so self-referential nested types don't recurse infinitely.
+  clang::NamedDecl *LookupNestedType(const clang::RecordDecl *record_decl,
+                                     llvm::StringRef name);
+
   /// Provide the debug-info layout for a record created by this generator.
   /// Returns false when the record is unknown (letting Clang lay it out).
   bool LayoutRecord(
@@ -181,12 +187,22 @@ private:
                                       clike::ComplexType *cx);
   /// @}
 
-  /// The clang DeclContext to create a type declared in \p clike_ctx in: the
-  /// clang::NamespaceDecl of a namespace (see GetDeclContextForNamespace).
-  /// Types declared anywhere else are placed in the translation unit.
+  /// The clang DeclContext for types declared in \p clike_ctx: a NamespaceDecl
+  /// or a generated CXXRecordDecl. Types declared in functions, or in records
+  /// without a CXXRecordDecl, go into the translation unit.
   clang::DeclContext *
   GetDeclContextFor(TypeSystemClike &ts,
                     const clike::DeclarationContext *clike_ctx);
+
+  /// Add \p decl to \p decl_ctx. Clang only allows adding a member to a
+  /// record with a definition, so a type nested in a record that is still a
+  /// forward declaration is only added once PopulateRecord starts the record's
+  /// definition.
+  void AddDeclToContext(clang::DeclContext *decl_ctx, clang::Decl *decl);
+
+  /// Add the type \p decl nested in \p record, which must have a definition,
+  /// to \p record.
+  void AddNestedDecl(clang::CXXRecordDecl *record, clang::Decl *decl);
 
   /// Complete a record's fields/bases from its clike description.
   void PopulateRecord(clang::RecordDecl *record_decl);
@@ -277,12 +293,20 @@ private:
     /// the synthetic unnamed bitfields filling gaps of padding bitfields
     /// omitted by DWARF.
     llvm::DenseMap<const clang::FieldDecl *, uint64_t> field_bit_offsets;
+    /// Nested types (by unqualified name) already resolved and parented into
+    /// this record via LookupNestedType, so a repeated lookup reuses the decl.
+    llvm::StringMap<clang::NamedDecl *> nested_types;
   };
   // Values are held behind unique_ptr so a RecordInfo& stays valid across the
   // recursive GenerateType/completion calls that insert new entries here (a
   // DenseMap rehash would otherwise invalidate references into it).
   llvm::DenseMap<const clang::RecordDecl *, std::unique_ptr<RecordInfo>>
       m_records;
+
+  /// Nested types created in a generated record before the record had a
+  /// definition (see AddDeclToContext), added to it by PopulateRecord.
+  llvm::DenseMap<const clang::RecordDecl *, llvm::SmallVector<clang::Decl *, 1>>
+      m_pending_nested_decls;
 
   // Helpers of PopulateRecord.
   struct RecordLayoutState;

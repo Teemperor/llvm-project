@@ -142,6 +142,13 @@ private:
                               llvm::StringRef sname,
                               llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
 
+  /// FindExternalVisibleDecls for \p name (spelled \p sname) in the record
+  /// \p rd.
+  bool
+  FindVisibleDeclsInRecord(const clang::RecordDecl *rd,
+                           clang::DeclarationName name, llvm::StringRef sname,
+                           llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
   /// FindExternalVisibleDecls for the identifier \p sname in the translation
   /// unit \p dc.
   bool FindVisibleDeclsInTranslationUnit(
