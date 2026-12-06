@@ -176,6 +176,13 @@ private:
                        llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
   CompilerType GetLldbClassType();
 
+  /// Provide `$__lldb_objc_class`, the enclosing ObjC method's class: the
+  /// pointee of `self` for an instance method, or the class named in the
+  /// `+[Class sel]` function name for a class method. Mirrors
+  /// ClangExpressionDeclMap::LookUpLldbObjCClass.
+  void LookUpLldbObjCClass(clang::DeclarationName name,
+                           llvm::SmallVectorImpl<clang::NamedDecl *> &decls);
+
   /// Resolve free overloaded operators for the operator name \p name. If
   /// \p scope_ns is set the lookup is qualified (`A::operator<`) and only
   /// operators in that namespace are found and placed there.
