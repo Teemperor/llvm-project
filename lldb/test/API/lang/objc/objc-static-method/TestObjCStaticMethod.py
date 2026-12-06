@@ -17,6 +17,7 @@ class TestObjCStaticMethod(TestBase):
 
     @add_test_categories(["pyapi"])
     # <rdar://problem/9745789> "expression" can't call functions in class methods
+    @add_test_categories(["typesystem-clike"])
     def test_with_python_api(self):
         """Test calling functions in static methods."""
         self.build()
