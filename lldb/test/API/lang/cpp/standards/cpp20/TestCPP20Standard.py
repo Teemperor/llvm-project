@@ -7,6 +7,7 @@ from lldbsuite.test import lldbutil
 class TestCPP20Standard(TestBase):
     @add_test_categories(["libc++"])
     @skipIf(compiler="clang", compiler_version=["<", "11.0"])
+    @add_test_categories(["typesystem-clike"])
     def test_cpp20(self):
         """
         Tests that we can evaluate an expression in C++20 mode
