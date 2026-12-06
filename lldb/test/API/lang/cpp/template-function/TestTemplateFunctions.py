@@ -57,10 +57,12 @@ class TemplateFunctionsTestCase(TestBase):
 
     @skipIfWindows
     @requireExpressionEvaluation
+    @add_test_categories(["typesystem-clike"])
     def test_template_function_with_cast(self):
         self.do_test_template_function(True)
 
     @skipIfWindows
     @expectedFailureAll(debug_info=["dwarf", "gmodules", "dwo"])
+    @add_test_categories(["typesystem-clike"])
     def test_template_function_without_cast(self):
         self.do_test_template_function(False)
