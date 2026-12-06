@@ -89,9 +89,11 @@ private:
 ClikeExpressionDeclMap::ClikeExpressionDeclMap(
     bool keep_result_in_memory,
     Materializer::PersistentVariableDelegate *result_delegate,
-    const lldb::TargetSP &target)
-    : m_target(target), m_result_delegate(result_delegate),
-      m_keep_result_in_memory(keep_result_in_memory) {}
+    const lldb::TargetSP &target, ValueObject *ctx_obj,
+    bool ignore_context_qualifiers)
+    : m_target(target), m_ctx_obj(ctx_obj), m_result_delegate(result_delegate),
+      m_keep_result_in_memory(keep_result_in_memory),
+      m_ignore_context_qualifiers(ignore_context_qualifiers) {}
 
 ClikeExpressionDeclMap::~ClikeExpressionDeclMap() {
   // The parser ID is this object's address, so parser vars left behind on the
@@ -234,7 +236,7 @@ bool ClikeExpressionDeclMap::FindExternalVisibleDecls(
     return FindVisibleDeclsInRecord(rd, name, sname, decls);
 
   if (llvm::isa<clang::TranslationUnitDecl>(dc))
-    return FindVisibleDeclsInTranslationUnit(dc, sname, decls);
+    return FindVisibleDeclsInTranslationUnit(dc, name, sname, decls);
   return false;
 }
 
@@ -258,8 +260,12 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInRecord(
 }
 
 bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
-    const clang::DeclContext *dc, llvm::StringRef sname,
-    llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+    const clang::DeclContext *dc, clang::DeclarationName name,
+    llvm::StringRef sname, llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
+  if (sname == "$__lldb_class") {
+    LookUpLldbClass(name, decls);
+    return !decls.empty();
+  }
   if (sname == "$__lldb_local_vars") {
     CreateLocalVarsNamespace(decls);
     return true;
@@ -301,13 +307,19 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     // synthetic `$__lldb_local_vars` namespace (i.e. when the
     // `target.experimental.inject-local-vars` setting is off). This mirrors
     // ClangExpressionDeclMap, which always performs a local-variable lookup
-    // for unqualified names before falling back to globals.
-    if (LookupLocalVariable(dc, ConstString(sname), decls))
+    // for unqualified names before falling back to globals. A context-object
+    // evaluation is scoped to the object, so locals must not shadow its members
+    // there.
+    if (!m_ctx_obj && LookupLocalVariable(dc, ConstString(sname), decls))
       return true;
     // Unqualified name: first honor the frame's enclosing namespace scope
     // (an expression in `A::B::f` should see names in `A::B`, then `A`), then
     // fall through to a global-scope search.
     if (LookupInFrameNamespaces(dc, ConstString(sname), decls))
+      return true;
+    // Static data members of the frame's class (e.g. `s_a` for `A::s_a`) are
+    // rejected by the global search below, so resolve them here.
+    if (LookupInFrameClass(dc, ConstString(sname), decls))
       return true;
     // A name at file scope can refer to a global variable or a function.
     // Prefer the variable (an object shadows a function of the same name in

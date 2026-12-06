@@ -9,6 +9,8 @@
 #include "ClikeExpressionDeclMap.h"
 
 #include "LookupInternal.h"
+#include "Plugins/ExpressionParser/Clang/ClangExpressionUtil.h"
+#include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
 #include "lldb/Core/Module.h"
@@ -116,6 +118,44 @@ bool ClikeExpressionDeclMap::LookupLocalVariable(
     return true;
   }
 
+  // No local matched. Lambda captures are also exposed as locals, so look them
+  // up as members of the closure object, like ClangExpressionDeclMap.
+  auto find_capture = [](ConstString varname, StackFrame *f) -> ValueObjectSP {
+    if (auto lambda = ClangExpressionUtil::GetLambdaValueObject(f))
+      return lambda->GetChildMemberWithName(varname);
+    return nullptr;
+  };
+  if (ValueObjectSP capture = find_capture(name, frame)) {
+    CompilerType capture_type = capture->GetCompilerType();
+    if (!capture_type || !capture_type.GetTypeSystem<TypeSystemClike>())
+      return false;
+    clang::QualType qt = GetGenerator().Generate(capture_type);
+    if (qt.isNull()) {
+      LLDB_LOG(log, "ClikeEDM: couldn't generate a parser type for capture {0}",
+               name);
+      return false;
+    }
+    clang::QualType var_qt =
+        qt->isReferenceType() ? qt : m_ast_context->getLValueReferenceType(qt);
+    auto *vd = clang::VarDecl::Create(
+        *m_ast_context, const_cast<clang::DeclContext *>(dc),
+        clang::SourceLocation(), clang::SourceLocation(),
+        &m_ast_context->Idents.get(name.GetStringRef()), var_qt, nullptr,
+        clang::SC_Static);
+    decls.push_back(vd);
+
+    auto *entity = new ClangExpressionVariable(capture);
+    m_found_entities.AddNewlyConstructedVariable(entity);
+    entity->EnableParserVars(GetParserID());
+    ClangExpressionVariable::ParserVars *pv =
+        entity->GetParserVars(GetParserID());
+    pv->m_named_decl = vd;
+    pv->m_llvm_value = nullptr;
+    pv->m_lldb_valobj_provider = std::move(find_capture);
+    if (var_qt->isReferenceType())
+      entity->m_flags |= ClangExpressionVariable::EVTypeIsReference;
+    return true;
+  }
   return false;
 }
 
