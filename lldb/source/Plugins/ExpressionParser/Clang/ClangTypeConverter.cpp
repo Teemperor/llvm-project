@@ -11,6 +11,7 @@
 #include "ClangASTGenerator.h"
 
 #include "Plugins/TypeSystem/Clike/Builder.h"
+#include "Plugins/TypeSystem/Clike/Cpp/ClassType.h"
 #include "Plugins/TypeSystem/Clike/RecordType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
@@ -244,6 +245,28 @@ CompilerType ClangTypeConverter::ConvertRecord(const clang::RecordType *rt) {
         builder.GetIdentifier(rd->getName()));
     auto *clike_record = llvm::cast<ct::RecordType>(
         static_cast<ct::Type *>(record.GetOpaqueQualType()));
+    // Base classes (C++ only). The layout is complete here, so use its concrete
+    // base offsets (unlike DWARF, where virtual bases have none). Emit direct
+    // bases in declaration order to match TypeSystemClang.
+    auto *clike_class = llvm::dyn_cast<ct::ClassType>(clike_record);
+    if (const auto *cxx = llvm::dyn_cast<clang::CXXRecordDecl>(rd);
+        cxx && clike_class) {
+      for (const clang::CXXBaseSpecifier &base : cxx->bases()) {
+        const auto *base_rd = base.getType()->getAsCXXRecordDecl();
+        if (!base_rd)
+          continue;
+        CompilerType base_type = Convert(base.getType());
+        if (!base_type)
+          return {};
+        const bool is_virtual = base.isVirtual();
+        clang::CharUnits off = is_virtual ? layout.getVBaseClassOffset(base_rd)
+                                          : layout.getBaseClassOffset(base_rd);
+        builder.AddBaseClass(
+            *clike_class,
+            static_cast<ct::Type *>(base_type.GetOpaqueQualType()),
+            off.getQuantity(), is_virtual);
+      }
+    }
     unsigned field_idx = 0;
     for (const clang::FieldDecl *fd : rd->fields()) {
       CompilerType field_type = Convert(fd->getType());
