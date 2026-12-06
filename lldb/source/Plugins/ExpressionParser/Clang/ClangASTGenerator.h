@@ -267,6 +267,14 @@ private:
   bool RedirectToCrossModuleDefinition(TypeSystemClike *&ts,
                                        clike::RecordType *&rec);
 
+  /// If the ObjC runtime knows more ivars than \p iface has (e.g. from a class
+  /// extension in another image), rebind \p ts and \p iface to a scratch copy
+  /// completed from the runtime and return true. Mirrors
+  /// TypeSystemClike::GetRuntimeCompletedObjCType.
+  bool
+  RedirectObjCInterfaceToRuntimeDefinition(TypeSystemClike *&ts,
+                                           clike::ObjCInterfaceType *&iface);
+
   /// Build a ClassTemplateSpecializationDecl, with a synthesized
   /// ClassTemplateDecl, for the template instantiation \p rec so a template-id
   /// like `TestObj<int>` in an expression resolves. The decl is created as a

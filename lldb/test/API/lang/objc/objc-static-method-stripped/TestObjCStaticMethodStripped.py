@@ -21,6 +21,7 @@ class TestObjCStaticMethodStripped(TestBase):
         bugnumber="This test requires a stripped binary and a dSYM",
     )
     # <rdar://problem/12042992>
+    @add_test_categories(["typesystem-clike"])
     def test_with_python_api(self):
         """Test calling functions in static methods with a stripped binary."""
         if self.getArchitecture() == "i386":
