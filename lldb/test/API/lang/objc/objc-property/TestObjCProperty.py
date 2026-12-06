@@ -18,6 +18,7 @@ class ObjCPropertyTestCase(TestBase):
         self.source_name = "main.m"
 
     @add_test_categories(["pyapi"])
+    @add_test_categories(["typesystem-clike"])
     def test_objc_properties(self):
         """Test that expr uses the correct property getters and setters"""
         if self.getArchitecture() == "i386":
