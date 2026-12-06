@@ -23,6 +23,7 @@ add_lldb_library(lldbPluginExpressionParserClang
   ClangUtilityFunction.cpp
   ClikeExpressionDeclMap.cpp
   CppModuleConfiguration.cpp
+  CppModuleHandler.cpp
   CxxModuleHandler.cpp
   ExpressionDeclMap.cpp
   IRDynamicChecks.cpp
