@@ -9,6 +9,7 @@
 #include "ClangASTGenerator.h"
 
 #include "ClangASTGeneratorInternal.h"
+#include "Plugins/TypeSystem/Clike/Cpp/ClassType.h"
 #include "Plugins/TypeSystem/Clike/RecordType.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
@@ -603,6 +604,12 @@ void ClangASTGenerator::PopulateRecord(clang::RecordDecl *record_decl) {
   }
 
   PromoteAnonymousMembers(m_ast, decl, anon_fields);
+
+  // Static data members become static VarDecls in the record. Constant integral
+  // members get an initializer so they fold; others are resolved at runtime by
+  // their mangled name or asm label.
+  for (uint32_t i = 0; i < rec->GetNumStaticDataMembers(); ++i)
+    AddStaticDataMember(*ts, decl, *rec->GetStaticDataMemberAtIndex(i));
 
   if (!decl->isCompleteDefinition())
     decl->completeDefinition();
