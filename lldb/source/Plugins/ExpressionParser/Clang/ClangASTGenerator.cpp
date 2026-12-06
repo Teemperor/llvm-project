@@ -17,6 +17,7 @@
 #include "Plugins/TypeSystem/Clike/C/PointerType.h"
 #include "Plugins/TypeSystem/Clike/C/TypedefType.h"
 #include "Plugins/TypeSystem/Clike/Context.h"
+#include "Plugins/TypeSystem/Clike/Cpp/ClassType.h"
 #include "Plugins/TypeSystem/Clike/Cpp/Namespace.h"
 #include "Plugins/TypeSystem/Clike/Cpp/ReferenceType.h"
 #include "Plugins/TypeSystem/Clike/RecordType.h"
@@ -38,6 +39,7 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/Expr.h"
+#include "clang/AST/ExprCXX.h"
 #include "clang/AST/RecordLayout.h"
 #include "clang/Basic/Builtins.h"
 #include "clang/Basic/Diagnostic.h"
@@ -1049,6 +1051,47 @@ PromoteAnonymousMembers(clang::ASTContext &ast, clang::CXXRecordDecl *decl,
   }
 }
 
+void ClangASTGenerator::AddStaticDataMember(TypeSystemClike &ts,
+                                            clang::CXXRecordDecl *decl,
+                                            const ct::StaticDataMember &sm) {
+  clang::ASTContext &ast = m_ast;
+  clang::QualType member_qt = GenerateType(ts, &sm.type.Get());
+  if (member_qt.isNull())
+    return;
+
+  auto *vd = clang::VarDecl::CreateDeserialized(ast, clang::GlobalDeclID());
+  vd->setDeclContext(decl);
+  if (!sm.name.GetName().empty())
+    vd->setDeclName(&ast.Idents.get(sm.name.GetName()));
+  vd->setType(member_qt);
+  vd->setStorageClass(clang::SC_Static);
+  vd->setAccess(clang::AS_public);
+  if (!sm.mangled_name.GetName().empty())
+    vd->addAttr(
+        clang::AsmLabelAttr::CreateImplicit(ast, sm.mangled_name.GetName()));
+
+  // For a constant integral member, attach an initializer so `Record::c`
+  // folds to a compile-time constant (usable without a running target).
+  if (sm.HasConstValue() && member_qt->isIntegralOrEnumerationType()) {
+    clang::QualType init_qt = member_qt;
+    if (const auto *et = init_qt->getAs<clang::EnumType>())
+      init_qt = et->getDecl()->getDefinitionOrSelf()->getIntegerType();
+    unsigned width = ast.getIntWidth(init_qt);
+    bool is_signed = init_qt->isSignedIntegerOrEnumerationType();
+    llvm::APInt value(width, *sm.const_value, is_signed);
+    if (init_qt->isSpecificBuiltinType(clang::BuiltinType::Bool))
+      vd->setInit(clang::CXXBoolLiteralExpr::Create(
+          ast, !value.isZero(), init_qt.getUnqualifiedType(),
+          clang::SourceLocation()));
+    else
+      vd->setInit(clang::IntegerLiteral::Create(
+          ast, value, init_qt.getUnqualifiedType(), clang::SourceLocation()));
+    vd->setConstexpr(true);
+  }
+
+  decl->addDecl(vd);
+}
+
 void ClangASTGenerator::PopulateRecord(clang::RecordDecl *record_decl) {
   auto it = m_records.find(record_decl);
   if (it == m_records.end())
@@ -1126,6 +1169,12 @@ void ClangASTGenerator::PopulateRecord(clang::RecordDecl *record_decl) {
   }
 
   PromoteAnonymousMembers(m_ast, decl, anon_fields);
+
+  // Static data members become static VarDecls in the record. Constant integral
+  // members get an initializer so they fold; others are resolved at runtime by
+  // their mangled name or asm label.
+  for (uint32_t i = 0; i < rec->GetNumStaticDataMembers(); ++i)
+    AddStaticDataMember(*ts, decl, *rec->GetStaticDataMemberAtIndex(i));
 
   if (!decl->isCompleteDefinition())
     decl->completeDefinition();
