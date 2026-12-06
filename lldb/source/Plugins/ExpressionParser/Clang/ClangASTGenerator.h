@@ -31,6 +31,7 @@ class CXXRecordDecl;
 class FieldDecl;
 class FunctionDecl;
 class TagDecl;
+class ClassTemplateSpecializationDecl;
 } // namespace clang
 
 namespace lldb_private {
@@ -216,7 +217,25 @@ private:
   };
 
   /// Generate the clang type for \p clike_type, which is owned by \p ts.
-  clang::QualType GenerateType(TypeSystemClike &ts, clike::Type *clike_type);
+  ///
+  /// \p build_template_spec controls whether a template-instantiation record
+  /// (a name containing `<`) is eagerly force-completed to read its template
+  /// arguments and built as a ClassTemplateSpecializationDecl. This is required
+  /// only when the record is the type directly requested by the expression
+  /// parser (via Generate()), so that a template-id named in the expression
+  /// source resolves through template-id name lookup. It defaults to false: for
+  /// every type reached *transitively* (a field/base/pointee/reference/template
+  /// argument/member-function signature of the requested type) a plain record
+  /// suffices, and force-completing such a record just to build a
+  /// specialization decl would break lazy completion and, on a densely
+  /// cross-referenced type graph (e.g. clang's own Sema), cascade into
+  /// completing nearly every reachable template type. A transitively-reached
+  /// record is still completed on demand (via the CompleteType callback) if it
+  /// is ever actually used by value or dereferenced, and a plain complete
+  /// record supports `.`/`->` member access without needing the specialization
+  /// decl.
+  clang::QualType GenerateType(TypeSystemClike &ts, clike::Type *clike_type,
+                               bool build_template_spec = false);
 
   /// The clang DeclContext to create a type declared in \p clike_ctx in: the
   /// clang::NamespaceDecl of a namespace (see GetDeclContextForNamespace) or
@@ -259,6 +278,19 @@ private:
   /// solely through a pointer/reference, so it preserves lazy completion.
   bool RedirectToCrossModuleDefinition(TypeSystemClike *&ts,
                                        clike::RecordType *&rec);
+
+  /// Build a clang::ClassTemplateSpecializationDecl (backed by a synthesized
+  /// ClassTemplateDecl) for the class-template instantiation \p rec, so a
+  /// template-id such as `TestObj<int>` written in an expression resolves: the
+  /// parser looks the bare template name (`TestObj`) up as a ClassTemplateDecl
+  /// and applies the arguments. \p rec must be a template instantiation
+  /// (RecordType::IsTemplateInstantiation()). \p kind is the record's
+  /// clang::TagTypeKind, \p decl_ctx its declaration context. Returns the
+  /// specialization decl (a CXXRecordDecl), created as a forward declaration
+  /// like every other generated record.
+  clang::CXXRecordDecl *BuildClassTemplateSpecializationDecl(
+      TypeSystemClike &ts, clike::RecordType *rec, clang::TagTypeKind kind,
+      clang::DeclContext *decl_ctx, llvm::StringRef base_name);
 
   /// Complete any record type embedded by value in \p qt (the type itself, or
   /// an array element) so it can be used as a base/field.
