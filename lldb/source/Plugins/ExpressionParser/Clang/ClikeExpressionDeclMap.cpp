@@ -13,6 +13,7 @@
 #include "ClangPersistentVariables.h"
 #include "ClangTypeConverter.h"
 
+#include "Plugins/ExpressionParser/Clang/CppModuleHandler.h"
 #include "Plugins/Language/ObjC/ObjCLanguage.h"
 #include "Plugins/LanguageRuntime/ObjC/ObjCLanguageRuntime.h"
 #include "Plugins/TypeSystem/Clike/C/CVQualifiedType.h"
@@ -1577,6 +1578,18 @@ bool ClikeExpressionDeclMap::MaterializeNamespaceMap(
   // `::B`.
   clang::DeclContext *real_parent =
       GetGenerator().GetDeclContextForNamespace(clike_ns->GetParent());
+
+  // Reuse a namespace an imported C++ module created (e.g. `std`), see
+  // CppModuleHandler.
+  if (clang::NamespaceDecl *existing = CppModuleHandler::FindImportedNamespace(
+          real_parent, name.GetStringRef())) {
+    clang::Decl::castToDeclContext(existing)->setHasExternalVisibleStorage(
+        true);
+    GetGenerator().RegisterNamespace(clike_ns, existing);
+    m_namespace_maps.try_emplace(existing, std::move(map));
+    decls.push_back(existing);
+    return true;
+  }
 
   auto *nsd = clang::NamespaceDecl::Create(
       ast, real_parent, /*Inline=*/false, clang::SourceLocation(),

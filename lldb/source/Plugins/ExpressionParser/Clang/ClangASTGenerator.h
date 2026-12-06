@@ -296,6 +296,14 @@ private:
       TypeSystemClike &ts, clike::RecordType *rec, clang::TagTypeKind kind,
       clang::DeclContext *decl_ctx, llvm::StringRef base_name);
 
+  /// With `target.import-std-module`, take \p rec's specialization from the
+  /// loaded std module, which has the bodies of inline member functions that
+  /// have no symbols in the target. Returns null if unavailable.
+  clang::CXXRecordDecl *
+  TryGetStdModuleSpecialization(TypeSystemClike &ts, clike::RecordType *rec,
+                                llvm::StringRef qualified_name,
+                                llvm::StringRef base_name);
+
   /// Complete any record type embedded by value in \p qt (the type itself, or
   /// an array element) so it can be used as a base/field.
   void EnsureComplete(clang::QualType qt);
