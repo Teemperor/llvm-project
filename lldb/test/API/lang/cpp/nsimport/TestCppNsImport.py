@@ -9,6 +9,7 @@ from lldbsuite.test import lldbutil
 
 class TestCppNsImport(TestBase):
     @expectedFailureAll(debug_info=["pdb"], bugnumber="llvm.org/pr149498")
+    @add_test_categories(["typesystem-clike"])
     def test_with_run_command(self):
         """Tests imported namespaces in C++."""
         self.build()
