@@ -83,11 +83,16 @@ clang::QualType ClangASTGenerator::Generate(const CompilerType &clike_type) {
   auto *type = static_cast<ct::Type *>(clike_type.GetOpaqueQualType());
   if (!type)
     return {};
-  return GenerateType(*ts, *type);
+  // This is the type directly requested by the expression parser, so build a
+  // full template specialization decl for it if it is a template-id (needed for
+  // template-id name lookup). Everything reached transitively from here stays
+  // lazy (build_template_spec defaults to false).
+  return GenerateType(*ts, *type, /*build_template_spec=*/true);
 }
 
 clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
-                                                ct::Type &clike_type) {
+                                                ct::Type &clike_type,
+                                                bool build_template_spec) {
   // Return the cached translation if we already generated this type.
   auto cached = m_generated.find(&clike_type);
   if (cached != m_generated.end())
@@ -104,7 +109,7 @@ clang::QualType ClangASTGenerator::GenerateType(TypeSystemClike &ts,
 
   // A record registers the type it generates itself.
   if (auto *rec = llvm::dyn_cast<ct::RecordType>(&clike_type))
-    return GenerateRecordType(ts, *rec, decl_ctx);
+    return GenerateRecordType(ts, *rec, decl_ctx, build_template_spec);
 
   if (auto *ptr = llvm::dyn_cast<ct::PointerType>(&clike_type)) {
     result = GeneratePointerType(ts, *ptr);
