@@ -810,6 +810,36 @@ void TypeSystemClike::CompleteMemberFunctionsAssumingWriteLocked(
     parser->CompleteMemberFunctionsFromDWARF(*record);
 }
 
+std::vector<CompilerDeclContext>
+TypeSystemClike::GetUsingDirectiveNamespaces(Block &block) {
+  std::vector<CompilerDeclContext> namespaces;
+  auto *parser = llvm::dyn_cast_or_null<DWARFASTParserClike>(
+      GetSymbolFileParser<plugin::dwarf::DWARFASTParser>());
+  if (!parser)
+    return namespaces;
+  plugin::dwarf::DWARFDIE block_die =
+      DWARFASTParserClike::GetDIEForBlock(block);
+  if (!block_die)
+    return namespaces;
+  parser->CollectUsingDirectiveNamespaces(block_die, namespaces);
+  return namespaces;
+}
+
+std::vector<std::pair<ConstString, CompilerDeclContext>>
+TypeSystemClike::GetUsingDeclarations(Block &block) {
+  std::vector<std::pair<ConstString, CompilerDeclContext>> decls;
+  auto *parser = llvm::dyn_cast_or_null<DWARFASTParserClike>(
+      GetSymbolFileParser<plugin::dwarf::DWARFASTParser>());
+  if (!parser)
+    return decls;
+  plugin::dwarf::DWARFDIE block_die =
+      DWARFASTParserClike::GetDIEForBlock(block);
+  if (!block_die)
+    return decls;
+  parser->CollectUsingDeclarations(block_die, decls);
+  return decls;
+}
+
 uint32_t TypeSystemClike::GetPointerByteSize() {
   return m_context.GetLanguageOpts().GetBuiltinSizes().pointer_size;
 }

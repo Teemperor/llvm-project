@@ -11,6 +11,7 @@ class GlobalVariablesCppTestCase(TestBase):
         TestBase.setUp(self)
         self.source = lldb.SBFileSpec("main.cpp")
 
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         self.build()
 
@@ -78,6 +79,7 @@ class GlobalVariablesCppTestCase(TestBase):
     @expectedFailureAll(
         oslist=["windows"], bugnumber="llvm.org/pr149498", debug_info=["pdb"]
     )
+    @add_test_categories(["typesystem-clike"])
     def test_access_by_mangled_name(self):
         self.build()
 

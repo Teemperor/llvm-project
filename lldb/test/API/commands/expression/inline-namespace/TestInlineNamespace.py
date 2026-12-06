@@ -12,6 +12,7 @@ from lldbsuite.test import lldbutil
 @requireExpressionEvaluation
 class TestInlineNamespace(TestBase):
     @expectedFailureAll(debug_info=["pdb"], bugnumber="llvm.org/pr149498")
+    @add_test_categories(["typesystem-clike"])
     def test(self):
         self.build()
 
