@@ -24,7 +24,8 @@ using namespace lldb_private;
 using namespace lldb;
 
 bool ClikeExpressionDeclMap::LookupType(
-    const clang::DeclContext *dc, ConstString name,
+    const clang::DeclContext *dc, ConstString name, lldb::ModuleSP module,
+    const CompilerDeclContext &scope,
     llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
   Log *log = GetLog(LLDBLog::Expressions);
   Target *target = m_exe_ctx.GetTargetPtr();
@@ -33,11 +34,17 @@ bool ClikeExpressionDeclMap::LookupType(
 
   // Search for a type with this (unqualified) name. The legacy
   // ClangExpressionDeclMap gets type lookups from ClangASTSource; the
-  // TypeSystemClike path has no such helper, so do it here.
+  // TypeSystemClike path has no such helper, so do it here. A namespace-scoped
+  // lookup restricts the query to the namespace (in one module).
   TypeResults results;
-  TypeQuery query(name.GetStringRef(), TypeQueryOptions::e_exact_match |
-                                           TypeQueryOptions::e_find_one);
-  target->GetImages().FindTypes(nullptr, query, results);
+  if (scope.IsValid() && module) {
+    TypeQuery query(scope, name, TypeQueryOptions::e_find_one);
+    module->FindTypes(query, results);
+  } else {
+    TypeQuery query(name.GetStringRef(), TypeQueryOptions::e_exact_match |
+                                             TypeQueryOptions::e_find_one);
+    target->GetImages().FindTypes(nullptr, query, results);
+  }
   lldb::TypeSP type_sp = results.GetFirstType();
   if (!type_sp)
     return false;

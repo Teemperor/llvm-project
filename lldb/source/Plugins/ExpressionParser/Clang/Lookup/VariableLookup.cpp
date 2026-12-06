@@ -11,6 +11,7 @@
 #include "LookupInternal.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
+#include "lldb/Core/Module.h"
 #include "lldb/Core/ModuleList.h"
 #include "lldb/Expression/ExpressionVariable.h"
 #include "lldb/Symbol/Type.h"
@@ -103,20 +104,49 @@ bool ClikeExpressionDeclMap::LookupLocalVariable(
 }
 
 bool ClikeExpressionDeclMap::LookupGlobalVariable(
-    const clang::DeclContext *dc, ConstString name,
+    const clang::DeclContext *dc, ConstString name, lldb::ModuleSP module,
+    const CompilerDeclContext &scope,
     llvm::SmallVectorImpl<clang::NamedDecl *> &decls) {
   Log *log = GetLog(LLDBLog::Expressions);
   Target *target = m_exe_ctx.GetTargetPtr();
   if (!target)
     return false;
 
+  // Search for a global (or file-static) variable by name, either restricted to
+  // a namespace (in one module) or across the whole target.
   VariableList vars;
-  target->GetImages().FindGlobalVariables(name, -1, vars);
+  if (scope.IsValid() && module)
+    module->FindGlobalVariables(name, scope, -1, vars);
+  else
+    target->GetImages().FindGlobalVariables(name, -1, vars);
 
   for (size_t i = 0, e = vars.GetSize(); i != e; ++i) {
     VariableSP var = vars.GetVariableAtIndex(i);
-    if (!var || var->GetName() != name)
+    // A namespace-scoped variable reports its fully-qualified name (e.g.
+    // "A::B::j") from GetName(); compare the unqualified spelling.
+    if (!var || (var->GetName() != name && var->GetUnqualifiedName() != name))
       continue;
+
+    // An unqualified global lookup must not let a namespace-scoped `NN::a`
+    // shadow `::a`, but FindGlobalVariables doesn't filter by scope.
+    if (!scope.IsValid()) {
+      CompilerDeclContext var_ctx = var->GetDeclContext();
+      if (var_ctx.IsValid()) {
+        bool global_reachable = true;
+        for (const clike::DeclarationContext *ctx =
+                 TypeSystemClike::GetDeclarationContext(
+                     var_ctx.GetOpaqueDeclContext());
+             ctx; ctx = ctx->GetParent()) {
+          const auto *ns = llvm::dyn_cast<clike::Namespace>(ctx);
+          if (!ns || (!ns->IsInline() && !ns->IsAnonymous())) {
+            global_reachable = false;
+            break;
+          }
+        }
+        if (!global_reachable)
+          continue;
+      }
+    }
 
     Type *var_type = var->GetType();
     if (!var_type)
