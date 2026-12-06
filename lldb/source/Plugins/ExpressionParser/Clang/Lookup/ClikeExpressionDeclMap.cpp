@@ -322,6 +322,10 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInTranslationUnit(
     LookUpLldbClass(name, decls);
     return !decls.empty();
   }
+  if (sname == "$__lldb_objc_class") {
+    LookUpLldbObjCClass(decls);
+    return !decls.empty();
+  }
   if (sname == "$__lldb_local_vars") {
     CreateLocalVarsNamespace(decls);
     return true;
