@@ -80,6 +80,15 @@ public:
                           llvm::raw_ostream &output, llvm::StringRef filter,
                           bool show_color);
 
+  /// Compute the Itanium vbase-offset offset in bytes of virtual base \p vbase
+  /// of \p derived (both owned by \p ts) via a throwaway clang layout for \p
+  /// triple. Needed as dsymutil strips the DW_AT_data_member_location it is
+  /// read from. Returns std::nullopt on failure or for non-Itanium ABIs.
+  static std::optional<uint64_t>
+  ComputeVBaseOffsetOffset(TypeSystemClike &ts, const llvm::Triple &triple,
+                           const CompilerType &derived,
+                           const CompilerType &vbase);
+
   /// Translate \p clike_type (a CompilerType owned by a TypeSystemClike) into a
   /// clang::QualType. Returns a null QualType on failure.
   clang::QualType Generate(const CompilerType &clike_type);
