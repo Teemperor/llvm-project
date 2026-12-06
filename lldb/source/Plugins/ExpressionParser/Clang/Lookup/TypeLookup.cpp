@@ -8,16 +8,21 @@
 
 #include "ClikeExpressionDeclMap.h"
 
+#include "LookupInternal.h"
+#include "Plugins/LanguageRuntime/ObjC/ObjCLanguageRuntime.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
 #include "lldb/Core/Module.h"
 #include "lldb/Core/ModuleList.h"
 #include "lldb/Symbol/ObjectFile.h"
+#include "lldb/Symbol/SymbolContext.h"
 #include "lldb/Symbol/Type.h"
+#include "lldb/Target/Process.h"
 #include "lldb/Target/Target.h"
 #include "lldb/Utility/LLDBLog.h"
 #include "lldb/Utility/Log.h"
 
+#include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclObjC.h"
 
@@ -30,6 +35,37 @@ static bool IsFromJITModule(Type &type) {
     return false;
   ObjectFile *obj = module->GetObjectFile();
   return obj && obj->GetType() == ObjectFile::eTypeJIT;
+}
+
+static bool HasObjCClassSymbol(Target &target, ConstString name) {
+  ConstString class_symbol(("OBJC_CLASS_$_" + name.GetStringRef()).str());
+  SymbolContextList sc_list;
+  target.GetImages().FindSymbolsWithNameAndType(
+      class_symbol, lldb::eSymbolTypeObjCClass, sc_list);
+  return !sc_list.IsEmpty();
+}
+
+CompilerType
+ClikeExpressionDeclMap::FindObjCRuntimeClass(Target &target, ConstString name,
+                                             const CompilerDeclContext &scope) {
+  if (scope.IsValid())
+    return CompilerType();
+  // The runtime's first class lookup is a nested expression evaluation that
+  // corrupted parser state, so only try it in ObjC mode or when an
+  // `OBJC_CLASS_$_` symbol exists.
+  bool objc_mode = m_ast_context && m_ast_context->getLangOpts().ObjC;
+  if (!objc_mode && !HasObjCClassSymbol(target, name))
+    return CompilerType();
+  lldb::ProcessSP process_sp = target.GetProcessSP();
+  if (!process_sp)
+    return CompilerType();
+  ObjCLanguageRuntime *runtime = ObjCLanguageRuntime::Get(*process_sp);
+  if (!runtime)
+    return CompilerType();
+  TypeSystemClike *scratch = GetScratchClike(&target);
+  if (!scratch)
+    return CompilerType();
+  return scratch->CreateRuntimeObjCInterface(name, *process_sp, *runtime);
 }
 
 bool ClikeExpressionDeclMap::LookupType(
@@ -55,15 +91,15 @@ bool ClikeExpressionDeclMap::LookupType(
     target->GetImages().FindTypes(nullptr, query, results);
   }
   lldb::TypeSP type_sp = results.GetFirstType();
-  if (!type_sp)
-    return false;
   // Skip types from JIT'd expression modules. These are LLDB-internal (e.g. the
   // ObjC runtime's `struct ClassInfo`) and would cause spurious redefinition
   // errors.
-  if (IsFromJITModule(*type_sp))
+  if (type_sp && IsFromJITModule(*type_sp))
     return false;
 
-  CompilerType type = type_sp->GetFullCompilerType();
+  // If no debug info defines this name, it may still be an ObjC class.
+  CompilerType type = type_sp ? type_sp->GetFullCompilerType()
+                              : FindObjCRuntimeClass(*target, name, scope);
   // Only handle types owned by a TypeSystemClike; other language plugins own
   // their own decl-map path.
   if (!type || !type.GetTypeSystem<TypeSystemClike>())
