@@ -47,6 +47,7 @@ class ArrayType;
 class ComplexType;
 class RecordType;
 class Field;
+struct StaticDataMember;
 class Namespace;
 class DeclarationContext;
 class FunctionType;
@@ -393,6 +394,8 @@ private:
                        clang::QualType field_qt, uint64_t offset,
                        RecordLayoutState &layout, uint64_t &storage_bits,
                        bool &mark_no_unique_address);
+  void AddStaticDataMember(TypeSystemClike &ts, clang::CXXRecordDecl *decl,
+                           const clike::StaticDataMember &sm);
 };
 
 } // namespace lldb_private
