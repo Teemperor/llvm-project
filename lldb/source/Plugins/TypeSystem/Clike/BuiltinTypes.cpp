@@ -318,10 +318,18 @@ KnownBuiltinTypes::GetAlignmentInBits(lldb::Encoding encoding,
     if (desc.encoding == encoding && type->GetByteSize() == byte_size)
       return type->GetAlignmentInBits();
   }
+  const uint64_t bits = *byte_size * 8;
+  const LanguageOpts::BuiltinAlignments &aligns = m_opts.GetBuiltinAlignments();
   switch (encoding) {
+  case lldb::eEncodingIEEE754:
+    if (bits == 16)
+      return aligns.half_align;
+    if (bits == 128)
+      return aligns.float128_align;
+    return std::nullopt;
   case lldb::eEncodingSint:
   case lldb::eEncodingUint:
-    return m_opts.GetBitIntAlignInBits(*byte_size * 8);
+    return m_opts.GetBitIntAlignInBits(bits);
   default:
     return std::nullopt;
   }
