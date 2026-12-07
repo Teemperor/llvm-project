@@ -82,7 +82,7 @@ TEST_F(BuiltinTypesTest, Alignments) {
 
 // Builtin types that aren't one of the enumerated ones get the alignment of
 // the enumerated type with the same encoding and size, or of the matching
-// `_BitInt`.
+// `_Float16`/`_Float128`/`_BitInt`.
 TEST_F(BuiltinTypesTest, BespokeAlignments) {
   EXPECT_EQ(builtins.GetAlignmentInBits(lldb::eEncodingSint, 4), 32u);
   EXPECT_EQ(builtins.GetAlignmentInBits(lldb::eEncodingIEEE754, 16), 128u);
@@ -95,6 +95,19 @@ TEST_F(BuiltinTypesTest, BespokeAlignments) {
                    .has_value());
   EXPECT_FALSE(
       builtins.GetAlignmentInBits(lldb::eEncodingVector, 16).has_value());
+}
+
+// `_Float16` and `_Float128` aren't enumerated, so they use the target's
+// half/float128 alignment. On arm64 Darwin no enumerated type is a 16-byte
+// float because `long double` is 8 bytes.
+TEST(BuiltinTypesFloatTest, HalfAndFloat128Alignments) {
+  LanguageOpts opts =
+      llvm::cantFail(LanguageOpts::Create(llvm::Triple("arm64-apple-macosx")));
+  IdentifierMap identifiers;
+  KnownBuiltinTypes builtins(opts, identifiers);
+  ASSERT_EQ(builtins.Get(BuiltinKind::LongDouble)->GetByteSize(), 8u);
+  EXPECT_EQ(builtins.GetAlignmentInBits(lldb::eEncodingIEEE754, 2), 16u);
+  EXPECT_EQ(builtins.GetAlignmentInBits(lldb::eEncodingIEEE754, 16), 128u);
 }
 
 TEST_F(BuiltinTypesTest, MatchCanonicalSpelling) {

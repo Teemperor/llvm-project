@@ -58,9 +58,11 @@ public:
     uint32_t wchar_align = 0;
     uint32_t char16_align = 0;
     uint32_t char32_align = 0;
+    uint32_t half_align = 0;
     uint32_t float_align = 0;
     uint32_t double_align = 0;
     uint32_t long_double_align = 0;
+    uint32_t float128_align = 0;
     uint32_t pointer_align = 0;
   };
 
