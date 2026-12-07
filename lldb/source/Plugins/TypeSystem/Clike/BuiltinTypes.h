@@ -139,7 +139,8 @@ public:
 
   /// The alignment in bits of a non-enumerated builtin type with the given
   /// encoding and size: that of the enumerated builtin with the same encoding
-  /// and size if any, else that of `_BitInt`. Returns std::nullopt if unknown.
+  /// and size if any, else that of `_Float16`/`_Float128` or `_BitInt`. Returns
+  /// std::nullopt if unknown.
   std::optional<uint64_t>
   GetAlignmentInBits(lldb::Encoding encoding,
                      std::optional<uint64_t> byte_size) const;
