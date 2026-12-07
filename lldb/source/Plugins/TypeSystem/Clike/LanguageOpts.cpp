@@ -77,9 +77,11 @@ llvm::Expected<LanguageOpts> LanguageOpts::Create(llvm::Triple triple) {
   alignments.wchar_align = target->getWCharAlign();
   alignments.char16_align = target->getChar16Align();
   alignments.char32_align = target->getChar32Align();
+  alignments.half_align = target->getHalfAlign();
   alignments.float_align = target->getFloatAlign();
   alignments.double_align = target->getDoubleAlign();
   alignments.long_double_align = target->getLongDoubleAlign();
+  alignments.float128_align = target->getFloat128Align();
   alignments.pointer_align = target->getPointerAlign(clang::LangAS::Default);
 
   FloatSemantics semantics;
