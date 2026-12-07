@@ -14,6 +14,7 @@
 #include "RecordType.h"
 #include "Type.h"
 
+#include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/bit.h"
 #include "llvm/Support/Casting.h"
@@ -170,6 +171,15 @@ static std::string BuildFloatArgName(const llvm::APInt &bits,
   } else if (byte_size == 4) {
     d = llvm::bit_cast<float>(
         static_cast<uint32_t>(bits.zextOrTrunc(32).getZExtValue()));
+  } else if (byte_size == 2) {
+    // Half (__fp16/_Float16) and bfloat (__bf16) share a 16-bit width but use
+    // different semantics; distinguish by the type's spelling.
+    const llvm::fltSemantics &sem =
+        llvm::StringRef(value_type.GetName()).contains("bf16")
+            ? llvm::APFloat::BFloat()
+            : llvm::APFloat::IEEEhalf();
+    llvm::APFloat f(sem, bits.zextOrTrunc(16));
+    d = f.convertToDouble();
   } else {
     return llvm::toString(bits, 10, /*Signed=*/false);
   }
