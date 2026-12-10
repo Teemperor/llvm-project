@@ -2103,6 +2103,13 @@ clang::VarDecl *TypeSystemClang::CreateVariableDeclaration(
 lldb::opaque_compiler_type_t
 TypeSystemClang::GetOpaqueCompilerType(clang::ASTContext *ast,
                                        lldb::BasicType basic_type) {
+  // If the builtin types of the ASTContext were never initialized (e.g.,
+  // because there is no clang TargetInfo for the target triple), all of them
+  // are null. Building types such as 'id' or 'SEL' on top of them would
+  // dereference a null type, so don't hand out any basic types.
+  if (ast->VoidPtrTy.isNull())
+    return nullptr;
+
   switch (basic_type) {
   case eBasicTypeVoid:
     return ast->VoidTy.getAsOpaquePtr();

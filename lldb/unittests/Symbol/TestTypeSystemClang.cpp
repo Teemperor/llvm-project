@@ -351,6 +351,10 @@ TEST_F(TestTypeSystemClang, TestBuiltinTypeForEmptyTriple) {
   EXPECT_FALSE(ast.GetPointerDiffType(/*is_signed=*/true));
   EXPECT_FALSE(ast.GetPointerDiffType(/*is_signed=*/false));
   EXPECT_FALSE(ast.GetSizeType());
+  EXPECT_FALSE(ast.GetBasicType(lldb::eBasicTypeObjCID));
+  EXPECT_FALSE(ast.GetBasicType(lldb::eBasicTypeObjCClass));
+  EXPECT_FALSE(ast.GetBasicType(lldb::eBasicTypeObjCSel));
+  EXPECT_FALSE(ast.GetBasicType(lldb::eBasicTypeDoubleComplex));
 
   CompilerType record_type =
       ast.CreateRecordType(nullptr, OptionalClangModuleID(), "Record",
