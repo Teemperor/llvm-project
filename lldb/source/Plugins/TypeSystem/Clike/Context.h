@@ -49,10 +49,11 @@ namespace clike {
 
 /// A declaration handed out as an opaque CompilerDecl, wrapping one of the
 /// modeled declaration kinds. The variant ensures the payload is only ever
-/// accessed as its actual type.
+/// accessed as its actual type. A Type stands for the declaration of a named
+/// type (record, enum or typedef).
 struct Decl {
-  using Payload =
-      std::variant<const StaticDataMember *, const MemberFunction *>;
+  using Payload = std::variant<const StaticDataMember *, const MemberFunction *,
+                               const Type *, const Namespace *>;
   Payload payload;
 };
 

@@ -24,6 +24,8 @@
 namespace lldb_private {
 class TypeSystemClike;
 namespace clike {
+class DeclarationContext;
+class FunctionScope;
 class Type;
 } // namespace clike
 } // namespace lldb_private
@@ -102,6 +104,12 @@ public:
       const lldb_private::plugin::dwarf::DWARFDIE &block_die,
       std::vector<std::pair<lldb_private::ConstString,
                             lldb_private::CompilerDeclContext>> &decls);
+
+  /// The namespaces and types named \p name declared in \p ctx.
+  std::vector<lldb_private::CompilerDecl>
+  FindDeclsByName(const lldb_private::clike::DeclarationContext *ctx,
+                  llvm::StringRef name, bool ignore_using_decls,
+                  lldb_private::CompilerContextKind kinds);
 
   /// If \p function_die is a C++ member function (its semantic parent is a
   /// class/struct/union), return the owning class' CompilerType; otherwise an
@@ -188,9 +196,19 @@ private:
       const lldb_private::plugin::dwarf::DWARFDIE &referencing_die,
       const lldb_private::plugin::dwarf::DWARFDIE &type_die);
 
+  struct FoundDecls;
+  void LookupDeclsInScope(const lldb_private::clike::DeclarationContext *scope,
+                          llvm::StringRef name, FoundDecls &found);
+
   lldb_private::TypeSystemClike &m_ts;
   /// Parses and completes record types.
   std::unique_ptr<ClikeRecordParser> m_record_parser;
+  /// The DIE of the function whose body each FunctionScope handed out by
+  /// GetDeclContextForUIDFromDWARF is, for the `using` directives in it.
+  std::mutex m_function_scope_die_mutex;
+  llvm::DenseMap<const lldb_private::clike::FunctionScope *,
+                 lldb_private::plugin::dwarf::DWARFDIE>
+      m_function_scope_die;
 
   /// Nonzero inside CompleteTypeFromDWARF/CompleteMemberFunctionsFromDWARF,
   /// i.e. while this thread holds TypeSystemClike's write lock. Call sites

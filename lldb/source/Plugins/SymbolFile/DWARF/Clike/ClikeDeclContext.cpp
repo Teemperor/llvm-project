@@ -93,6 +93,18 @@ ResolveRecordDeclContext(const DWARFDIE &record_die) {
       TypeSystemClike::GetClikeType(compiler_type.GetOpaqueQualType()));
 }
 
+const clike::FunctionScope &BuildFunctionScope(const DWARFDIE &subprogram,
+                                               clike::Builder &builder,
+                                               unsigned depth) {
+  DWARFDIE function = GetFunctionDeclarationDIE(subprogram);
+  std::string name;
+  llvm::raw_string_ostream os(name);
+  llvm::DWARFTypePrinter<DWARFDIE> printer(os);
+  AppendFunctionScopeName(printer, os, function);
+  return builder.GetFunctionScope(name,
+                                  BuildDeclContext(function, builder, depth));
+}
+
 const clike::DeclarationContext *
 BuildDeclContext(const DWARFDIE &die, clike::Builder &builder, unsigned depth) {
   // Guard against pathological cycles through DW_AT_specification.
@@ -110,15 +122,8 @@ BuildDeclContext(const DWARFDIE &die, clike::Builder &builder, unsigned depth) {
       // Should the record not be resolvable, use its enclosing scope, which
       // at least keeps the enclosing namespaces of \p die.
       continue;
-    case DW_TAG_subprogram: {
-      DWARFDIE function = GetFunctionDeclarationDIE(scope);
-      std::string name;
-      llvm::raw_string_ostream os(name);
-      llvm::DWARFTypePrinter<DWARFDIE> printer(os);
-      AppendFunctionScopeName(printer, os, function);
-      return &builder.GetFunctionScope(
-          name, BuildDeclContext(function, builder, depth + 1));
-    }
+    case DW_TAG_subprogram:
+      return &BuildFunctionScope(scope, builder, depth + 1);
     case DW_TAG_lexical_block:
     case DW_TAG_module:
       continue;
