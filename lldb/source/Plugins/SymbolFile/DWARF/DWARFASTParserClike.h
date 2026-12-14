@@ -27,6 +27,8 @@ class Type;
 class RecordType;
 class ClassType;
 class ObjCInterfaceType;
+class DeclarationContext;
+class FunctionScope;
 class Builder;
 } // namespace clike
 } // namespace lldb_private
@@ -116,6 +118,13 @@ public:
   /// class/struct/union), return the owning class' CompilerType; otherwise an
   /// invalid CompilerType. Works for static member functions too, which have no
   /// `this` pointer to derive the class from.
+  /// Implements TypeSystemClike::DeclContextFindDeclByName for namespaces and
+  /// types.
+  std::vector<lldb_private::CompilerDecl>
+  FindDeclsByName(const lldb_private::clike::DeclarationContext *ctx,
+                  llvm::StringRef name, bool ignore_using_decls,
+                  lldb_private::CompilerContextKind kinds);
+
   lldb_private::CompilerType GetOwningClassForFunctionFromDWARF(
       const lldb_private::plugin::dwarf::DWARFDIE &function_die);
 
@@ -253,7 +262,17 @@ private:
                                   const RecordMemberInfo &member,
                                   lldb_private::clike::Type &member_type);
 
+  struct FoundDecls;
+  void LookupDeclsInScope(const lldb_private::clike::DeclarationContext *scope,
+                          llvm::StringRef name, FoundDecls &found);
+
   lldb_private::TypeSystemClike &m_ts;
+  /// The DIE of the function whose body each FunctionScope handed out by
+  /// GetDeclContextForUIDFromDWARF is, for the `using` directives in it.
+  std::mutex m_function_scope_die_mutex;
+  llvm::DenseMap<const lldb_private::clike::FunctionScope *,
+                 lldb_private::plugin::dwarf::DWARFDIE>
+      m_function_scope_die;
 
   /// Nonzero inside CompleteTypeFromDWARF/CompleteMemberFunctionsFromDWARF,
   /// i.e. while this thread holds TypeSystemClike's write lock. Call sites

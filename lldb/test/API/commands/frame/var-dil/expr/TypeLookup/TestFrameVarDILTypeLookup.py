@@ -11,6 +11,9 @@ from lldbsuite.test import lldbutil
 class TestTypeLookup(TestBase):
     # PDB doesn't support `using` directives.
     @skipIf(debug_info=["pdb"])
+    # The parallel DWARF linker moves the `using` directives of a function into
+    # a declaration of it in the artificial type unit.
+    @expectedFailureAll(debug_info=["dsym"])
     def test_typelookup(self):
         self.build()
         (target, process, thread, bkpt) = lldbutil.run_to_source_breakpoint(

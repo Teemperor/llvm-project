@@ -24,6 +24,7 @@
 #include "ClangPersistentVariables.h"
 #include "ClikeExpressionDeclMap.h"
 #include "CppModuleConfiguration.h"
+#include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
 #include "Plugins/TypeSystem/Clang/TypeSystemClang.h"
 #include "lldb/Core/Debugger.h"
@@ -170,8 +171,8 @@ void ClangUserExpression::ScanForObjCBlockCapturingSelf(StackFrame *frame,
   }
 }
 
-/// TypeSystemClike does not model function decl contexts, so the method
-/// detection in ScanContext can't fire. Use the context object of an
+/// TypeSystemClike's function decl contexts don't describe methods, so the
+/// method detection in ScanContext can't fire. Use the context object of an
 /// SBValue::EvaluateExpression call if there is one, otherwise detect a C++
 /// instance method from the frame's `this` pointer.
 void ClangUserExpression::ScanContextWithoutDeclContext(
@@ -241,8 +242,9 @@ void ClangUserExpression::ScanContext(DiagnosticManager &diagnostic_manager,
 
   CompilerDeclContext decl_context = function_block->GetDeclContext();
 
-  if (!decl_context) {
-    LLDB_LOGF(log, "  [CUE::SC] Null decl context");
+  if (!decl_context ||
+      llvm::isa<TypeSystemClike>(decl_context.GetTypeSystem())) {
+    LLDB_LOGF(log, "  [CUE::SC] No TypeSystemClang decl context");
     ScanContextWithoutDeclContext(frame, sym_ctx, *function_block);
     return;
   }
