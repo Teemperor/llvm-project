@@ -97,8 +97,9 @@ bool ClikeExpressionDeclMap::LookupFunctions(
     // functions whose immediate enclosing namespace has that basename, e.g.
     // `A::B::func` for `require_ns_name == "B"`.
     if (!require_ns_name.empty()) {
-      CompilerDeclContext fn_ctx = function->GetDeclContext();
-      if (!fn_ctx || fn_ctx.GetName() != require_ns_name)
+      const clike::Namespace *fn_ns =
+          GetFunctionNamespace(function->GetDeclContext());
+      if (!fn_ns || fn_ns->GetName().GetName() != require_ns_name)
         continue;
     }
     Type *func_type = function->GetType();
@@ -298,13 +299,10 @@ bool ClikeExpressionDeclMap::LookupOperatorFunctions(
 
 clang::DeclContext *
 ClikeExpressionDeclMap::GetOperatorDeclContext(Function &function) {
-  CompilerDeclContext ctx = function.GetDeclContext();
-  if (!ctx || !llvm::isa<TypeSystemClike>(ctx.GetTypeSystem()))
-    return nullptr;
   // A free operator declared directly at global scope has no enclosing
   // TypeSystemClike namespace; keep it at translation-unit scope.
-  const auto *clike_ns = llvm::dyn_cast_or_null<clike::Namespace>(
-      TypeSystemClike::GetDeclarationContext(ctx.GetOpaqueDeclContext()));
+  const clike::Namespace *clike_ns =
+      GetFunctionNamespace(function.GetDeclContext());
   if (!clike_ns)
     return nullptr;
   return GetGenerator().GetDeclContextForNamespace(clike_ns);
