@@ -14,6 +14,7 @@
 namespace lldb_private::clike {
 class Builder;
 class DeclarationContext;
+class FunctionScope;
 class Namespace;
 } // namespace lldb_private::clike
 
@@ -37,6 +38,11 @@ DWARFDIE ResolveNamespaceAliasDIE(DWARFDIE die);
 /// \p ns_die is not (or does not alias) a namespace.
 const clike::Namespace *BuildNamespaceForDIE(const DWARFDIE &ns_die,
                                              clike::Builder &builder);
+
+/// The scope of the body of the function \p subprogram.
+const clike::FunctionScope &BuildFunctionScope(const DWARFDIE &subprogram,
+                                               clike::Builder &builder,
+                                               unsigned depth = 0);
 
 /// Build the declaration context that \p die is declared in: the innermost
 /// enclosing namespace, record or function, or null for the global scope.

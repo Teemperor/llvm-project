@@ -11,11 +11,21 @@
 
 namespace lldb_private {
 
+class CompilerDeclContext;
 class Target;
 class TypeSystemClike;
 
+namespace clike {
+class Namespace;
+}
+
 /// The scratch TypeSystemClike that owns result/persistent types.
 TypeSystemClike *GetScratchClike(Target *target);
+
+/// The namespace that the function whose decl context is \p function_ctx is
+/// declared in directly, i.e. not for a member function.
+const clike::Namespace *
+GetFunctionNamespace(const CompilerDeclContext &function_ctx);
 
 } // namespace lldb_private
 
