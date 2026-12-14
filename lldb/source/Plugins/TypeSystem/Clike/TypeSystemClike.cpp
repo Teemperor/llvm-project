@@ -313,8 +313,19 @@ std::string TypeSystemClike::DeclGetName(void *opaque_decl) {
   SharedLockedDecl decl = GetDeclForRead(opaque_decl);
   if (!decl)
     return {};
+  if (const auto *type = std::get_if<const clike::Type *>(&decl->payload))
+    return (*type)->GetUnqualifiedName().GetName().str();
+  if (const auto *ns = std::get_if<const clike::Namespace *>(&decl->payload))
+    return (*ns)->GetName().GetName().str();
   return std::visit(
-      [](const auto *member) { return member->name.GetName().str(); },
+      [](const auto *member) -> std::string {
+        if constexpr (std::is_same_v<decltype(member),
+                                     const clike::StaticDataMember *> ||
+                      std::is_same_v<decltype(member),
+                                     const clike::MemberFunction *>)
+          return member->name.GetName().str();
+        return {};
+      },
       decl->payload);
 }
 
@@ -323,7 +334,14 @@ std::string TypeSystemClike::DeclGetMangledName(void *opaque_decl) {
   if (!decl)
     return {};
   return std::visit(
-      [](const auto *member) { return member->mangled_name.GetName().str(); },
+      [](const auto *member) -> std::string {
+        if constexpr (std::is_same_v<decltype(member),
+                                     const clike::StaticDataMember *> ||
+                      std::is_same_v<decltype(member),
+                                     const clike::MemberFunction *>)
+          return member->mangled_name.GetName().str();
+        return {};
+      },
       decl->payload);
 }
 
@@ -333,9 +351,61 @@ CompilerType TypeSystemClike::GetTypeForDecl(void *opaque_decl) {
     return CompilerType();
   return std::visit(
       [this](const auto *member) {
-        return GetCompilerType(&member->type.Get());
+        if constexpr (std::is_same_v<decltype(member), const clike::Type *>)
+          return GetCompilerType(const_cast<clike::Type *>(member));
+        else if constexpr (std::is_same_v<decltype(member),
+                                          const clike::Namespace *>)
+          return CompilerType();
+        else
+          return GetCompilerType(&member->type.Get());
       },
       decl->payload);
+}
+
+/// The CompilerContextKind of the declaration of the named type \p type.
+static CompilerContextKind GetDeclKind(const clike::Type &type) {
+  if (llvm::isa<clike::TypedefType>(type))
+    return CompilerContextKind::Typedef;
+  if (llvm::isa<clike::EnumType>(type))
+    return CompilerContextKind::Enum;
+  if (const auto *record = llvm::dyn_cast<clike::RecordType>(&type))
+    return record->IsUnion() ? CompilerContextKind::Union
+                             : CompilerContextKind::ClassOrStruct;
+  return CompilerContextKind::Invalid;
+}
+
+std::vector<CompilerContext>
+TypeSystemClike::DeclGetCompilerContext(void *opaque_decl) {
+  SharedLockedDecl decl = GetDeclForRead(opaque_decl);
+  if (!decl)
+    return {};
+  if (const auto *ns = std::get_if<const clike::Namespace *>(&decl->payload))
+    return GetCompilerContextOf(*ns);
+  const auto *type = std::get_if<const clike::Type *>(&decl->payload);
+  if (!type)
+    return {};
+  std::vector<CompilerContext> context =
+      GetCompilerContextOf(&(*type)->GetDeclContext());
+  context.push_back({GetDeclKind(**type),
+                     ConstString((*type)->GetUnqualifiedName().GetName())});
+  return context;
+}
+
+std::vector<CompilerDecl> TypeSystemClike::DeclContextFindDeclByName(
+    void *opaque_decl_ctx, llvm::StringRef name, const bool ignore_using_decls,
+    CompilerContextKind kinds) {
+  auto *parser = llvm::dyn_cast_or_null<DWARFASTParserClike>(
+      GetSymbolFileParser<plugin::dwarf::DWARFASTParser>());
+  if (!parser)
+    return {};
+  return parser->FindDeclsByName(GetDeclarationContext(opaque_decl_ctx), name,
+                                 ignore_using_decls, kinds);
+}
+
+CompilerDecl TypeSystemClike::GetCompilerDecl(clike::Decl::Payload payload) {
+  auto lock = LockForWrite();
+  return CompilerDecl(
+      this, const_cast<clike::Decl *>(m_context.GetOrCreateDecl(payload)));
 }
 
 Scalar TypeSystemClike::DeclGetConstantValue(void *opaque_decl) {
@@ -412,14 +482,18 @@ bool TypeSystemClike::DeclContextIsClassMethod(void *opaque_decl_ctx) {
 
 std::vector<lldb_private::CompilerContext>
 TypeSystemClike::DeclContextGetCompilerContext(void *opaque_decl_ctx) {
+  auto read_lock = LockForRead();
+  return GetCompilerContextOf(GetDeclarationContext(opaque_decl_ctx));
+}
+
+std::vector<lldb_private::CompilerContext>
+TypeSystemClike::GetCompilerContextOf(const clike::DeclarationContext *ctx) {
   // Outermost scope first, so a namespace-scoped TypeQuery can match a type's
   // DWARF lookup context. Inline namespaces stay in the chain as the DWARF
   // context lists them too.
-  auto read_lock = LockForRead();
   std::vector<lldb_private::CompilerContext> context;
-  for (const clike::DeclarationContext *cur =
-           GetDeclarationContext(opaque_decl_ctx);
-       cur; cur = cur->GetParent()) {
+  for (const clike::DeclarationContext *cur = ctx;
+       cur && !llvm::isa<clike::GlobalScope>(cur); cur = cur->GetParent()) {
     CompilerContextKind kind = CompilerContextKind::Namespace;
     if (const auto *record = llvm::dyn_cast<clike::RecordType>(cur))
       kind = record->IsUnion() ? CompilerContextKind::Union
@@ -455,7 +529,18 @@ bool TypeSystemClike::DeclContextIsContainedInLookup(
 }
 
 LanguageType TypeSystemClike::DeclContextGetLanguage(void *opaque_decl_ctx) {
-  return eLanguageTypeUnknown;
+  // A function at global scope can be in any of the C-like languages, so
+  // leave it to the caller to fall back to the compile unit's language.
+  auto read_lock = LockForRead();
+  const clike::DeclarationContext *ctx = GetDeclarationContext(opaque_decl_ctx);
+  while (ctx && llvm::isa<clike::FunctionScope>(ctx))
+    ctx = ctx->GetParent();
+  if (!ctx || llvm::isa<clike::GlobalScope>(ctx))
+    return eLanguageTypeUnknown;
+  if (const auto *record = llvm::dyn_cast<clike::RecordType>(ctx);
+      record && record->IsObjCInterface())
+    return eLanguageTypeObjC;
+  return eLanguageTypeC_plus_plus;
 }
 
 #ifndef NDEBUG
