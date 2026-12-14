@@ -33,7 +33,7 @@ namespace lldb_private {
 namespace clike {
 
 class Context;
-class Namespace;
+class DeclarationContext;
 class Type;
 
 struct TemplateArgument;
@@ -243,9 +243,9 @@ public:
   /// The type's qualified name.
   virtual Identifier GetName() const { return Identifier(); }
 
-  /// The namespace this type is declared in. Null for the global namespace and
-  /// for types without a declaration (e.g., pointers).
-  virtual const Namespace *GetDeclContext() const { return nullptr; }
+  /// The scope this type is declared in. Null for the global scope and for
+  /// types without a declaration (e.g., pointers).
+  virtual const DeclarationContext *GetDeclContext() const { return nullptr; }
 
   /// The name of this type without namespace qualifiers (e.g., `string` or
   /// `vector<int, std::allocator<int>>`).
