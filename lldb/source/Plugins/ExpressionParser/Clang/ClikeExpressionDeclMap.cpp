@@ -583,6 +583,19 @@ bool ClikeExpressionDeclMap::LookupLocalVariable(
   return false;
 }
 
+/// The namespace that the function whose decl context is \p function_ctx is
+/// declared in directly, i.e. not for a member function.
+static const clike::Namespace *
+GetFunctionNamespace(const CompilerDeclContext &function_ctx) {
+  if (!llvm::isa_and_nonnull<TypeSystemClike>(function_ctx.GetTypeSystem()))
+    return nullptr;
+  const clike::DeclarationContext *ctx = TypeSystemClike::GetDeclarationContext(
+      function_ctx.GetOpaqueDeclContext());
+  if (const auto *scope = llvm::dyn_cast_or_null<clike::FunctionScope>(ctx))
+    ctx = scope->GetParent();
+  return llvm::dyn_cast_or_null<clike::Namespace>(ctx);
+}
+
 bool ClikeExpressionDeclMap::LookupFunctions(
     const clang::DeclContext *dc, ConstString name, lldb::ModuleSP module,
     const CompilerDeclContext &scope,
@@ -640,8 +653,9 @@ bool ClikeExpressionDeclMap::LookupFunctions(
     // functions whose immediate enclosing namespace has that basename, e.g.
     // `A::B::func` for `require_ns_name == "B"`.
     if (!require_ns_name.empty()) {
-      CompilerDeclContext fn_ctx = function->GetDeclContext();
-      if (!fn_ctx || fn_ctx.GetName() != require_ns_name)
+      const clike::Namespace *fn_ns =
+          GetFunctionNamespace(function->GetDeclContext());
+      if (!fn_ns || fn_ns->GetName().GetName() != require_ns_name)
         continue;
     }
     Type *func_type = function->GetType();
@@ -973,13 +987,10 @@ bool ClikeExpressionDeclMap::LookupOperatorFunctions(
 
 clang::DeclContext *
 ClikeExpressionDeclMap::GetOperatorDeclContext(Function &function) {
-  CompilerDeclContext ctx = function.GetDeclContext();
-  if (!ctx || !llvm::isa<TypeSystemClike>(ctx.GetTypeSystem()))
-    return nullptr;
   // A free operator declared directly at global scope has no enclosing
   // TypeSystemClike namespace; keep it at translation-unit scope.
-  const auto *clike_ns = llvm::dyn_cast_or_null<clike::Namespace>(
-      TypeSystemClike::GetDeclarationContext(ctx.GetOpaqueDeclContext()));
+  const clike::Namespace *clike_ns =
+      GetFunctionNamespace(function.GetDeclContext());
   if (!clike_ns)
     return nullptr;
   return GetGenerator().GetDeclContextForNamespace(clike_ns);
@@ -1728,8 +1739,7 @@ bool ClikeExpressionDeclMap::LookupInFrameNamespaces(
 
   // Then honor the frame's enclosing namespace scope: walk the namespaces the
   // frame function is declared in, innermost-first, doing a scoped lookup in
-  // each. Members of the frame's own namespace shadow those of its parents. A
-  // global-scope function has no enclosing namespace (an invalid context).
+  // each. Members of the frame's own namespace shadow those of its parents.
   CompilerDeclContext frame_ctx = function_block->GetDeclContext();
   if (!frame_ctx ||
       !llvm::isa_and_nonnull<TypeSystemClike>(frame_ctx.GetTypeSystem()))
@@ -1739,10 +1749,8 @@ bool ClikeExpressionDeclMap::LookupInFrameNamespaces(
   // hidden by the innermost declaration.
   llvm::StringSet<> fn_seen;
   bool found_function = false;
-  for (const auto *ns = llvm::dyn_cast_or_null<clike::Namespace>(
-           TypeSystemClike::GetDeclarationContext(
-               frame_ctx.GetOpaqueDeclContext()));
-       ns; ns = ns->GetParent()) {
+  for (const clike::Namespace *ns = GetFunctionNamespace(frame_ctx); ns;
+       ns = ns->GetParent()) {
     CompilerDeclContext scope = ts->GetCompilerDeclContext(ns);
     if (!found_function && LookupGlobalVariable(dc, name, module, scope, decls))
       return true;
