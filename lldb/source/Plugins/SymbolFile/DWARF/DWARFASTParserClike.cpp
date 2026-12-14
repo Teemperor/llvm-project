@@ -577,13 +577,29 @@ ResolveRecordDeclContext(const DWARFDIE &record_die) {
       TypeSystemClike::GetClikeType(compiler_type.GetOpaqueQualType()));
 }
 
+static const clike::DeclarationContext *
+BuildDeclContext(const DWARFDIE &die, clike::Builder &builder,
+                 unsigned depth = 0);
+
+/// The scope of the body of the function \p subprogram.
+static const clike::FunctionScope *
+BuildFunctionScope(const DWARFDIE &subprogram, clike::Builder &builder,
+                   unsigned depth = 0) {
+  DWARFDIE function = GetFunctionDeclarationDIE(subprogram);
+  std::string name;
+  llvm::raw_string_ostream os(name);
+  llvm::DWARFTypePrinter<DWARFDIE> printer(os);
+  AppendFunctionScopeName(printer, os, function);
+  return builder.GetFunctionScope(name,
+                                  BuildDeclContext(function, builder, depth));
+}
+
 /// Build the declaration context that \p die is declared in: the innermost
 /// enclosing namespace, record or function, or null for the global scope.
 /// Walks the same scopes as CollectNameScopes, except that a type in a function
 /// is declared in that function.
 static const clike::DeclarationContext *
-BuildDeclContext(const DWARFDIE &die, clike::Builder &builder,
-                 unsigned depth = 0) {
+BuildDeclContext(const DWARFDIE &die, clike::Builder &builder, unsigned depth) {
   // Guard against pathological cycles through DW_AT_specification.
   if (depth > 64)
     return nullptr;
@@ -599,15 +615,8 @@ BuildDeclContext(const DWARFDIE &die, clike::Builder &builder,
       // Should the record not be resolvable, use its enclosing scope, which
       // at least keeps the enclosing namespaces of \p die.
       continue;
-    case DW_TAG_subprogram: {
-      DWARFDIE function = GetFunctionDeclarationDIE(scope);
-      std::string name;
-      llvm::raw_string_ostream os(name);
-      llvm::DWARFTypePrinter<DWARFDIE> printer(os);
-      AppendFunctionScopeName(printer, os, function);
-      return builder.GetFunctionScope(
-          name, BuildDeclContext(function, builder, depth + 1));
-    }
+    case DW_TAG_subprogram:
+      return BuildFunctionScope(scope, builder, depth + 1);
     case DW_TAG_lexical_block:
     case DW_TAG_module:
       continue;
@@ -651,9 +660,20 @@ static std::string GetDIEUnqualifiedName(const DWARFDIE &die) {
 
 CompilerDeclContext
 DWARFASTParserClike::GetDeclContextForUIDFromDWARF(const DWARFDIE &die) {
+  // For a function or a block in it this is the scope of the function body.
   // For a namespace DIE this is the namespace itself; for any other entity it
   // is the enclosing namespace.
   clike::Builder builder(m_ts);
+  DWARFDIE function = die;
+  while (function && function.Tag() == DW_TAG_lexical_block)
+    function = function.GetParent();
+  if (function && (function.Tag() == DW_TAG_subprogram ||
+                   function.Tag() == DW_TAG_inlined_subroutine)) {
+    const clike::FunctionScope *scope = BuildFunctionScope(function, builder);
+    std::lock_guard<std::mutex> guard(m_function_scope_die_mutex);
+    m_function_scope_die.insert_or_assign(scope, function);
+    return m_ts.GetCompilerDeclContext(scope);
+  }
   const clike::Namespace *ns = (die.Tag() == DW_TAG_namespace ||
                                 die.Tag() == DW_TAG_imported_declaration)
                                    ? BuildNamespaceForDIE(die, builder)
@@ -735,6 +755,207 @@ void DWARFASTParserClike::CollectUsingDeclarations(
     if (scope.Tag() == DW_TAG_compile_unit ||
         scope.Tag() == DW_TAG_partial_unit)
       break;
+  }
+}
+
+/// The scope that DeclContextFindDeclByName treats as a level of its search,
+/// i.e. null for the global scope.
+static const clike::DeclarationContext *
+GetLookupLevel(const clike::DeclarationContext *ctx) {
+  return llvm::isa_and_nonnull<clike::GlobalScope>(ctx) ? nullptr : ctx;
+}
+
+/// The innermost scope enclosing both \p a and \p b, or null.
+static const clike::DeclarationContext *
+GetCommonAncestor(const clike::DeclarationContext *a,
+                  const clike::DeclarationContext *b) {
+  llvm::SmallPtrSet<const clike::DeclarationContext *, 8> b_scopes;
+  for (; b; b = GetLookupLevel(b->GetParent()))
+    b_scopes.insert(b);
+  for (; a; a = GetLookupLevel(a->GetParent()))
+    if (b_scopes.contains(a))
+      return a;
+  return nullptr;
+}
+
+static bool IsTypeDeclTag(dw_tag_t tag) {
+  switch (tag) {
+  case DW_TAG_structure_type:
+  case DW_TAG_class_type:
+  case DW_TAG_union_type:
+  case DW_TAG_enumeration_type:
+  case DW_TAG_typedef:
+    return true;
+  default:
+    return false;
+  }
+}
+
+/// The declarations found in one level of DeclContextFindDeclByName's search.
+/// Like in TypeSystemClang, a type found under several names (e.g.
+/// `typedef struct TD {} TD;`) is only reported once.
+struct DWARFASTParserClike::FoundDecls {
+  TypeSystemClike &ts;
+  CompilerContextKind kinds;
+  std::vector<CompilerDecl> decls;
+  llvm::SmallPtrSet<const void *, 4> seen;
+
+  void AddNamespace(const clike::Namespace *ns) {
+    if ((kinds & CompilerContextKind::Namespace) ==
+        CompilerContextKind::Invalid)
+      return;
+    if (seen.insert(ns).second)
+      decls.push_back(ts.GetCompilerDecl(ns));
+  }
+
+  void AddType(const CompilerType &compiler_type) {
+    if (compiler_type.GetTypeSystem().GetSharedPointer().get() != &ts)
+      return;
+    const clike::Type *type =
+        TypeSystemClike::GetClikeType(compiler_type.GetOpaqueQualType());
+    if (!type || (TypeSystemClike::GetDeclKind(*type) & kinds) ==
+                     CompilerContextKind::Invalid)
+      return;
+    if (seen.insert(type->Desugar()).second)
+      decls.push_back(ts.GetCompilerDecl(type));
+  }
+};
+
+void DWARFASTParserClike::LookupDeclsInScope(
+    const clike::DeclarationContext *scope, llvm::StringRef name,
+    FoundDecls &found) {
+  SymbolFile *sym_file = m_ts.GetSymbolFile();
+  if (!sym_file)
+    return;
+  // The DWARF index can't look up the types declared in a function by the
+  // function's scope.
+  if (llvm::isa_and_nonnull<clike::FunctionScope>(scope))
+    return;
+
+  if (!scope || llvm::isa<clike::Namespace>(scope)) {
+    CompilerDeclContext ns_ctx = sym_file->FindNamespace(
+        ConstString(name), m_ts.GetCompilerDeclContext(scope),
+        /*only_root_namespaces=*/!scope);
+    if (ns_ctx.GetTypeSystem() == &m_ts)
+      if (const auto *ns = llvm::dyn_cast_or_null<clike::Namespace>(
+              TypeSystemClike::GetDeclarationContext(
+                  ns_ctx.GetOpaqueDeclContext()));
+          ns && ns->GetParent() == scope)
+        found.AddNamespace(ns);
+  }
+
+  const CompilerContextKind type_kinds =
+      found.kinds &
+      (CompilerContextKind::ClassOrStruct | CompilerContextKind::Union |
+       CompilerContextKind::Enum | CompilerContextKind::Typedef);
+  if (type_kinds == CompilerContextKind::Invalid)
+    return;
+  std::vector<CompilerContext> context;
+  {
+    auto read_lock = m_ts.LockForRead();
+    context = TypeSystemClike::GetCompilerContextOf(scope);
+  }
+  context.emplace_back(type_kinds, ConstString(name));
+  TypeQuery query(context, TypeQueryOptions::e_exact_match);
+  TypeResults results;
+  sym_file->FindTypes(query, results);
+  results.GetTypeMap().ForEach([&](const lldb::TypeSP &type_sp) {
+    found.AddType(type_sp->GetForwardCompilerType());
+    return true;
+  });
+}
+
+std::vector<CompilerDecl> DWARFASTParserClike::FindDeclsByName(
+    const clike::DeclarationContext *ctx, llvm::StringRef name,
+    bool ignore_using_decls, CompilerContextKind kinds) {
+  if (name.empty())
+    return {};
+  // Only namespaces and types are modeled as declarations here.
+  if (kinds == CompilerContextKind::Invalid)
+    kinds = CompilerContextKind::Namespace |
+            CompilerContextKind::ClassOrStruct | CompilerContextKind::Union |
+            CompilerContextKind::Enum | CompilerContextKind::Typedef;
+  ctx = GetLookupLevel(ctx);
+
+  // The namespaces nominated by `using namespace` directives, keyed by the
+  // scope whose lookup they join: the innermost one enclosing both the
+  // directive and the namespace. Also the `using` declarations, keyed by the
+  // scope they are in. Only the directives in the function itself and its
+  // enclosing namespaces are known, not the ones in nested blocks.
+  std::vector<std::pair<const clike::DeclarationContext *,
+                        const clike::DeclarationContext *>>
+      nominated;
+  std::vector<std::pair<const clike::DeclarationContext *, DWARFDIE>>
+      using_decls;
+  DWARFDIE function;
+  if (const auto *scope = llvm::dyn_cast_or_null<clike::FunctionScope>(ctx)) {
+    std::lock_guard<std::mutex> guard(m_function_scope_die_mutex);
+    function = m_function_scope_die.lookup(scope);
+  }
+  if (function && !ignore_using_decls) {
+    clike::Builder builder(m_ts);
+    std::vector<std::pair<const clike::DeclarationContext *, DWARFDIE>> scopes;
+    scopes.emplace_back(ctx, function);
+    // The lexical scopes of the definition and the semantic scopes of its
+    // declaration (they differ for an out-of-line member function).
+    for (DWARFDIE start : {function, GetFunctionDeclarationDIE(function)}) {
+      for (DWARFDIE parent = start.GetParent(); parent;
+           parent = parent.GetParent()) {
+        if (parent.Tag() == DW_TAG_namespace) {
+          scopes.emplace_back(BuildNamespaceForDIE(parent, builder), parent);
+        } else if (parent.Tag() == DW_TAG_compile_unit ||
+                   parent.Tag() == DW_TAG_partial_unit) {
+          scopes.emplace_back(nullptr, parent);
+          break;
+        }
+      }
+    }
+    llvm::DenseSet<lldb::user_id_t> visited;
+    for (auto [level, scope_die] : scopes) {
+      if (!visited.insert(scope_die.GetID()).second)
+        continue;
+      for (DWARFDIE child : scope_die.children()) {
+        if (child.Tag() == DW_TAG_imported_declaration) {
+          using_decls.emplace_back(level, child);
+        } else if (child.Tag() == DW_TAG_imported_module) {
+          if (const clike::Namespace *ns = BuildNamespaceForDIE(
+                  child.GetAttributeValueAsReferenceDIE(DW_AT_import), builder))
+            nominated.emplace_back(GetCommonAncestor(ns, level), ns);
+        }
+      }
+    }
+  }
+
+  // Search the scopes from the innermost outwards and stop at the first that
+  // declares the name.
+  for (const clike::DeclarationContext *level = ctx;;
+       level = GetLookupLevel(level->GetParent())) {
+    FoundDecls found{m_ts, kinds, {}, {}};
+    LookupDeclsInScope(level, name, found);
+    for (auto [nominating_level, ns] : nominated)
+      if (nominating_level == level)
+        LookupDeclsInScope(ns, name, found);
+    for (auto [decl_level, using_die] : using_decls) {
+      if (decl_level != level)
+        continue;
+      DWARFDIE imported =
+          using_die.GetAttributeValueAsReferenceDIE(DW_AT_import);
+      const char *decl_name =
+          using_die.GetName() ? using_die.GetName() : imported.GetName();
+      if (!imported || !decl_name || name != decl_name)
+        continue;
+      if (ResolveNamespaceAliasDIE(imported)) {
+        clike::Builder builder(m_ts);
+        found.AddNamespace(BuildNamespaceForDIE(imported, builder));
+      } else if (IsTypeDeclTag(imported.Tag())) {
+        if (Type *type = imported.ResolveTypeUID(imported))
+          found.AddType(type->GetForwardCompilerType());
+      }
+    }
+    if (!found.decls.empty())
+      return std::move(found.decls);
+    if (!level)
+      return {};
   }
 }
 
