@@ -29,7 +29,9 @@ public:
   NamedType(Identifier name, Args &&...args)
       : Base(std::forward<Args>(args)...), m_name(name) {}
 
-  std::string GetName() const override { return m_name.GetName().str(); }
+  std::string GetName(bool base_only = false) const override {
+    return m_name.GetName().str();
+  }
   Identifier GetUnqualifiedName() const override { return m_name; }
 
 private:
