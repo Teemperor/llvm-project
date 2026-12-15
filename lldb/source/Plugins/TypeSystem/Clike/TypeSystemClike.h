@@ -223,6 +223,8 @@ public:
                        CompilerType *pointee_type, bool *is_rvalue) override;
 
 private:
+  bool IsIntegerTypeImpl(const clike::Type *type, bool &is_signed);
+
   clike::Context m_context;
 };
 
