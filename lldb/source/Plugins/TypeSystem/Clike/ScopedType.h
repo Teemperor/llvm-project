@@ -38,8 +38,13 @@ public:
     assert(!unqualified_name.GetName().empty() && "ScopedType needs a name");
   }
 
-  std::string GetName() const override {
-    return QualifyName(&m_decl_context, this->GetUnqualifiedName().GetName());
+  std::string GetName(bool base_only = false) const override {
+    // `base_only` asks for the unqualified spelling, like clang's
+    // GetTypeNameForDecl(qualified=false).
+    llvm::StringRef name = this->GetUnqualifiedName().GetName();
+    if (base_only)
+      return name.str();
+    return QualifyName(&m_decl_context, name);
   }
 
   const DeclarationContext &GetDeclContext() const override {
