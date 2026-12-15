@@ -455,6 +455,48 @@ TypeSystemClike::GetBasicTypeEnumeration(lldb::opaque_compiler_type_t type) {
   return Desugar(t.get())->GetBasicTypeEnumeration();
 }
 
+bool TypeSystemClike::IsPromotableIntegerType(
+    lldb::opaque_compiler_type_t type) {
+  SharedLockedType t = GetTypeForRead(type);
+  return t && IsPromotableIntegerTypeImpl(t.get());
+}
+
+bool TypeSystemClike::IsPromotableIntegerTypeImpl(const clike::Type *t) {
+  // Follows C++ [conv.prom]: integer types with a conversion rank less than
+  // int, plus bool/character/unscoped-enum types, promote to int/unsigned int.
+  return Desugar(t)->IsPromotableInteger();
+}
+
+CompilerType
+TypeSystemClike::GetPromotedIntegerType(lldb::opaque_compiler_type_t type) {
+  // May allocate a fresh builtin type via GetBasicTypeFromAST below, so this
+  // needs the write lock.
+  LockedType tt = GetTypeForWrite(type);
+  if (!tt || !IsPromotableIntegerTypeImpl(tt.get()))
+    return CompilerType();
+
+  CompilerType int_type =
+      GetBasicTypeFromASTAssumingWriteLocked(lldb::eBasicTypeInt);
+  std::optional<uint64_t> int_size =
+      GetClikeType(int_type.GetOpaqueQualType())->GetByteSize();
+
+  // The result of integer promotion is `int` if int can represent all values
+  // of the source type, otherwise `unsigned int`. Compare byte sizes and
+  // signedness against int.
+  std::optional<uint64_t> src_size = tt.get()->GetByteSize();
+
+  bool is_signed = false;
+  bool src_is_integer = IsIntegerTypeImpl(tt.get(), is_signed);
+
+  if (src_size && int_size && *src_size >= *int_size && src_is_integer &&
+      !is_signed) {
+    // An unsigned source that is at least as wide as int cannot be represented
+    // by int; promote to unsigned int instead.
+    return GetBasicTypeFromASTAssumingWriteLocked(lldb::eBasicTypeUnsignedInt);
+  }
+  return int_type;
+}
+
 uint32_t TypeSystemClike::GetNumFields(lldb::opaque_compiler_type_t type) {
   return 0;
 }
@@ -668,6 +710,11 @@ CompilerType TypeSystemClike::GetBuiltinTypeByName(llvm::StringRef name) {
 
 CompilerType TypeSystemClike::GetBasicTypeFromAST(lldb::BasicType basic_type) {
   auto write_lock = LockForWrite();
+  return GetBasicTypeFromASTAssumingWriteLocked(basic_type);
+}
+
+CompilerType TypeSystemClike::GetBasicTypeFromASTAssumingWriteLocked(
+    lldb::BasicType basic_type) {
   // Everything the type system models is one of the enumerated builtins.
   // Anything it doesn't (e.g. eBasicTypeHalf) has no basic type here.
   std::optional<clike::BuiltinKind> kind =
