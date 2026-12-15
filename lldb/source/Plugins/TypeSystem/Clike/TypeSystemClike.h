@@ -11,6 +11,11 @@
 
 #include "lldb/Symbol/CompilerType.h"
 #include "lldb/Symbol/TypeSystem.h"
+#include "llvm/TargetParser/Triple.h"
+
+#include "Context.h"
+
+#include <memory>
 
 namespace lldb_private {
 
@@ -20,8 +25,27 @@ class TypeSystemClike : public TypeSystem {
   static char ID;
 
 public:
-  TypeSystemClike();
+  /// \p opts must already have been derived from a real target; use Create
+  /// below rather than deriving them at the call site.
+  TypeSystemClike(llvm::StringRef name, clike::LanguageOpts opts);
   ~TypeSystemClike() override;
+
+  /// The type system for \p triple, or an error if language options cannot be
+  /// derived for that target (see clike::LanguageOpts::Create).
+  static llvm::Expected<lldb::TypeSystemSP> Create(llvm::StringRef name,
+                                                   llvm::Triple triple);
+
+  /// Wrap one of our own Type nodes into a CompilerType owned by this system.
+  CompilerType GetCompilerType(clike::Type *type);
+
+  /// Recover the Type node backing a CompilerType created by this system.
+  static clike::Type *GetClikeType(lldb::opaque_compiler_type_t type) {
+    return static_cast<clike::Type *>(type);
+  }
+
+  /// The target triple this type system was created for (used e.g. to build a
+  /// throwaway Clang AST for ABI/vtable-layout queries).
+  const llvm::Triple &GetTriple() const { return m_triple; }
 
   // PluginInterface
   static void Initialize();
@@ -197,6 +221,11 @@ public:
   CompilerType GetNonReferenceType(lldb::opaque_compiler_type_t type) override;
   bool IsReferenceType(lldb::opaque_compiler_type_t type,
                        CompilerType *pointee_type, bool *is_rvalue) override;
+
+private:
+  std::string m_display_name;
+  llvm::Triple m_triple;
+  clike::Context m_context;
 };
 
 } // namespace lldb_private
