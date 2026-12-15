@@ -7,6 +7,11 @@
 //===----------------------------------------------------------------------===//
 
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
+#include "TestingSupport/SubsystemRAII.h"
+#include "lldb/Host/FileSystem.h"
+#include "lldb/Host/HostInfo.h"
+#include "lldb/Utility/DataExtractor.h"
+#include "lldb/Utility/StreamString.h"
 
 #include "llvm/Support/Error.h"
 #include "gtest/gtest.h"
@@ -100,4 +105,25 @@ TEST_F(TypeSystemClikeBuiltinTest, SizeAndPointerDiffType) {
   EXPECT_EQ(ts->GetPointerDiffType(true).GetTypeName(), "__ptrdiff_t");
   EXPECT_EQ(ts->GetPointerDiffType(true).GetEncoding(), lldb::eEncodingSint);
   EXPECT_EQ(ts->GetPointerDiffType(false).GetEncoding(), lldb::eEncodingUint);
+}
+
+TEST_F(TypeSystemClikeBuiltinTest, DumpTypeValue) {
+  SubsystemRAII<FileSystem, HostInfo> subsystems;
+  auto dump = [](CompilerType type, llvm::ArrayRef<uint8_t> bytes,
+                 lldb::Format format) {
+    DataExtractor data(bytes.data(), bytes.size(), lldb::eByteOrderLittle, 8);
+    StreamString s;
+    EXPECT_TRUE(
+        type.DumpTypeValue(&s, format, data, 0, bytes.size(), 0, 0, nullptr));
+    return s.GetString().str();
+  };
+  EXPECT_EQ(dump(GetInt(), {0xfe, 0xff, 0xff, 0xff}, lldb::eFormatDefault),
+            "-2");
+  EXPECT_EQ(dump(GetInt(), {0x10, 0, 0, 0}, lldb::eFormatHex), "0x00000010");
+  EXPECT_EQ(dump(GetChar(), {'a'}, lldb::eFormatDefault), "'a'");
+  EXPECT_EQ(dump(GetInt(), {'a', 'b', 'c', 'd'}, lldb::eFormatChar), "abcd");
+
+  StreamString s;
+  GetInt().DumpTypeDescription(&s);
+  EXPECT_EQ(s.GetString(), "int");
 }
