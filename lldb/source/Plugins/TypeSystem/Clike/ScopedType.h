@@ -35,10 +35,12 @@ public:
       : NamedType<Base>(unqualified_name, std::forward<Args>(args)...),
         m_decl_context(decl_context) {}
 
-  std::string GetName() const override {
+  std::string GetName(bool base_only = false) const override {
+    // `base_only` asks for the unqualified spelling, like clang's
+    // GetTypeNameForDecl(qualified=false).
     llvm::StringRef name = this->GetUnqualifiedName().GetName();
-    if (name.empty())
-      return std::string();
+    if (base_only)
+      return name.str();
     return QualifyName(&m_decl_context, name);
   }
 
