@@ -170,6 +170,9 @@ public:
                  const ExecutionContext *exe_ctx) override;
   lldb::BasicType
   GetBasicTypeEnumeration(lldb::opaque_compiler_type_t type) override;
+  bool IsPromotableIntegerType(lldb::opaque_compiler_type_t type) override;
+  CompilerType
+  GetPromotedIntegerType(lldb::opaque_compiler_type_t type) override;
   uint32_t GetNumFields(lldb::opaque_compiler_type_t type) override;
   CompilerType GetFieldAtIndex(lldb::opaque_compiler_type_t type, size_t idx,
                                std::string &name, uint64_t *bit_offset_ptr,
@@ -253,6 +256,8 @@ private:
   friend class clike::Builder;
 
   bool IsIntegerTypeImpl(const clike::Type *type, bool &is_signed);
+
+  bool IsPromotableIntegerTypeImpl(const clike::Type *type);
 
   std::string m_display_name;
   llvm::Triple m_triple;

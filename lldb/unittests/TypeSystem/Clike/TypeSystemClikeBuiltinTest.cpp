@@ -104,3 +104,18 @@ TEST_F(TypeSystemClikeBuiltinTest, SizeAndPointerDiffType) {
   EXPECT_EQ(ts->GetPointerDiffType(true).GetEncoding(), lldb::eEncodingSint);
   EXPECT_EQ(ts->GetPointerDiffType(false).GetEncoding(), lldb::eEncodingUint);
 }
+
+TEST_F(TypeSystemClikeBuiltinTest, IntegerPromotion) {
+  for (lldb::BasicType basic :
+       {lldb::eBasicTypeBool, lldb::eBasicTypeChar,
+        lldb::eBasicTypeUnsignedChar, lldb::eBasicTypeShort,
+        lldb::eBasicTypeUnsignedShort}) {
+    CompilerType t = ts->GetBasicTypeFromAST(basic);
+    EXPECT_TRUE(t.IsPromotableIntegerType()) << t.GetTypeName();
+    EXPECT_EQ(t.GetPromotedIntegerType().GetTypeName(), "int");
+  }
+  EXPECT_FALSE(GetInt().IsPromotableIntegerType());
+  EXPECT_FALSE(GetInt().GetPromotedIntegerType());
+  EXPECT_FALSE(ts->GetBasicTypeFromAST(lldb::eBasicTypeUnsignedInt)
+                   .IsPromotableIntegerType());
+}
