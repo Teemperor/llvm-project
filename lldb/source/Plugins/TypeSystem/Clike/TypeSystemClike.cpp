@@ -11,11 +11,15 @@
 
 #include "lldb/Core/PluginManager.h"
 #include "lldb/Symbol/Type.h"
+#include "lldb/Target/Language.h"
 #include "llvm/ADT/APFloat.h"
+#include "llvm/Support/MathExtras.h"
 
 #include <optional>
 
 using namespace lldb_private;
+
+using clike::Desugar;
 
 LLDB_PLUGIN_DEFINE(TypeSystemClike)
 
@@ -105,15 +109,21 @@ bool TypeSystemClike::IsArrayType(lldb::opaque_compiler_type_t type,
 }
 
 bool TypeSystemClike::IsAggregateType(lldb::opaque_compiler_type_t type) {
-  return false;
+  clike::Type *t = GetClikeType(type);
+  return t && t->IsAggregate();
 }
 
 bool TypeSystemClike::IsCharType(lldb::opaque_compiler_type_t type) {
-  return false;
+  clike::Type *t = GetClikeType(type);
+  if (!t)
+    return false;
+  // Strip typedef/cv sugar so `const char` (e.g. the pointee of `const char *`)
+  // is recognized.
+  return Desugar(t)->IsChar();
 }
 
 bool TypeSystemClike::IsCompleteType(lldb::opaque_compiler_type_t type) {
-  return false;
+  return GetCompleteType(type);
 }
 
 bool TypeSystemClike::IsDefined(lldb::opaque_compiler_type_t type) {
@@ -121,7 +131,8 @@ bool TypeSystemClike::IsDefined(lldb::opaque_compiler_type_t type) {
 }
 
 bool TypeSystemClike::IsFloatingPointType(lldb::opaque_compiler_type_t type) {
-  return false;
+  clike::Type *t = GetClikeType(type);
+  return t && t->GetEncoding() == lldb::eEncodingIEEE754;
 }
 
 bool TypeSystemClike::IsFunctionType(lldb::opaque_compiler_type_t type) {
@@ -161,7 +172,21 @@ bool TypeSystemClike::IsBlockPointerType(
 
 bool TypeSystemClike::IsIntegerType(lldb::opaque_compiler_type_t type,
                                     bool &is_signed) {
-  return false;
+  is_signed = false;
+  clike::Type *tt = GetClikeType(type);
+  return tt && IsIntegerTypeImpl(tt, is_signed);
+}
+
+bool TypeSystemClike::IsIntegerTypeImpl(const clike::Type *t, bool &is_signed) {
+  // Only builtin integer types (and enumerations, matching TypeSystemClike's
+  // existing treatment) are integers; see clike::Type::IsInteger.
+  t = Desugar(t);
+  if (!t->IsInteger()) {
+    is_signed = false;
+    return false;
+  }
+  is_signed = t->GetEncoding() == lldb::eEncodingSint;
+  return true;
 }
 
 bool TypeSystemClike::IsScopedEnumerationType(
@@ -182,11 +207,15 @@ bool TypeSystemClike::IsPointerType(lldb::opaque_compiler_type_t type,
 }
 
 bool TypeSystemClike::IsScalarType(lldb::opaque_compiler_type_t type) {
-  return false;
+  clike::Type *t = GetClikeType(type);
+  return t && (t->GetTypeInfo() & lldb::eTypeIsScalar);
 }
 
 bool TypeSystemClike::IsVoidType(lldb::opaque_compiler_type_t type) {
-  return false;
+  clike::Type *t = GetClikeType(type);
+  if (!t)
+    return false;
+  return clike::IsVoid(t);
 }
 
 bool TypeSystemClike::CanPassInRegisters(const CompilerType &type) {
@@ -194,14 +223,17 @@ bool TypeSystemClike::CanPassInRegisters(const CompilerType &type) {
 }
 
 bool TypeSystemClike::SupportsLanguage(lldb::LanguageType language) {
-  return false;
+  return Language::LanguageIsCFamily(language);
 }
 
 bool TypeSystemClike::GetCompleteType(lldb::opaque_compiler_type_t type) {
-  return false;
+  clike::Type *t = GetClikeType(type);
+  return t && Desugar(t)->IsComplete();
 }
 
-uint32_t TypeSystemClike::GetPointerByteSize() { return 0; }
+uint32_t TypeSystemClike::GetPointerByteSize() {
+  return m_context.GetLanguageOpts().GetBuiltinSizes().pointer_size;
+}
 
 CompilerType TypeSystemClike::GetPointerDiffType(bool is_signed) {
   return CompilerType();
@@ -240,17 +272,29 @@ TypeSystemClike::GetDisplayTypeName(lldb::opaque_compiler_type_t type) {
 uint32_t
 TypeSystemClike::GetTypeInfo(lldb::opaque_compiler_type_t type,
                              CompilerType *pointee_or_element_compiler_type) {
-  return 0;
+  if (pointee_or_element_compiler_type)
+    pointee_or_element_compiler_type->Clear();
+  clike::Type *tt = GetClikeType(type);
+  if (!tt)
+    return 0;
+  const clike::Type *t = tt;
+  return t->GetTypeInfo();
 }
 
 lldb::LanguageType
 TypeSystemClike::GetMinimumLanguage(lldb::opaque_compiler_type_t type) {
-  return lldb::eLanguageTypeUnknown;
+  // Records report C++ so they get the C++ formatter category (e.g. the libc++
+  // container formatters). See clike::Type::GetMinimumLanguage for the rest.
+  clike::Type *tt = GetClikeType(type);
+  if (tt)
+    return Desugar(tt)->GetMinimumLanguage();
+  return lldb::eLanguageTypeC_plus_plus;
 }
 
 lldb::TypeClass
 TypeSystemClike::GetTypeClass(lldb::opaque_compiler_type_t type) {
-  return lldb::eTypeClassInvalid;
+  clike::Type *t = GetClikeType(type);
+  return t ? t->GetTypeClass() : lldb::eTypeClassInvalid;
 }
 
 CompilerType
@@ -261,7 +305,11 @@ TypeSystemClike::GetArrayElementType(lldb::opaque_compiler_type_t type,
 
 CompilerType
 TypeSystemClike::GetCanonicalType(lldb::opaque_compiler_type_t type) {
-  return CompilerType();
+  clike::Type *t = GetClikeType(type);
+  if (!t)
+    return CompilerType();
+  // The canonical type is the type with all typedef/cv sugar stripped.
+  return GetCompilerType(Desugar(t));
 }
 
 CompilerType
@@ -307,21 +355,29 @@ TypeSystemClike::GetPointerType(lldb::opaque_compiler_type_t type) {
 
 const llvm::fltSemantics &
 TypeSystemClike::GetFloatTypeSemantics(size_t byte_size, lldb::Format format) {
-  return llvm::APFloat::Bogus();
+  return m_context.GetLanguageOpts().GetFloatTypeSemantics(byte_size, format);
 }
 
 llvm::Expected<uint64_t>
 TypeSystemClike::GetBitSize(lldb::opaque_compiler_type_t type,
                             ExecutionContextScope *exe_scope) {
-  return 0;
+  clike::Type *tt = GetClikeType(type);
+  if (!tt)
+    return llvm::createStringError("invalid type");
+  const clike::Type *t = Desugar(tt);
+  if (std::optional<uint64_t> byte_size = t->GetByteSize())
+    return *byte_size * 8;
+  return llvm::createStringError("TypeSystemClike::GetBitSize: unknown size");
 }
 
 lldb::Encoding TypeSystemClike::GetEncoding(lldb::opaque_compiler_type_t type) {
-  return lldb::eEncodingInvalid;
+  clike::Type *t = GetClikeType(type);
+  return t ? t->GetEncoding() : lldb::eEncodingInvalid;
 }
 
 lldb::Format TypeSystemClike::GetFormat(lldb::opaque_compiler_type_t type) {
-  return lldb::eFormatDefault;
+  clike::Type *t = GetClikeType(type);
+  return t ? t->GetFormat() : lldb::eFormatDefault;
 }
 
 llvm::Expected<uint32_t>
@@ -333,7 +389,10 @@ TypeSystemClike::GetNumChildren(lldb::opaque_compiler_type_t type,
 
 lldb::BasicType
 TypeSystemClike::GetBasicTypeEnumeration(lldb::opaque_compiler_type_t type) {
-  return lldb::eBasicTypeInvalid;
+  clike::Type *t = GetClikeType(type);
+  if (!t)
+    return lldb::eBasicTypeInvalid;
+  return Desugar(t)->GetBasicTypeEnumeration();
 }
 
 uint32_t TypeSystemClike::GetNumFields(lldb::opaque_compiler_type_t type) {
@@ -434,13 +493,24 @@ unsigned TypeSystemClike::GetTypeQualifiers(lldb::opaque_compiler_type_t type) {
 
 std::optional<uint64_t>
 TypeSystemClike::GetByteStride(lldb::opaque_compiler_type_t type) {
-  return std::nullopt;
+  // In C/C++/Objective-C, the size already includes any tail padding, so the
+  // stride is the same as the size.
+  llvm::Expected<uint64_t> bit_size = GetBitSize(type, nullptr);
+  if (!bit_size) {
+    llvm::consumeError(bit_size.takeError());
+    return std::nullopt;
+  }
+  return llvm::divideCeil(*bit_size, 8);
 }
 
 std::optional<size_t>
 TypeSystemClike::GetTypeBitAlign(lldb::opaque_compiler_type_t type,
                                  ExecutionContextScope *exe_scope) {
-  return std::nullopt;
+  clike::Type *tt = GetClikeType(type);
+  if (!tt)
+    return std::nullopt;
+  const clike::Type *t = Desugar(tt);
+  return t ? t->GetAlignmentInBits() : std::nullopt;
 }
 
 CompilerType TypeSystemClike::GetBasicTypeFromAST(lldb::BasicType basic_type) {
@@ -498,7 +568,7 @@ TypeSystemClike::GetFullyUnqualifiedType(lldb::opaque_compiler_type_t type) {
 
 CompilerType
 TypeSystemClike::GetNonReferenceType(lldb::opaque_compiler_type_t type) {
-  return CompilerType();
+  return CompilerType(weak_from_this(), type);
 }
 
 bool TypeSystemClike::IsReferenceType(lldb::opaque_compiler_type_t type,
