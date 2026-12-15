@@ -248,6 +248,8 @@ public:
                        CompilerType *pointee_type, bool *is_rvalue) override;
 
 private:
+  bool IsIntegerTypeImpl(const clike::Type *type, bool &is_signed);
+
   std::string m_display_name;
   llvm::Triple m_triple;
   clike::Context m_context;
