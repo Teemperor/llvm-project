@@ -58,3 +58,45 @@ TEST_F(TypeSystemClikeBuiltinTest, Classification) {
   EXPECT_TRUE(ts->SupportsLanguage(lldb::eLanguageTypeC99));
   EXPECT_FALSE(ts->SupportsLanguage(lldb::eLanguageTypeSwift));
 }
+
+TEST_F(TypeSystemClikeBuiltinTest, GetBasicTypeFromAST) {
+  CompilerType ulong = ts->GetBasicTypeFromAST(lldb::eBasicTypeUnsignedLong);
+  EXPECT_EQ(ulong.GetTypeName(), "unsigned long");
+  EXPECT_EQ(ulong.GetBasicTypeEnumeration(), lldb::eBasicTypeUnsignedLong);
+  EXPECT_FALSE(ts->GetBasicTypeFromAST(lldb::eBasicTypeInvalid));
+}
+
+TEST_F(TypeSystemClikeBuiltinTest, GetBuiltinTypeByName) {
+  EXPECT_EQ(ts->GetBuiltinTypeByName("unsigned short").GetTypeName(),
+            "unsigned short");
+  EXPECT_EQ(ts->GetBuiltinTypeByName("__uint128_t").GetTypeName(),
+            "unsigned __int128");
+
+  CompilerType bitint = ts->GetBuiltinTypeByName("unsigned _BitInt(37)");
+  EXPECT_EQ(bitint.GetTypeName(), "unsigned _BitInt(37)");
+  EXPECT_EQ(llvm::expectedToOptional(bitint.GetByteSize(nullptr)), 8u);
+  EXPECT_EQ(bitint.GetEncoding(), lldb::eEncodingUint);
+
+  EXPECT_FALSE(ts->GetBuiltinTypeByName("_BitInt(x)"));
+  EXPECT_FALSE(ts->GetBuiltinTypeByName("not_a_builtin"));
+}
+
+TEST_F(TypeSystemClikeBuiltinTest, GetBuiltinTypeForEncodingAndBitSize) {
+  CompilerType i32 =
+      ts->GetBuiltinTypeForEncodingAndBitSize(lldb::eEncodingSint, 32);
+  EXPECT_EQ(i32.GetTypeName(), "int");
+  CompilerType f64 =
+      ts->GetBuiltinTypeForEncodingAndBitSize(lldb::eEncodingIEEE754, 64);
+  EXPECT_EQ(f64.GetTypeName(), "double");
+  EXPECT_FALSE(
+      ts->GetBuiltinTypeForEncodingAndBitSize(lldb::eEncodingIEEE754, 24));
+}
+
+TEST_F(TypeSystemClikeBuiltinTest, SizeAndPointerDiffType) {
+  CompilerType size_type = ts->GetSizeType();
+  EXPECT_EQ(size_type.GetTypeName(), "__size_t");
+  EXPECT_EQ(llvm::expectedToOptional(size_type.GetByteSize(nullptr)), 8u);
+  EXPECT_EQ(ts->GetPointerDiffType(true).GetTypeName(), "__ptrdiff_t");
+  EXPECT_EQ(ts->GetPointerDiffType(true).GetEncoding(), lldb::eEncodingSint);
+  EXPECT_EQ(ts->GetPointerDiffType(false).GetEncoding(), lldb::eEncodingUint);
+}
