@@ -402,6 +402,44 @@ TypeSystemClike::GetBasicTypeEnumeration(opaque_compiler_type_t type) {
   return Desugar(t)->GetBasicTypeEnumeration();
 }
 
+bool TypeSystemClike::IsPromotableIntegerType(opaque_compiler_type_t type) {
+  clike::Type *t = GetClikeType(type);
+  return t && IsPromotableIntegerTypeImpl(t);
+}
+
+bool TypeSystemClike::IsPromotableIntegerTypeImpl(const clike::Type *t) {
+  // Follows C++ [conv.prom]: integer types with a conversion rank less than
+  // int, plus bool/character/unscoped-enum types, promote to int/unsigned int.
+  return Desugar(t)->IsPromotableInteger();
+}
+
+CompilerType
+TypeSystemClike::GetPromotedIntegerType(opaque_compiler_type_t type) {
+  clike::Type *tt = GetClikeType(type);
+  if (!tt || !IsPromotableIntegerTypeImpl(tt))
+    return CompilerType();
+
+  CompilerType int_type = GetBasicTypeFromAST(eBasicTypeInt);
+  std::optional<uint64_t> int_size =
+      GetClikeType(int_type.GetOpaqueQualType())->GetByteSize();
+
+  // The result of integer promotion is `int` if int can represent all values
+  // of the source type, otherwise `unsigned int`. Compare byte sizes and
+  // signedness against int.
+  std::optional<uint64_t> src_size = tt->GetByteSize();
+
+  bool is_signed = false;
+  bool src_is_integer = IsIntegerTypeImpl(tt, is_signed);
+
+  if (src_size && int_size && *src_size >= *int_size && src_is_integer &&
+      !is_signed) {
+    // An unsigned source that is at least as wide as int cannot be represented
+    // by int; promote to unsigned int instead.
+    return GetBasicTypeFromAST(eBasicTypeUnsignedInt);
+  }
+  return int_type;
+}
+
 uint32_t TypeSystemClike::GetNumFields(lldb::opaque_compiler_type_t type) {
   return 0;
 }
