@@ -126,3 +126,18 @@ TEST_F(TypeSystemClikeBuiltinTest, DumpTypeValue) {
   GetInt().DumpTypeDescription(&s);
   EXPECT_EQ(s.GetString(), "int");
 }
+
+TEST_F(TypeSystemClikeBuiltinTest, IntegerPromotion) {
+  for (lldb::BasicType basic :
+       {lldb::eBasicTypeBool, lldb::eBasicTypeChar,
+        lldb::eBasicTypeUnsignedChar, lldb::eBasicTypeShort,
+        lldb::eBasicTypeUnsignedShort}) {
+    CompilerType t = ts->GetBasicTypeFromAST(basic);
+    EXPECT_TRUE(t.IsPromotableIntegerType()) << t.GetTypeName();
+    EXPECT_EQ(t.GetPromotedIntegerType().GetTypeName(), "int");
+  }
+  EXPECT_FALSE(GetInt().IsPromotableIntegerType());
+  EXPECT_FALSE(GetInt().GetPromotedIntegerType());
+  EXPECT_FALSE(ts->GetBasicTypeFromAST(lldb::eBasicTypeUnsignedInt)
+                   .IsPromotableIntegerType());
+}

@@ -201,6 +201,9 @@ public:
                  const ExecutionContext *exe_ctx) override;
   lldb::BasicType
   GetBasicTypeEnumeration(lldb::opaque_compiler_type_t type) override;
+  bool IsPromotableIntegerType(lldb::opaque_compiler_type_t type) override;
+  CompilerType
+  GetPromotedIntegerType(lldb::opaque_compiler_type_t type) override;
   uint32_t GetNumFields(lldb::opaque_compiler_type_t type) override;
   CompilerType GetFieldAtIndex(lldb::opaque_compiler_type_t type, size_t idx,
                                std::string &name, uint64_t *bit_offset_ptr,
@@ -289,6 +292,10 @@ private:
     return LockSet(GetLockOrder(), /*exclusive=*/false);
   }
 
+  /// GetBasicTypeFromAST, assuming the write lock is already held.
+  CompilerType
+  GetBasicTypeFromASTAssumingWriteLocked(lldb::BasicType basic_type);
+
   /// GetTypeName, assuming the write lock is already held.
   std::string GetTypeNameAssumingWriteLocked(clike::Type &t, bool BaseOnly);
 
@@ -296,6 +303,8 @@ private:
   std::string GetDisplayTypeNameAssumingWriteLocked(clike::Type &t);
 
   bool IsIntegerTypeImpl(const clike::Type &type, bool &is_signed);
+
+  bool IsPromotableIntegerTypeImpl(const clike::Type &type);
 
   clike::Context m_context;
 
