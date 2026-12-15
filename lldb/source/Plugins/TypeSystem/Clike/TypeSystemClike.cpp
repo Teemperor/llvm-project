@@ -232,10 +232,27 @@ uint32_t TypeSystemClike::GetPointerByteSize() {
 }
 
 CompilerType TypeSystemClike::GetPointerDiffType(bool is_signed) {
-  return CompilerType();
+  // The result of pointer subtraction. Clang spells this builtin `__ptrdiff_t`
+  // (and its unsigned counterpart), sized as a pointer. Model it as a bespoke
+  // builtin of pointer width so value objects created from it show that name.
+  const uint64_t byte_size =
+      m_context.GetLanguageOpts().GetBuiltinSizes().pointer_size;
+  if (is_signed)
+    return GetCompilerType(m_context.GetBuiltinType(
+        "__ptrdiff_t", byte_size, lldb::eEncodingSint, lldb::eFormatDecimal));
+  return GetCompilerType(
+      m_context.GetBuiltinType("__ptrdiff_t unsigned", byte_size,
+                               lldb::eEncodingUint, lldb::eFormatUnsigned));
 }
 
-CompilerType TypeSystemClike::GetSizeType() { return CompilerType(); }
+CompilerType TypeSystemClike::GetSizeType() {
+  // Like Clang, use a pointer-sized builtin named `__size_t` (see
+  // GetPointerDiffType) instead of the canonical unsigned type of that width,
+  // so values report the expected type name.
+  return GetCompilerType(m_context.GetBuiltinType(
+      "__size_t", m_context.GetLanguageOpts().GetBuiltinSizes().pointer_size,
+      lldb::eEncodingUint, lldb::eFormatUnsigned));
+}
 
 unsigned TypeSystemClike::GetPtrAuthKey(lldb::opaque_compiler_type_t type) {
   return 0;
@@ -507,6 +524,45 @@ TypeSystemClike::GetTypeBitAlign(lldb::opaque_compiler_type_t type,
   return t ? t->GetAlignmentInBits() : std::nullopt;
 }
 
+CompilerType TypeSystemClike::GetBuiltinTypeByName(llvm::StringRef name) {
+  llvm::StringRef name_ref = name;
+
+  // `_BitInt(N)` / `unsigned _BitInt(N)` are synthesized on demand (they never
+  // appear as an enumerated builtin spelling). Mirror TypeSystemClang: parse
+  // the bit width and lay the type out with the target's ABI size.
+  bool bitint_unsigned = name_ref.consume_front("unsigned _BitInt(");
+  if (bitint_unsigned || name_ref.consume_front("_BitInt(")) {
+    uint64_t bits;
+    if (name_ref.consumeInteger(/*Radix=*/10, bits))
+      return CompilerType();
+    if (name_ref != ")")
+      return CompilerType();
+    std::optional<uint64_t> byte_size =
+        m_context.GetLanguageOpts().GetBitIntByteSize(bits);
+    if (!byte_size)
+      return CompilerType();
+    return GetCompilerType(m_context.GetBuiltinType(
+        name, *byte_size,
+        bitint_unsigned ? lldb::eEncodingUint : lldb::eEncodingSint,
+        bitint_unsigned ? lldb::eFormatUnsigned : lldb::eFormatDecimal));
+  }
+
+  // `__int128_t` / `__uint128_t` are aliases for the 128-bit integer builtins
+  // (whose canonical spellings are `__int128` / `unsigned __int128`). They are
+  // not themselves builtin spellings, so map them explicitly.
+  if (name_ref == "__int128_t")
+    return GetCompilerType(
+        m_context.GetBuiltinType(clike::BuiltinKind::Int128));
+  if (name_ref == "__uint128_t")
+    return GetCompilerType(
+        m_context.GetBuiltinType(clike::BuiltinKind::UnsignedInt128));
+
+  if (std::optional<clike::BuiltinType *> bt =
+          m_context.GetBuiltinTypeByName(name))
+    return GetCompilerType(*bt);
+  return CompilerType();
+}
+
 CompilerType TypeSystemClike::GetBasicTypeFromAST(lldb::BasicType basic_type) {
   // Everything the type system models is one of the enumerated builtins.
   // Anything it doesn't (e.g. eBasicTypeHalf) has no basic type here.
@@ -520,7 +576,11 @@ CompilerType TypeSystemClike::GetBasicTypeFromAST(lldb::BasicType basic_type) {
 CompilerType
 TypeSystemClike::GetBuiltinTypeForEncodingAndBitSize(lldb::Encoding encoding,
                                                      size_t bit_size) {
-  return CompilerType();
+  std::optional<clike::BuiltinKind> kind =
+      m_context.GetBuiltinKindForEncodingAndBitSize(encoding, bit_size);
+  if (!kind)
+    return CompilerType();
+  return GetCompilerType(m_context.GetBuiltinType(*kind));
 }
 
 bool TypeSystemClike::IsBeingDefined(lldb::opaque_compiler_type_t type) {
