@@ -9,9 +9,13 @@
 #include "TypeSystemClike.h"
 #include "TypeName.h"
 
+#include "lldb/Core/DumpDataExtractor.h"
 #include "lldb/Core/PluginManager.h"
+#include "lldb/Host/StreamFile.h"
 #include "lldb/Symbol/Type.h"
 #include "lldb/Target/Language.h"
+#include "lldb/Utility/DataExtractor.h"
+#include "lldb/Utility/Stream.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/Support/MathExtras.h"
 
@@ -471,14 +475,64 @@ bool TypeSystemClike::DumpTypeValue(opaque_compiler_type_t type, Stream &s,
                                     uint32_t bitfield_bit_size,
                                     uint32_t bitfield_bit_offset,
                                     ExecutionContextScope *exe_scope) {
-  return false;
+  clike::Type *tt = GetClikeType(type);
+  if (!tt)
+    return false;
+  const clike::Type *t = Desugar(tt);
+  // Aggregates don't have a scalar value to print; their children are dumped
+  // individually.
+  if (t->IsAggregate())
+    return false;
+  if (format == eFormatDefault)
+    format = t->GetFormat();
+  // Char, bytes and unicode formats print a sequence of items, so split the
+  // value into items like TypeSystemClang. Otherwise e.g. a `__uint128_t`
+  // with a char format would be rejected as too wide.
+  uint32_t item_count = 1;
+  switch (format) {
+  case eFormatChar:
+  case eFormatCharPrintable:
+  case eFormatCharArray:
+  case eFormatBytes:
+  case eFormatUnicode8:
+  case eFormatBytesWithASCII:
+    item_count = data_byte_size;
+    data_byte_size = 1;
+    break;
+  case eFormatUnicode16:
+    item_count = data_byte_size / 2;
+    data_byte_size = 2;
+    break;
+  case eFormatUnicode32:
+    item_count = data_byte_size / 4;
+    data_byte_size = 4;
+    break;
+  default:
+    break;
+  }
+  return DumpDataExtractor(data, &s, data_offset, format, data_byte_size,
+                           item_count, UINT32_MAX, LLDB_INVALID_ADDRESS,
+                           bitfield_bit_size, bitfield_bit_offset, exe_scope);
 }
 
 void TypeSystemClike::DumpTypeDescription(opaque_compiler_type_t type,
-                                          DescriptionLevel level) {}
+                                          DescriptionLevel level) {
+  StreamFile s(stdout, false);
+  DumpTypeDescription(type, s, level);
+}
 
 void TypeSystemClike::DumpTypeDescription(opaque_compiler_type_t type,
-                                          Stream &s, DescriptionLevel level) {}
+                                          Stream &s, DescriptionLevel level) {
+  clike::Type *tt = GetClikeType(type);
+  if (!tt)
+    return;
+  clike::Type *t = Desugar(tt);
+
+  // Anything else: just print its name.
+  std::string name = GetTypeName(t, /*BaseOnly=*/false);
+  if (!name.empty())
+    s.PutCString(name);
+}
 
 void TypeSystemClike::Dump(llvm::raw_ostream &output, llvm::StringRef filter,
                            bool show_color) {}
