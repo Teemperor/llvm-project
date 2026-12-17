@@ -31,21 +31,28 @@ BuiltinType *Context::GetBuiltinType(llvm::StringRef name,
 }
 
 // The name of an unnamed record, like clang's TagDecl::printName.
-static std::string GetUnnamedRecordName(bool is_union, bool is_class_keyword) {
+static std::string GetUnnamedRecordName(bool is_union, bool is_class_keyword,
+                                        bool is_anonymous) {
+  llvm::StringRef adj = is_anonymous ? "anonymous" : "unnamed";
   llvm::StringRef kind =
       is_union ? "union" : (is_class_keyword ? "class" : "struct");
-  return ("(unnamed " + kind + ")").str();
+  return ("(" + adj + " " + kind + ")").str();
 }
 
 RecordType &Context::CreateRecordType(const DeclarationContext &decl_context,
                                       llvm::StringRef name,
                                       std::optional<uint64_t> byte_size,
-                                      bool is_union, bool is_class_keyword) {
+                                      bool is_union, bool is_class_keyword,
+                                      bool is_anonymous) {
+  assert((!is_anonymous || name.empty()) && "anonymous records are unnamed");
   bool is_unnamed = name.empty();
   Identifier id = GetIdentifier(
-      is_unnamed ? GetUnnamedRecordName(is_union, is_class_keyword) : name);
-  return *Track(std::make_unique<StructType>(
-      id, decl_context, byte_size, is_union, is_class_keyword, is_unnamed));
+      is_unnamed
+          ? GetUnnamedRecordName(is_union, is_class_keyword, is_anonymous)
+          : name);
+  return *Track(std::make_unique<StructType>(id, decl_context, byte_size,
+                                             is_union, is_class_keyword,
+                                             is_unnamed, is_anonymous));
 }
 
 PointerType &Context::CreatePointerType(TypeRef pointee_type) {
