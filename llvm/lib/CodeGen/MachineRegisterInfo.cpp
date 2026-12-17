@@ -22,6 +22,7 @@
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/IR/Attributes.h"
+#include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/DebugLoc.h"
 #include "llvm/IR/Function.h"
 #include "llvm/MC/MCRegisterInfo.h"
@@ -701,10 +702,26 @@ void MachineRegisterInfo::updateDbgUsersToReg(
     Op.setReg(MCRegister::NoRegister);
   };
 
+  // A DW_OP_LLVM_entry_value location refers to the value its register had on
+  // function entry, not to the register's current contents. Copies in the
+  // function body don't change that value, so retargeting such a DBG_VALUE to
+  // the copy's other register would describe a different (wrong) entry value.
+  auto IsEntryValueDbgValue = [](const MachineInstr &MI) {
+    // Be tolerant of incomplete DBG_VALUEs (e.g. from hand-written MIR).
+    unsigned ExprIdx = MI.isNonListDebugValue() ? 3 : 1;
+    if (MI.getNumOperands() <= ExprIdx)
+      return false;
+    const MachineOperand &ExprOp = MI.getOperand(ExprIdx);
+    return ExprOp.isMetadata() &&
+           cast<DIExpression>(ExprOp.getMetadata())->isEntryValue();
+  };
+
   // Iterate through (possibly several) operands to DBG_VALUEs and update
   // each. For DBG_PHIs, only one operand will be present.
   for (MachineInstr *MI : Users) {
     if (MI->isDebugValue()) {
+      if (IsEntryValueDbgValue(*MI))
+        continue;
       for (auto &Op : MI->debug_operands())
         UpdateOp(Op);
     } else if (MI->isDebugPHI()) {

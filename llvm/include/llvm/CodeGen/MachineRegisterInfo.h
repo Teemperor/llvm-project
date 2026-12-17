@@ -905,7 +905,9 @@ public:
   LLVM_ABI void markUsesInDebugValueAsUndef(Register Reg) const;
 
   /// updateDbgUsersToReg - Update a collection of debug instructions
-  /// to refer to the designated register.
+  /// to refer to the designated register. DBG_VALUEs with a
+  /// DW_OP_LLVM_entry_value expression are left unchanged, as they describe
+  /// the register's value on function entry.
   LLVM_ABI void updateDbgUsersToReg(MCRegister OldReg, MCRegister NewReg,
                                     ArrayRef<MachineInstr *> Users) const;
 
