@@ -394,6 +394,29 @@ DWARFASTParserClike::GetDeclContextContainingUIDFromDWARF(const DWARFDIE &die) {
   return CompilerDeclContext();
 }
 
+/// True if the record \p die is an anonymous struct/union, i.e. an unnamed
+/// record that is the type of an unnamed, non-bitfield member of its parent
+/// record (unlike `struct { int x; } m;`).
+static bool IsAnonymousStructOrUnion(const DWARFDIE &die) {
+  if (die.GetName())
+    return false;
+  DWARFDIE parent = die.GetParent();
+  switch (parent.Tag()) {
+  case DW_TAG_structure_type:
+  case DW_TAG_class_type:
+  case DW_TAG_union_type:
+    break;
+  default:
+    return false;
+  }
+  for (DWARFDIE child : parent.children())
+    if (child.Tag() == DW_TAG_member && !child.GetName() &&
+        !child.GetAttributeValueAsOptionalUnsigned(DW_AT_bit_size) &&
+        child.GetReferencedDIE(DW_AT_type) == die)
+      return true;
+  return false;
+}
+
 TypeSP DWARFASTParserClike::ParseStructureType(const DWARFDIE &die) {
   SymbolFileDWARF *dwarf = die.GetDWARF();
 
@@ -415,7 +438,7 @@ TypeSP DWARFASTParserClike::ParseStructureType(const DWARFDIE &die) {
     clike::Builder builder(m_ts);
     compiler_type = builder.CreateRecordType(
         builder.GetGlobalScope(), GetDIEUnqualifiedName(die), byte_size,
-        is_union, is_class_keyword);
+        is_union, is_class_keyword, IsAnonymousStructOrUnion(die));
   }
 
   Declaration decl = GetDIEDeclaration(die);
@@ -961,6 +984,13 @@ void DWARFASTParserClike::AddRecordField(clike::Builder &ts,
   // is owned alongside the types (rather than pointing into DWARF data).
   ts.AddField(record, ts.GetIdentifier(member.name), &member_type, byte_offset,
               bitfield_bit_size, bitfield_bit_offset);
+
+  // An anonymous struct/union (see IsAnonymousStructOrUnion) is named with
+  // this record as its scope, e.g. "MySock::(anonymous union)".
+  if (!is_bitfield && member.name.empty())
+    if (auto *field_record = llvm::dyn_cast<clike::RecordType>(&member_type))
+      if (field_record->IsAnonymousStructOrUnion())
+        ts.SetRecordAnonymousParent(*field_record, record);
 
   layout.Advance(abs_bit_offset + this_bit_size, this_field_end_known);
 }
