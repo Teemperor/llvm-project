@@ -83,12 +83,13 @@ public:
   /// used the `class` keyword (only used to name an unnamed record).
   /// \p decl_context is the scope the record is declared in and
   /// \p name its name without the enclosing scopes. An unnamed record (empty
-  /// \p name) is named like clang does, e.g. "(unnamed struct)".
-  RecordType &CreateRecordType(const DeclarationContext &decl_context,
-                               llvm::StringRef name,
-                               std::optional<uint64_t> byte_size,
-                               bool is_union = false,
-                               bool is_class_keyword = false);
+  /// \p name) is named like clang does, e.g. "(unnamed struct)", or
+  /// "(anonymous struct)" if \p is_anonymous (see
+  /// RecordType::IsAnonymousStructOrUnion).
+  RecordType &
+  CreateRecordType(const DeclarationContext &decl_context, llvm::StringRef name,
+                   std::optional<uint64_t> byte_size, bool is_union = false,
+                   bool is_class_keyword = false, bool is_anonymous = false);
 
   /// Create a pointer type pointing to \p pointee_type. A `void *` points at
   /// the `void` builtin (see TypeRef), not at "nothing". Its byte size is the
@@ -126,6 +127,9 @@ public:
   }
   void SetMemberFunctionsParsed(RecordType &record) {
     record.SetMemberFunctionsParsed();
+  }
+  void SetAnonymousParent(RecordType &record, const RecordType &parent) {
+    record.SetAnonymousParent(&parent);
   }
   void SetArgPassingKind(RecordType &record, RecordType::ArgPassingKind kind) {
     record.SetArgPassingKind(kind);
