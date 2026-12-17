@@ -98,3 +98,17 @@ TEST_F(TypeSystemClikeRecordQueriesTest, NoVirtualBaseClasses) {
   CompilerType record = MakeRecordWithField("Foo", "x");
   EXPECT_EQ(ts->GetNumVirtualBaseClasses(record.GetOpaqueQualType()), 0u);
 }
+
+// IsAnonymousType recognizes a record marked as an anonymous struct/union
+// (its members are injected into the enclosing scope), not an ordinary named
+// or unnamed-but-not-anonymous record.
+TEST_F(TypeSystemClikeRecordQueriesTest, IsAnonymousType) {
+  CompilerType record = builder.CreateRecordType(
+      builder.GetGlobalScope(), "", 4, /*is_union=*/true,
+      /*is_class_keyword=*/false, /*is_anonymous=*/true);
+  EXPECT_EQ(record.GetTypeName(), "(anonymous union)");
+  EXPECT_TRUE(ts->IsAnonymousType(record.GetOpaqueQualType()));
+
+  CompilerType named = MakeRecordWithField("Named", "x");
+  EXPECT_FALSE(ts->IsAnonymousType(named.GetOpaqueQualType()));
+}
