@@ -48,9 +48,10 @@ CompilerType Builder::GetVoidType() {
 CompilerType Builder::CreateRecordType(const DeclarationContext &decl_context,
                                        llvm::StringRef name,
                                        std::optional<uint64_t> byte_size,
-                                       bool is_union, bool is_class_keyword) {
+                                       bool is_union, bool is_class_keyword,
+                                       bool is_anonymous) {
   return m_ts.GetCompilerType(&m_ts.m_context.CreateRecordType(
-      decl_context, name, byte_size, is_union, is_class_keyword));
+      decl_context, name, byte_size, is_union, is_class_keyword, is_anonymous));
 }
 
 CompilerType Builder::CreatePointerType(CompilerType pointee_type) {
@@ -120,6 +121,11 @@ void Builder::SetRecordByteSize(clike::RecordType &record, uint64_t byte_size) {
 void Builder::SetRecordExplicitAlignmentInBits(clike::RecordType &record,
                                                uint64_t align) {
   m_ts.m_context.SetExplicitAlignmentInBits(record, align);
+}
+
+void Builder::SetRecordAnonymousParent(clike::RecordType &record,
+                                       const clike::RecordType &parent) {
+  m_ts.m_context.SetAnonymousParent(record, parent);
 }
 
 void Builder::SetRecordArgPassingKind(clike::RecordType &record,
