@@ -398,6 +398,13 @@ std::string TypeSystemClike::GetTypeName(lldb::opaque_compiler_type_t type,
 
 std::string TypeSystemClike::GetTypeNameAssumingWriteLocked(clike::Type &t,
                                                             bool BaseOnly) {
+  if (BaseOnly) {
+    // Like TypeSystemClang, BaseOnly only drops the scopes (and cv-qualifiers)
+    // of a record or enum. Typedefs and compound types keep their full name.
+    const clike::Type *base = t.StripCVQualifiers();
+    if (base->IsRecord() || base->GetEnumerationIntegerType())
+      return base->GetUnqualifiedName().GetName().str();
+  }
   return t.GetName();
 }
 
@@ -751,6 +758,16 @@ TypeSystemClike::GetNumVirtualBaseClasses(lldb::opaque_compiler_type_t type) {
   return 0;
 }
 
+bool TypeSystemClike::IsAnonymousType(lldb::opaque_compiler_type_t type) {
+  SharedLockedType t = GetTypeForRead(type);
+  if (!t)
+    return false;
+  // An anonymous struct/union (an unnamed record embedded as an unnamed member
+  // of its parent) is marked as such by the DWARF parser. Look through sugar,
+  // matching TypeSystemClang's RemoveWrappingTypes.
+  return Desugar(t.get())->IsAnonymousStructOrUnion();
+}
+
 CompilerType TypeSystemClike::GetDirectBaseClassAtIndex(
     lldb::opaque_compiler_type_t type, size_t idx, uint32_t *bit_offset_ptr) {
   return CompilerType();
@@ -954,6 +971,15 @@ size_t TypeSystemClike::GetIndexOfChildMemberWithNameImpl(
     if (field_name == name) {
       child_indexes.push_back(i);
       return child_indexes.size();
+    }
+    if (field_name.empty()) {
+      std::vector<uint32_t> save_indices = child_indexes;
+      child_indexes.push_back(i);
+      if (GetIndexOfChildMemberWithNameImpl(field->GetType().Get(), name,
+                                            omit_empty_base_classes,
+                                            child_indexes))
+        return child_indexes.size();
+      child_indexes = std::move(save_indices);
     }
   }
   return 0;
