@@ -40,10 +40,11 @@ public:
   RecordType(Identifier name, const DeclarationContext &decl_context,
              std::optional<uint64_t> byte_size = std::nullopt,
              bool is_union = false, bool is_class_keyword = false,
-             bool is_unnamed = false)
+             bool is_unnamed = false, bool is_anonymous = false)
       : RTTIExtends(name, decl_context, byte_size), m_complete(false),
         m_is_union(is_union), m_is_class_keyword(is_class_keyword),
-        m_is_unnamed(is_unnamed), m_member_functions_parsed(false),
+        m_is_unnamed(is_unnamed), m_is_anonymous_struct_union(is_anonymous),
+        m_member_functions_parsed(false),
         m_arg_passing(ArgPassingKind::Unspecified) {}
 
   /// The scope this record is declared in (see Type::GetDeclContext), or null
@@ -84,6 +85,18 @@ public:
 
   bool IsUnnamed() const override { return m_is_unnamed; }
 
+  /// True if this is an unnamed record that is also an unnamed member of its
+  /// parent record (`struct { int y; };`), so its members are part of the
+  /// parent's scope.
+  bool IsAnonymousStructOrUnion() const override {
+    return m_is_anonymous_struct_union;
+  }
+
+  /// The record that contains this anonymous struct or union, or null if this
+  /// is not an anonymous struct or union. Used to name the record (e.g.,
+  /// `MySock::(anonymous union)`).
+  const RecordType *GetAnonymousParent() const { return m_anonymous_parent; }
+
   /// How this record is passed to and returned from functions, as specified
   /// by DW_AT_calling_convention.
   enum class ArgPassingKind : uint8_t {
@@ -122,6 +135,8 @@ public:
 
   Type *GetHomogeneousAggregateBase(uint32_t &num_fields) const override;
 
+  std::string GetDisplayName(const DisplayNameOptions &opts) const override;
+  std::string GetName() const override;
   bool SpellsCVQualifiersInName() const override { return false; }
 
 protected:
@@ -139,6 +154,9 @@ private:
   void SetExplicitAlignmentInBits(uint64_t align) {
     m_explicit_alignment_in_bits = align;
   }
+  void SetAnonymousParent(const RecordType *parent) {
+    m_anonymous_parent = parent;
+  }
   void SetArgPassingKind(ArgPassingKind kind) { m_arg_passing = kind; }
   void SetMemberFunctionsParsed() { m_member_functions_parsed = true; }
   void AddField(Identifier name, TypeRef type, uint64_t byte_offset,
@@ -152,6 +170,7 @@ private:
   }
 
   // Larger members first so that the bit-fields fill the tail padding.
+  const RecordType *m_anonymous_parent = nullptr;
   std::optional<uint64_t> m_explicit_alignment_in_bits;
   std::vector<Field> m_fields;
   std::vector<std::pair<Identifier, TypeRef>> m_nested_types;
@@ -159,6 +178,7 @@ private:
   bool m_is_union : 1;
   bool m_is_class_keyword : 1;
   bool m_is_unnamed : 1;
+  bool m_is_anonymous_struct_union : 1;
   bool m_member_functions_parsed : 1;
   ArgPassingKind m_arg_passing : 2;
 };
