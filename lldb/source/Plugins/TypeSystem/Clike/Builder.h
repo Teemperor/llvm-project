@@ -40,12 +40,12 @@ public:
   /// cv-qualified or typedef'd `void` (e.g. the pointee of a `const void *`).
   CompilerType GetVoidType();
   /// Create a record type declared in \p decl_context, named \p name (without
-  /// the enclosing scopes). Its members are added during completion.
-  CompilerType CreateRecordType(const DeclarationContext &decl_context,
-                                llvm::StringRef name,
-                                std::optional<uint64_t> byte_size,
-                                bool is_union = false,
-                                bool is_class_keyword = false);
+  /// the enclosing scopes). Its members are added during completion. See
+  /// Context::CreateRecordType.
+  CompilerType
+  CreateRecordType(const DeclarationContext &decl_context, llvm::StringRef name,
+                   std::optional<uint64_t> byte_size, bool is_union = false,
+                   bool is_class_keyword = false, bool is_anonymous = false);
   /// Create a pointer to \p pointee_type (an empty CompilerType denotes a
   /// `void *`).
   CompilerType CreatePointerType(CompilerType pointee_type);
@@ -80,6 +80,9 @@ public:
   /// Record an alignment for \p record that the debug info specified
   /// explicitly (see RecordType::GetExplicitAlignmentInBits).
   void SetRecordExplicitAlignmentInBits(RecordType &record, uint64_t align);
+  /// Record \p parent as the record that contains the anonymous struct/union
+  /// \p record (see RecordType::GetAnonymousParent).
+  void SetRecordAnonymousParent(RecordType &record, const RecordType &parent);
   /// Record how \p record is passed/returned by value (from DWARF's
   /// DW_AT_calling_convention); see RecordType::ArgPassingKind.
   void SetRecordArgPassingKind(RecordType &record,
