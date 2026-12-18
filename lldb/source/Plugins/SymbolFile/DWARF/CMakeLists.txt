@@ -18,6 +18,7 @@ add_lldb_library(lldbPluginSymbolFileDWARF PLUGIN
   DWARFASTParserClang.cpp
   DWARFASTParserFortran.cpp
   Clike/DWARFASTParserClike.cpp
+  Clike/ClikeDWARFUtils.cpp
   DWARFAttribute.cpp
   DWARFBaseDIE.cpp
   DWARFCompileUnit.cpp
