@@ -103,6 +103,12 @@ private:
 
   /// Track if this parser already warned about an unsupported DWARF version.
   std::once_flag m_unsupported_version_warning;
+
+  lldb::TypeSP ParseBaseType(const lldb_private::plugin::dwarf::DWARFDIE &die);
+  lldb::TypeSP
+  ParseUnspecifiedType(const lldb_private::plugin::dwarf::DWARFDIE &die);
+
+  lldb_private::TypeSystemClike &m_ts;
 };
 
 #endif // LLDB_SOURCE_PLUGINS_SYMBOLFILE_DWARF_CLIKE_DWARFASTPARSERCLIKE_H

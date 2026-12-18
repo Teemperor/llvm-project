@@ -8,14 +8,21 @@
 
 #include "DWARFASTParserClike.h"
 
+#include "ClikeDWARFUtils.h"
+
 #include "Plugins/SymbolFile/DWARF/DWARFASTParser.h"
 #include "Plugins/SymbolFile/DWARF/DWARFDIE.h"
+#include "Plugins/SymbolFile/DWARF/DWARFDefines.h"
 #include "Plugins/SymbolFile/DWARF/DWARFUnit.h"
 #include "Plugins/SymbolFile/DWARF/SymbolFileDWARF.h"
 
+#include "Plugins/TypeSystem/Clike/Builder.h"
+#include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
 
+#include "lldb/Core/Declaration.h"
 #include "lldb/Core/Module.h"
+#include "lldb/Symbol/CompileUnit.h"
 #include "lldb/Symbol/CompilerDeclContext.h"
 #include "lldb/Symbol/CompilerType.h"
 #include "lldb/Symbol/Function.h"
@@ -26,10 +33,11 @@ using namespace lldb;
 using namespace lldb_private;
 using namespace lldb_private::plugin::dwarf;
 using namespace llvm::dwarf;
+using namespace lldb_private::plugin::dwarf::clike_dwarf;
 
 char DWARFASTParserClike::ID;
 
-DWARFASTParserClike::DWARFASTParserClike(TypeSystemClike &) {}
+DWARFASTParserClike::DWARFASTParserClike(TypeSystemClike &ts) : m_ts(ts) {}
 
 DWARFASTParserClike::~DWARFASTParserClike() = default;
 
@@ -44,6 +52,90 @@ Function *DWARFASTParserClike::ParseFunctionFromDWARF(
     CompileUnit &comp_unit, const DWARFDIE &die, AddressRanges func_ranges) {
   // Functions aren't parsed yet.
   return nullptr;
+}
+
+/// Map a DWARF DW_AT_encoding value to an lldb::Encoding.
+static lldb::Encoding GetEncodingFromDWARF(uint64_t dw_ate) {
+  switch (dw_ate) {
+  case DW_ATE_signed:
+  case DW_ATE_signed_char:
+    return eEncodingSint;
+  case DW_ATE_boolean:
+  case DW_ATE_unsigned:
+  case DW_ATE_unsigned_char:
+  // char8_t/char16_t/char32_t are unsigned; Clang emits them as DW_ATE_UTF
+  // (and, historically, DW_ATE_UCS). Treat them as unsigned integers so they
+  // match the canonical builtin instances.
+  case DW_ATE_UTF:
+  case DW_ATE_UCS:
+    return eEncodingUint;
+  case DW_ATE_float:
+    return eEncodingIEEE754;
+  default:
+    return eEncodingInvalid;
+  }
+}
+
+/// Map a DWARF DW_AT_encoding value to a display format. Only a fallback for
+/// base types that don't match a builtin; char and bool share the integer
+/// encodings, so they are distinguished here.
+static lldb::Format GetFormatFromDWARF(uint64_t dw_ate) {
+  switch (dw_ate) {
+  case DW_ATE_signed_char:
+  case DW_ATE_unsigned_char:
+    return eFormatChar;
+  case DW_ATE_boolean:
+    return eFormatBoolean;
+  case DW_ATE_signed:
+    return eFormatDecimal;
+  case DW_ATE_unsigned:
+    return eFormatUnsigned;
+  case DW_ATE_float:
+    return eFormatFloat;
+  default:
+    return eFormatDefault;
+  }
+}
+
+TypeSP DWARFASTParserClike::ParseBaseType(const DWARFDIE &die) {
+  SymbolFileDWARF *dwarf = die.GetDWARF();
+  llvm::StringRef name(die.GetName());
+  std::optional<uint64_t> byte_size =
+      die.GetAttributeValueAsOptionalUnsigned(DW_AT_byte_size);
+  uint64_t dw_ate = die.GetAttributeValueAsUnsigned(DW_AT_encoding, 0);
+  lldb::Encoding encoding = GetEncodingFromDWARF(dw_ate);
+  lldb::Format format = GetFormatFromDWARF(dw_ate);
+
+  // Map this base type onto the matching canonical builtin type, falling back
+  // to a bespoke type (using the format derived above) if it is not one of the
+  // enumerated builtins.
+  CompilerType compiler_type =
+      clike::Builder(m_ts).GetBuiltinType(name, byte_size, encoding, format);
+
+  Declaration decl = GetDIEDeclaration(die);
+  return dwarf->MakeType(
+      die.GetID(), name.str(), byte_size, /*context=*/nullptr, LLDB_INVALID_UID,
+      Type::eEncodingIsUID, decl, compiler_type, Type::ResolveState::Full);
+}
+
+TypeSP DWARFASTParserClike::ParseUnspecifiedType(const DWARFDIE &die) {
+  // The only DW_TAG_unspecified_type LLDB models is `std::nullptr_t`
+  // (a.k.a. `decltype(nullptr)`), which Clang emits with that name and no
+  // DW_AT_type. Map it onto the canonical nullptr_t builtin.
+  SymbolFileDWARF *dwarf = die.GetDWARF();
+  llvm::StringRef name(die.GetName());
+  if (name != "decltype(nullptr)" && name != "std::nullptr_t" &&
+      name != "nullptr_t")
+    return nullptr;
+
+  const uint64_t ptr_size = m_ts.GetPointerByteSize();
+  clike::Builder builder(m_ts);
+  CompilerType compiler_type = builder.GetBuiltinType(
+      "decltype(nullptr)", ptr_size, lldb::eEncodingUint, lldb::eFormatHex);
+  Declaration decl = GetDIEDeclaration(die);
+  return dwarf->MakeType(die.GetID(), name.str(), ptr_size, /*context=*/nullptr,
+                         LLDB_INVALID_UID, Type::eEncodingIsUID, decl,
+                         compiler_type, Type::ResolveState::Full);
 }
 
 std::string DWARFASTParserClike::GetDIEClassTemplateParams(DWARFDIE die) {
@@ -105,8 +197,35 @@ TypeSP DWARFASTParserClike::ParseTypeFromDWARF(const SymbolContext &sc,
   if (!IsSupportedDWARFVersion(die))
     return nullptr;
 
-  // No types are parsed yet.
-  return nullptr;
+  SymbolFileDWARF *dwarf = die.GetDWARF();
+
+  // Detect and break cycles, and reuse already-parsed types.
+  if (auto [it, inserted] =
+          dwarf->GetDIEToType().try_emplace(die.GetDIE(), DIE_IS_BEING_PARSED);
+      !inserted) {
+    if (it->getSecond() == nullptr || it->getSecond() == DIE_IS_BEING_PARSED)
+      return nullptr;
+    return it->getSecond()->shared_from_this();
+  }
+
+  TypeSP type_sp;
+  switch (die.Tag()) {
+  case DW_TAG_base_type:
+    type_sp = ParseBaseType(die);
+    break;
+  case DW_TAG_unspecified_type:
+    type_sp = ParseUnspecifiedType(die);
+    break;
+  default:
+    break;
+  }
+
+  if (type_sp) {
+    if (type_is_new_ptr)
+      *type_is_new_ptr = true;
+    dwarf->GetDIEToType()[die.GetDIE()] = type_sp.get();
+  }
+  return type_sp;
 }
 
 bool DWARFASTParserClike::CompleteTypeFromDWARF(
