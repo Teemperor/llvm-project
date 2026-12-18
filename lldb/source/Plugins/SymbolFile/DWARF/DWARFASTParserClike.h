@@ -18,6 +18,11 @@
 
 namespace lldb_private {
 class TypeSystemClike;
+namespace clike {
+class Type;
+class RecordType;
+class Builder;
+} // namespace clike
 } // namespace lldb_private
 
 /// Parses DWARF debug info into TypeSystemClike types. This is the
@@ -109,6 +114,12 @@ private:
   /// Warned about an unsupported DWARF version already; see
   /// IsSupportedDWARFVersion.
   std::once_flag m_unsupported_version_warning;
+
+  lldb::TypeSP ParseBaseType(const lldb_private::plugin::dwarf::DWARFDIE &die);
+  lldb::TypeSP
+  ParseUnspecifiedType(const lldb_private::plugin::dwarf::DWARFDIE &die);
+
+  lldb_private::TypeSystemClike &m_ts;
 };
 
 #endif // LLDB_SOURCE_PLUGINS_SYMBOLFILE_DWARF_DWARFASTPARSERCLIKE_H
