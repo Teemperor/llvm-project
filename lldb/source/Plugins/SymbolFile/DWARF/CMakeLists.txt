@@ -17,6 +17,7 @@ add_lldb_library(lldbPluginSymbolFileDWARF PLUGIN
   DWARFASTParser.cpp
   DWARFASTParserClang.cpp
   DWARFASTParserFortran.cpp
+  Clike/DWARFASTParserClike.cpp
   DWARFAttribute.cpp
   DWARFBaseDIE.cpp
   DWARFCompileUnit.cpp
@@ -60,6 +61,7 @@ add_lldb_library(lldbPluginSymbolFileDWARF PLUGIN
     lldbPluginExpressionParserClang
     lldbPluginTypeSystemClang
     lldbPluginTypeSystemFortran
+    lldbPluginTypeSystemClike
   CLANG_LIBS
     clangAST
     clangBasic

@@ -66,6 +66,7 @@
 #include "lldb/Target/Target.h"
 
 #include "AppleDWARFIndex.h"
+#include "Clike/DWARFASTParserClike.h"
 #include "DWARFASTParser.h"
 #include "DWARFASTParserClang.h"
 #include "DWARFASTParserFortran.h"
@@ -542,6 +543,7 @@ void SymbolFileDWARF::Initialize() {
   LogChannelDWARF::Initialize();
   DWARFASTParser::RegisterPlugin(DWARFASTParserClang::CreateInstance);
   DWARFASTParser::RegisterPlugin(DWARFASTParserFortran::CreateInstance);
+  DWARFASTParser::RegisterPlugin(DWARFASTParserClike::CreateInstance);
   PluginManager::RegisterPlugin(GetPluginNameStatic(),
                                 GetPluginDescriptionStatic(), CreateInstance,
                                 DebuggerInitialize);
@@ -561,6 +563,7 @@ void SymbolFileDWARF::DebuggerInitialize(Debugger &debugger) {
 void SymbolFileDWARF::Terminate() {
   SymbolFileDWARFDebugMap::Terminate();
   PluginManager::UnregisterPlugin(CreateInstance);
+  DWARFASTParser::UnregisterPlugin(DWARFASTParserClike::CreateInstance);
   DWARFASTParser::UnregisterPlugin(DWARFASTParserFortran::CreateInstance);
   DWARFASTParser::UnregisterPlugin(DWARFASTParserClang::CreateInstance);
   LogChannelDWARF::Terminate();
