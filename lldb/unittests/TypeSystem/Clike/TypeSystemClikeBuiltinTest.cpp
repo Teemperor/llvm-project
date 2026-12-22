@@ -90,6 +90,15 @@ TEST_F(TypeSystemClikeBuiltinTest, GetBuiltinTypeForEncodingAndBitSize) {
       ts->GetBuiltinTypeForEncodingAndBitSize(lldb::eEncodingIEEE754, 24));
 }
 
+TEST_F(TypeSystemClikeBuiltinTest, SizeAndPointerDiffType) {
+  CompilerType size_type = ts->GetSizeType();
+  EXPECT_EQ(size_type.GetTypeName(), "__size_t");
+  EXPECT_EQ(llvm::expectedToOptional(size_type.GetByteSize(nullptr)), 8u);
+  EXPECT_EQ(ts->GetPointerDiffType(true).GetTypeName(), "__ptrdiff_t");
+  EXPECT_EQ(ts->GetPointerDiffType(true).GetEncoding(), lldb::eEncodingSint);
+  EXPECT_EQ(ts->GetPointerDiffType(false).GetEncoding(), lldb::eEncodingUint);
+}
+
 TEST_F(TypeSystemClikeBuiltinTest, DumpTypeValue) {
   SubsystemRAII<FileSystem, HostInfo> subsystems;
   auto dump = [](CompilerType type, llvm::ArrayRef<uint8_t> bytes,
