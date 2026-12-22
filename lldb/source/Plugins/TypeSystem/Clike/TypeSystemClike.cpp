@@ -236,10 +236,27 @@ uint32_t TypeSystemClike::GetPointerByteSize() {
 }
 
 CompilerType TypeSystemClike::GetPointerDiffType(bool is_signed) {
-  return CompilerType();
+  // The result of pointer subtraction. Clang spells this builtin `__ptrdiff_t`
+  // (and its unsigned counterpart), sized as a pointer. Model it as a bespoke
+  // builtin of pointer width so value objects created from it show that name.
+  const uint64_t byte_size =
+      m_context.GetLanguageOpts().GetBuiltinSizes().pointer_size;
+  if (is_signed)
+    return GetCompilerType(m_context.GetBuiltinType(
+        "__ptrdiff_t", byte_size, lldb::eEncodingSint, lldb::eFormatDecimal));
+  return GetCompilerType(
+      m_context.GetBuiltinType("__ptrdiff_t unsigned", byte_size,
+                               lldb::eEncodingUint, lldb::eFormatUnsigned));
 }
 
-CompilerType TypeSystemClike::GetSizeType() { return CompilerType(); }
+CompilerType TypeSystemClike::GetSizeType() {
+  // Like Clang, use a pointer-sized builtin named `__size_t` (see
+  // GetPointerDiffType) instead of the canonical unsigned type of that width,
+  // so values report the expected type name.
+  return GetCompilerType(m_context.GetBuiltinType(
+      "__size_t", m_context.GetLanguageOpts().GetBuiltinSizes().pointer_size,
+      lldb::eEncodingUint, lldb::eFormatUnsigned));
+}
 
 unsigned TypeSystemClike::GetPtrAuthKey(lldb::opaque_compiler_type_t type) {
   return 0;
