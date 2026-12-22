@@ -76,6 +76,14 @@ TEST_F(TypeSystemClikeBuiltinTest, GetBuiltinTypeByName) {
             "unsigned short");
   EXPECT_EQ(ts->GetBuiltinTypeByName("__uint128_t").GetTypeName(),
             "unsigned __int128");
+
+  CompilerType bitint = ts->GetBuiltinTypeByName("unsigned _BitInt(37)");
+  EXPECT_EQ(bitint.GetTypeName(), "unsigned _BitInt(37)");
+  EXPECT_EQ(llvm::expectedToOptional(bitint.GetByteSize(nullptr)), 8u);
+  EXPECT_EQ(bitint.GetEncoding(), lldb::eEncodingUint);
+
+  // Invalid bit size or unkwnown type name.
+  EXPECT_FALSE(ts->GetBuiltinTypeByName("_BitInt(x)"));
   EXPECT_FALSE(ts->GetBuiltinTypeByName("not_a_builtin"));
 }
 
