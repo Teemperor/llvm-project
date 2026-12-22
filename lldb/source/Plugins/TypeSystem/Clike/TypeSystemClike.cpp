@@ -576,13 +576,35 @@ TypeSystemClike::GetTypeBitAlign(lldb::opaque_compiler_type_t type,
 }
 
 CompilerType TypeSystemClike::GetBuiltinTypeByName(llvm::StringRef name) {
+  llvm::StringRef name_ref = name;
+
+  // `_BitInt(N)` / `unsigned _BitInt(N)` are synthesized on demand (they never
+  // appear as an enumerated builtin spelling). Mirror TypeSystemClang: parse
+  // the bit width and lay the type out with the target's ABI size.
+  bool bitint_unsigned = name_ref.consume_front("unsigned _BitInt(");
+  if (bitint_unsigned || name_ref.consume_front("_BitInt(")) {
+    uint64_t bits;
+    if (name_ref.consumeInteger(/*Radix=*/10, bits))
+      return CompilerType();
+    if (name_ref != ")")
+      return CompilerType();
+    std::optional<uint64_t> byte_size =
+        m_context.GetLanguageOpts().GetBitIntByteSize(bits);
+    if (!byte_size)
+      return CompilerType();
+    return GetCompilerType(m_context.GetBuiltinType(
+        name, *byte_size,
+        bitint_unsigned ? lldb::eEncodingUint : lldb::eEncodingSint,
+        bitint_unsigned ? lldb::eFormatUnsigned : lldb::eFormatDecimal));
+  }
+
   // `__int128_t` / `__uint128_t` are aliases for the 128-bit integer builtins
   // (whose canonical spellings are `__int128` / `unsigned __int128`). They are
   // not themselves builtin spellings, so map them explicitly.
-  if (name == "__int128_t")
+  if (name_ref == "__int128_t")
     return GetCompilerType(
         m_context.GetBuiltinType(clike::BuiltinKind::Int128));
-  if (name == "__uint128_t")
+  if (name_ref == "__uint128_t")
     return GetCompilerType(
         m_context.GetBuiltinType(clike::BuiltinKind::UnsignedInt128));
 
