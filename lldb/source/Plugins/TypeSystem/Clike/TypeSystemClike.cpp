@@ -561,6 +561,16 @@ TypeSystemClike::GetTypeBitAlign(lldb::opaque_compiler_type_t type,
 }
 
 CompilerType TypeSystemClike::GetBuiltinTypeByName(llvm::StringRef name) {
+  // `__int128_t` / `__uint128_t` are aliases for the 128-bit integer builtins
+  // (whose canonical spellings are `__int128` / `unsigned __int128`). They are
+  // not themselves builtin spellings, so map them explicitly.
+  if (name == "__int128_t")
+    return GetCompilerType(
+        m_context.GetBuiltinType(clike::BuiltinKind::Int128));
+  if (name == "__uint128_t")
+    return GetCompilerType(
+        m_context.GetBuiltinType(clike::BuiltinKind::UnsignedInt128));
+
   if (std::optional<clike::BuiltinType *> bt =
           m_context.GetBuiltinTypeByName(name))
     return GetCompilerType(*bt);
