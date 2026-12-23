@@ -74,6 +74,8 @@ TEST_F(TypeSystemClikeBuiltinTest, GetBasicTypeFromAST) {
 TEST_F(TypeSystemClikeBuiltinTest, GetBuiltinTypeByName) {
   EXPECT_EQ(ts->GetBuiltinTypeByName("unsigned short").GetTypeName(),
             "unsigned short");
+  EXPECT_EQ(ts->GetBuiltinTypeByName("__uint128_t").GetTypeName(),
+            "unsigned __int128");
   EXPECT_FALSE(ts->GetBuiltinTypeByName("not_a_builtin"));
 }
 
