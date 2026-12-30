@@ -44,6 +44,7 @@
 #include "lldb/Target/Language.h"
 #include "lldb/Utility/StreamString.h"
 
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/DebugInfo/DWARF/DWARFTypePrinter.h"
 
@@ -339,9 +340,20 @@ DWARFASTParserClike::ConstructDemangledNameFromDWARF(const DWARFDIE &die) {
 
 CompilerDeclContext
 DWARFASTParserClike::GetDeclContextForUIDFromDWARF(const DWARFDIE &die) {
+  // For a function or a block in it this is the scope of the function body.
   // For a namespace DIE this is the namespace itself; for any other entity it
   // is the enclosing namespace.
   clike::Builder builder(m_ts);
+  DWARFDIE function = die;
+  while (function && function.Tag() == DW_TAG_lexical_block)
+    function = function.GetParent();
+  if (function && (function.Tag() == DW_TAG_subprogram ||
+                   function.Tag() == DW_TAG_inlined_subroutine)) {
+    const clike::FunctionScope &scope = BuildFunctionScope(function, builder);
+    std::lock_guard<std::mutex> guard(m_function_scope_die_mutex);
+    m_function_scope_die.insert_or_assign(&scope, function);
+    return m_ts.GetCompilerDeclContext(&scope);
+  }
   const clike::Namespace *ns = (die.Tag() == DW_TAG_namespace ||
                                 die.Tag() == DW_TAG_imported_declaration)
                                    ? BuildNamespaceForDIE(die, builder)
@@ -429,6 +441,89 @@ DWARFASTParserClike::GetUsingDeclarations(Block &block) {
       break;
   }
   return decls;
+}
+
+static bool IsTypeDeclTag(dw_tag_t tag) {
+  switch (tag) {
+  case DW_TAG_structure_type:
+  case DW_TAG_class_type:
+  case DW_TAG_union_type:
+  case DW_TAG_enumeration_type:
+  case DW_TAG_typedef:
+    return true;
+  default:
+    return false;
+  }
+}
+
+void DWARFASTParserClike::AddUsingDeclaration(
+    const clike::DeclarationContext *scope, const DWARFDIE &using_die,
+    llvm::StringRef name, clike::UsingDecls &usings) {
+  DWARFDIE imported = using_die.GetAttributeValueAsReferenceDIE(DW_AT_import);
+  const char *decl_name =
+      using_die.GetName() ? using_die.GetName() : imported.GetName();
+  if (!imported || !decl_name || name != decl_name)
+    return;
+  if (ResolveNamespaceAliasDIE(imported)) {
+    clike::Builder builder(m_ts);
+    usings.namespace_decls.emplace_back(
+        scope, BuildNamespaceForDIE(imported, builder));
+    return;
+  }
+  if (!IsTypeDeclTag(imported.Tag()))
+    return;
+  if (Type *type = imported.ResolveTypeUID(imported))
+    usings.type_decls.emplace_back(scope, type->GetForwardCompilerType());
+}
+
+clike::UsingDecls
+DWARFASTParserClike::GetUsingDecls(const clike::FunctionScope &function_scope,
+                                   llvm::StringRef name) {
+  clike::UsingDecls usings;
+  DWARFDIE function;
+  {
+    std::lock_guard<std::mutex> guard(m_function_scope_die_mutex);
+    function = m_function_scope_die.lookup(&function_scope);
+  }
+  if (!function)
+    return usings;
+
+  clike::Builder builder(m_ts);
+  std::vector<std::pair<const clike::DeclarationContext *, DWARFDIE>> scopes;
+  scopes.emplace_back(&function_scope, function);
+  // The lexical scopes of the definition and the semantic scopes of its
+  // declaration (they differ for an out-of-line member function).
+  for (DWARFDIE start : {function, GetFunctionDeclarationDIE(function)}) {
+    for (DWARFDIE parent = start.GetParent(); parent;
+         parent = parent.GetParent()) {
+      if (parent.Tag() == DW_TAG_namespace) {
+        scopes.emplace_back(BuildNamespaceForDIE(parent, builder), parent);
+      } else if (parent.Tag() == DW_TAG_compile_unit ||
+                 parent.Tag() == DW_TAG_partial_unit) {
+        scopes.emplace_back(nullptr, parent);
+        break;
+      }
+    }
+  }
+  // Only the `using` directives and declarations in the function itself and
+  // its enclosing namespaces are known, not the ones in nested blocks.
+  llvm::DenseSet<lldb::user_id_t> visited;
+  for (auto [scope, scope_die] : scopes) {
+    if (!visited.insert(scope_die.GetID()).second)
+      continue;
+    for (DWARFDIE child : scope_die.children()) {
+      if (child.Tag() == DW_TAG_imported_declaration) {
+        AddUsingDeclaration(scope, child, name, usings);
+        continue;
+      }
+      if (child.Tag() != DW_TAG_imported_module)
+        continue;
+      if (const clike::Namespace *ns = BuildNamespaceForDIE(
+              child.GetAttributeValueAsReferenceDIE(DW_AT_import), builder))
+        usings.directives.emplace_back(scope, ns);
+    }
+  }
+  return usings;
 }
 
 CompilerType DWARFASTParserClike::GetOwningClassForFunction(Block &block) {

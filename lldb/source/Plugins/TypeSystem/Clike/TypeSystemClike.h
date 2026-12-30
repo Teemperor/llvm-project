@@ -165,6 +165,14 @@ public:
   std::string DeclGetMangledName(void *opaque_decl) override;
   CompilerType GetTypeForDecl(void *opaque_decl) override;
   Scalar DeclGetConstantValue(void *opaque_decl) override;
+  std::vector<CompilerContext>
+  DeclGetCompilerContext(void *opaque_decl) override;
+  /// The CompilerContextKind of the declaration of the named type \p type.
+  static CompilerContextKind GetDeclKind(const clike::Type &type);
+  std::vector<CompilerDecl> DeclContextFindDeclByName(
+      void *opaque_decl_ctx, llvm::StringRef name,
+      const bool ignore_using_decls,
+      CompilerContextKind kinds = CompilerContextKind::Invalid) override;
   std::string DeclContextGetName(void *opaque_decl_ctx) override;
   std::string DeclContextGetScopeQualifiedName(void *opaque_decl_ctx) override;
   std::vector<lldb_private::CompilerContext>
@@ -377,6 +385,20 @@ private:
   friend class clike::Builder;
   friend class ::DWARFASTParserClike;
   friend class ::ClikeRecordParser;
+
+  /// The CompilerDecl wrapping \p payload, created on first use.
+  CompilerDecl GetCompilerDecl(clike::Decl::Payload payload);
+
+  struct FoundDecls;
+  /// Add the namespaces and types named \p name declared in \p scope (null for
+  /// the global scope) to \p found.
+  void LookupDeclsInScope(const clike::DeclarationContext *scope,
+                          llvm::StringRef name, FoundDecls &found);
+
+  /// The context of \p ctx for a TypeQuery, outermost scope first. Assumes the
+  /// lock is held.
+  static std::vector<CompilerContext>
+  GetCompilerContextOf(const clike::DeclarationContext *ctx);
 
   /// Acquire the locks (see GetLockOrder) without an associated Type* yet, for
   /// methods that allocate/complete a *new* node rather than starting from an

@@ -22,11 +22,13 @@
 #include "lldb/Symbol/CompileUnit.h"
 #include "lldb/Symbol/SymbolFile.h"
 #include "lldb/Symbol/Type.h"
+#include "lldb/Symbol/TypeMap.h"
 #include "lldb/Target/Language.h"
 #include "lldb/Utility/DataExtractor.h"
 #include "lldb/Utility/Stream.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/MathExtras.h"
 
@@ -315,7 +317,17 @@ std::string TypeSystemClike::DeclGetName(void *opaque_decl) {
   if (!decl)
     return {};
   return std::visit(
-      [](const auto *member) { return member->name.GetName().str(); },
+      [](const auto *member) -> std::string {
+        if constexpr (std::is_same_v<decltype(member), const clike::Type *>)
+          return member->IsUnnamed()
+                     ? std::string()
+                     : member->GetUnqualifiedName().GetName().str();
+        else if constexpr (std::is_same_v<decltype(member),
+                                          const clike::Namespace *>)
+          return member->GetName().GetName().str();
+        else
+          return member->name.GetName().str();
+      },
       decl->payload);
 }
 
@@ -324,7 +336,14 @@ std::string TypeSystemClike::DeclGetMangledName(void *opaque_decl) {
   if (!decl)
     return {};
   return std::visit(
-      [](const auto *member) { return member->mangled_name.GetName().str(); },
+      [](const auto *member) -> std::string {
+        if constexpr (std::is_same_v<decltype(member),
+                                     const clike::StaticDataMember *> ||
+                      std::is_same_v<decltype(member),
+                                     const clike::MemberFunction *>)
+          return member->mangled_name.GetName().str();
+        return {};
+      },
       decl->payload);
 }
 
@@ -334,9 +353,186 @@ CompilerType TypeSystemClike::GetTypeForDecl(void *opaque_decl) {
     return CompilerType();
   return std::visit(
       [this](const auto *member) {
-        return GetCompilerType(&member->type.Get());
+        if constexpr (std::is_same_v<decltype(member), const clike::Type *>)
+          return GetCompilerType(const_cast<clike::Type *>(member));
+        else if constexpr (std::is_same_v<decltype(member),
+                                          const clike::Namespace *>)
+          return CompilerType();
+        else
+          return GetCompilerType(&member->type.Get());
       },
       decl->payload);
+}
+
+CompilerContextKind TypeSystemClike::GetDeclKind(const clike::Type &type) {
+  if (llvm::isa<clike::TypedefType>(type))
+    return CompilerContextKind::Typedef;
+  if (llvm::isa<clike::EnumType>(type))
+    return CompilerContextKind::Enum;
+  if (const auto *record = llvm::dyn_cast<clike::RecordType>(&type))
+    return record->IsUnion() ? CompilerContextKind::Union
+                             : CompilerContextKind::ClassOrStruct;
+  return CompilerContextKind::Invalid;
+}
+
+std::vector<CompilerContext>
+TypeSystemClike::DeclGetCompilerContext(void *opaque_decl) {
+  SharedLockedDecl decl = GetDeclForRead(opaque_decl);
+  if (!decl)
+    return {};
+  if (const auto *ns = std::get_if<const clike::Namespace *>(&decl->payload))
+    return GetCompilerContextOf(*ns);
+  const auto *type = std::get_if<const clike::Type *>(&decl->payload);
+  if (!type)
+    return {};
+  std::vector<CompilerContext> context =
+      GetCompilerContextOf(&(*type)->GetDeclContext());
+  llvm::StringRef name =
+      (*type)->IsUnnamed() ? "" : (*type)->GetUnqualifiedName().GetName();
+  context.push_back({GetDeclKind(**type), ConstString(name)});
+  return context;
+}
+
+/// The scope that DeclContextFindDeclByName treats as a level of its search,
+/// i.e. null for the global scope.
+static const clike::DeclarationContext *
+GetLookupLevel(const clike::DeclarationContext *ctx) {
+  return llvm::isa_and_nonnull<clike::GlobalScope>(ctx) ? nullptr : ctx;
+}
+
+/// The innermost scope enclosing both \p a and \p b, or null.
+static const clike::DeclarationContext *
+GetCommonAncestor(const clike::DeclarationContext *a,
+                  const clike::DeclarationContext *b) {
+  llvm::SmallPtrSet<const clike::DeclarationContext *, 8> b_scopes;
+  for (b = GetLookupLevel(b); b; b = GetLookupLevel(b->GetParent()))
+    b_scopes.insert(b);
+  for (a = GetLookupLevel(a); a; a = GetLookupLevel(a->GetParent()))
+    if (b_scopes.contains(a))
+      return a;
+  return nullptr;
+}
+
+/// The declarations found in one level of DeclContextFindDeclByName's search.
+/// Like in TypeSystemClang, a type found under several names (e.g.
+/// `typedef struct TD {} TD;`) is only reported once.
+struct TypeSystemClike::FoundDecls {
+  TypeSystemClike &ts;
+  CompilerContextKind kinds;
+  std::vector<CompilerDecl> decls;
+  llvm::SmallPtrSet<const void *, 4> seen;
+
+  void AddNamespace(const clike::Namespace &ns) {
+    if ((kinds & CompilerContextKind::Namespace) ==
+        CompilerContextKind::Invalid)
+      return;
+    if (seen.insert(&ns).second)
+      decls.push_back(ts.GetCompilerDecl(&ns));
+  }
+
+  void AddType(const CompilerType &compiler_type) {
+    if (compiler_type.GetTypeSystem().GetSharedPointer().get() != &ts)
+      return;
+    const clike::Type *type = GetClikeType(compiler_type.GetOpaqueQualType());
+    if (!type || (GetDeclKind(*type) & kinds) == CompilerContextKind::Invalid)
+      return;
+    if (seen.insert(type->Desugar()).second)
+      decls.push_back(ts.GetCompilerDecl(type));
+  }
+};
+
+void TypeSystemClike::LookupDeclsInScope(const clike::DeclarationContext *scope,
+                                         llvm::StringRef name,
+                                         FoundDecls &found) {
+  SymbolFile *sym_file = GetSymbolFile();
+  if (!sym_file)
+    return;
+  // The symbol file can't look up the types declared in a function by the
+  // function's scope.
+  if (llvm::isa_and_nonnull<clike::FunctionScope>(scope))
+    return;
+
+  if (!scope || llvm::isa<clike::Namespace>(scope)) {
+    CompilerDeclContext ns_ctx = sym_file->FindNamespace(
+        ConstString(name), GetCompilerDeclContext(scope),
+        /*only_root_namespaces=*/!scope);
+    const auto *ns = ns_ctx.GetTypeSystem() == this
+                         ? llvm::dyn_cast_or_null<clike::Namespace>(
+                               GetDeclarationContext(
+                                   ns_ctx.GetOpaqueDeclContext()))
+                         : nullptr;
+    if (ns && ns->GetParent() == scope)
+      found.AddNamespace(*ns);
+  }
+
+  const CompilerContextKind type_kinds =
+      found.kinds &
+      (CompilerContextKind::ClassOrStruct | CompilerContextKind::Union |
+       CompilerContextKind::Enum | CompilerContextKind::Typedef);
+  if (type_kinds == CompilerContextKind::Invalid)
+    return;
+  std::vector<CompilerContext> context;
+  {
+    auto read_lock = LockForRead();
+    context = GetCompilerContextOf(scope);
+  }
+  context.emplace_back(type_kinds, ConstString(name));
+  TypeQuery query(context, TypeQueryOptions::e_exact_match);
+  TypeResults results;
+  sym_file->FindTypes(query, results);
+  results.GetTypeMap().ForEach([&](const lldb::TypeSP &type_sp) {
+    found.AddType(type_sp->GetForwardCompilerType());
+    return true;
+  });
+}
+
+std::vector<CompilerDecl> TypeSystemClike::DeclContextFindDeclByName(
+    void *opaque_decl_ctx, llvm::StringRef name, const bool ignore_using_decls,
+    CompilerContextKind kinds) {
+  if (name.empty())
+    return {};
+  // Only namespaces and types are modeled as declarations here.
+  if (kinds == CompilerContextKind::Invalid)
+    kinds = CompilerContextKind::Namespace |
+            CompilerContextKind::ClassOrStruct | CompilerContextKind::Union |
+            CompilerContextKind::Enum | CompilerContextKind::Typedef;
+  const clike::DeclarationContext *ctx =
+      GetLookupLevel(GetDeclarationContext(opaque_decl_ctx));
+
+  clike::UsingDecls usings;
+  clike::SymbolFileParser *parser = m_parser;
+  if (const auto *scope = llvm::dyn_cast_or_null<clike::FunctionScope>(ctx);
+      scope && parser && !ignore_using_decls)
+    usings = parser->GetUsingDecls(*scope, name);
+
+  // Search the scopes from the innermost outwards and stop at the first that
+  // declares the name. The namespace nominated by a `using` directive joins
+  // the lookup of the innermost scope enclosing both the directive and the
+  // namespace, a `using` declaration the lookup of the scope it is in.
+  for (const clike::DeclarationContext *level = ctx;;
+       level = GetLookupLevel(level->GetParent())) {
+    FoundDecls found{*this, kinds, {}, {}};
+    LookupDeclsInScope(level, name, found);
+    for (auto [directive_scope, ns] : usings.directives)
+      if (GetCommonAncestor(ns, directive_scope) == level)
+        LookupDeclsInScope(ns, name, found);
+    for (auto [decl_scope, ns] : usings.namespace_decls)
+      if (GetLookupLevel(decl_scope) == level)
+        found.AddNamespace(*ns);
+    for (auto [decl_scope, type] : usings.type_decls)
+      if (GetLookupLevel(decl_scope) == level)
+        found.AddType(type);
+    if (!found.decls.empty())
+      return std::move(found.decls);
+    if (!level)
+      return {};
+  }
+}
+
+CompilerDecl TypeSystemClike::GetCompilerDecl(clike::Decl::Payload payload) {
+  auto lock = LockForWrite();
+  return CompilerDecl(
+      this, const_cast<clike::Decl *>(m_context.GetOrCreateDecl(payload)));
 }
 
 Scalar TypeSystemClike::DeclGetConstantValue(void *opaque_decl) {
@@ -397,14 +593,18 @@ bool TypeSystemClike::DeclContextIsClassMethod(void *opaque_decl_ctx) {
 
 std::vector<lldb_private::CompilerContext>
 TypeSystemClike::DeclContextGetCompilerContext(void *opaque_decl_ctx) {
+  auto read_lock = LockForRead();
+  return GetCompilerContextOf(GetDeclarationContext(opaque_decl_ctx));
+}
+
+std::vector<lldb_private::CompilerContext>
+TypeSystemClike::GetCompilerContextOf(const clike::DeclarationContext *ctx) {
   // Outermost scope first, so a namespace-scoped TypeQuery can match a type's
   // DWARF lookup context. Inline namespaces stay in the chain as the DWARF
   // context lists them too.
-  auto read_lock = LockForRead();
   std::vector<lldb_private::CompilerContext> context;
-  for (const clike::DeclarationContext *cur =
-           GetDeclarationContext(opaque_decl_ctx);
-       cur; cur = cur->GetParent()) {
+  for (const clike::DeclarationContext *cur = ctx;
+       cur && !llvm::isa<clike::GlobalScope>(cur); cur = cur->GetParent()) {
     CompilerContextKind kind = CompilerContextKind::Namespace;
     if (const auto *record = llvm::dyn_cast<clike::RecordType>(cur))
       kind = record->IsUnion() ? CompilerContextKind::Union
@@ -441,7 +641,18 @@ bool TypeSystemClike::DeclContextIsContainedInLookup(
 
 lldb::LanguageType
 TypeSystemClike::DeclContextGetLanguage(void *opaque_decl_ctx) {
-  return lldb::eLanguageTypeUnknown;
+  // A function at global scope can be in any of the C-like languages, so
+  // leave it to the caller to fall back to the compile unit's language.
+  auto read_lock = LockForRead();
+  const clike::DeclarationContext *ctx = GetDeclarationContext(opaque_decl_ctx);
+  while (ctx && llvm::isa<clike::FunctionScope>(ctx))
+    ctx = ctx->GetParent();
+  if (!ctx || llvm::isa<clike::GlobalScope>(ctx))
+    return lldb::eLanguageTypeUnknown;
+  if (const auto *record = llvm::dyn_cast<clike::RecordType>(ctx);
+      record && record->IsObjCInterface())
+    return lldb::eLanguageTypeObjC;
+  return lldb::eLanguageTypeC_plus_plus;
 }
 
 #ifndef NDEBUG

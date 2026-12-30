@@ -25,6 +25,8 @@
 namespace lldb_private {
 class TypeSystemClike;
 namespace clike {
+class DeclarationContext;
+class FunctionScope;
 class Type;
 } // namespace clike
 } // namespace lldb_private
@@ -81,6 +83,11 @@ public:
   /// The class of the semantic parent of the DIE of \p function_block.
   lldb_private::CompilerType
   GetOwningClassForFunction(lldb_private::Block &function_block) override;
+  /// The DW_TAG_imported_module and DW_TAG_imported_declaration entries in the
+  /// function of \p function_scope and its enclosing namespaces.
+  lldb_private::clike::UsingDecls
+  GetUsingDecls(const lldb_private::clike::FunctionScope &function_scope,
+                llvm::StringRef name) override;
 
   lldb_private::CompilerDecl GetDeclForUIDFromDWARF(
       const lldb_private::plugin::dwarf::DWARFDIE &die) override {
@@ -177,9 +184,22 @@ private:
       const lldb_private::plugin::dwarf::DWARFDIE &referencing_die,
       const lldb_private::plugin::dwarf::DWARFDIE &type_die);
 
+  /// Add the entity that the `using` declaration \p using_die in \p scope
+  /// imports to \p usings if it is named \p name.
+  void AddUsingDeclaration(const lldb_private::clike::DeclarationContext *scope,
+                           const lldb_private::plugin::dwarf::DWARFDIE &using_die,
+                           llvm::StringRef name,
+                           lldb_private::clike::UsingDecls &usings);
+
   lldb_private::TypeSystemClike &m_ts;
   /// Parses and completes record types.
   std::unique_ptr<ClikeRecordParser> m_record_parser;
+  /// The DIE of the function whose body each FunctionScope handed out by
+  /// GetDeclContextForUIDFromDWARF is, for the `using` directives in it.
+  std::mutex m_function_scope_die_mutex;
+  llvm::DenseMap<const lldb_private::clike::FunctionScope *,
+                 lldb_private::plugin::dwarf::DWARFDIE>
+      m_function_scope_die;
 
   /// Nonzero inside CompleteTypeFromDWARF/CompleteMemberFunctionsFromDWARF,
   /// i.e. while this thread holds TypeSystemClike's write lock. Call sites

@@ -8,6 +8,7 @@
 
 #include "ClikeExpressionDeclMap.h"
 
+#include "LookupInternal.h"
 #include "Plugins/ExpressionParser/Clang/CppModuleHandler.h"
 #include "Plugins/TypeSystem/Clike/Type.h"
 #include "Plugins/TypeSystem/Clike/TypeSystemClike.h"
@@ -48,6 +49,17 @@ bool ClikeExpressionDeclMap::FindVisibleDeclsInNamespace(
     return LookupInNamespace(nsd, ConstString(sname), decls);
   }
   return false;
+}
+
+const clike::Namespace *
+lldb_private::GetFunctionNamespace(const CompilerDeclContext &function_ctx) {
+  if (!llvm::isa_and_nonnull<TypeSystemClike>(function_ctx.GetTypeSystem()))
+    return nullptr;
+  const clike::DeclarationContext *ctx = TypeSystemClike::GetDeclarationContext(
+      function_ctx.GetOpaqueDeclContext());
+  if (const auto *scope = llvm::dyn_cast_or_null<clike::FunctionScope>(ctx))
+    ctx = scope->GetParent();
+  return llvm::dyn_cast_or_null<clike::Namespace>(ctx);
 }
 
 bool ClikeExpressionDeclMap::LookupNamespace(
@@ -338,8 +350,7 @@ bool ClikeExpressionDeclMap::LookupInFrameNamespaces(
 
   // Then honor the frame's enclosing namespace scope: walk the namespaces the
   // frame function is declared in, innermost-first, doing a scoped lookup in
-  // each. Members of the frame's own namespace shadow those of its parents. A
-  // global-scope function has no enclosing namespace (an invalid context).
+  // each. Members of the frame's own namespace shadow those of its parents.
   CompilerDeclContext frame_ctx = function_block->GetDeclContext();
   if (!frame_ctx ||
       !llvm::isa_and_nonnull<TypeSystemClike>(frame_ctx.GetTypeSystem()))
@@ -349,10 +360,8 @@ bool ClikeExpressionDeclMap::LookupInFrameNamespaces(
   // hidden by the innermost declaration.
   llvm::StringSet<> fn_seen;
   bool found_function = false;
-  for (const auto *ns = llvm::dyn_cast_or_null<clike::Namespace>(
-           TypeSystemClike::GetDeclarationContext(
-               frame_ctx.GetOpaqueDeclContext()));
-       ns; ns = ns->GetParent()) {
+  for (const clike::Namespace *ns = GetFunctionNamespace(frame_ctx); ns;
+       ns = ns->GetParent()) {
     CompilerDeclContext scope = ts->GetCompilerDeclContext(ns);
     if (!found_function && LookupGlobalVariable(dc, name, module, scope, decls))
       return true;

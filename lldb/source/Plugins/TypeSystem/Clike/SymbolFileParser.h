@@ -12,6 +12,7 @@
 #include "lldb/Symbol/CompilerDeclContext.h"
 #include "lldb/Symbol/CompilerType.h"
 #include "lldb/Utility/ConstString.h"
+#include "llvm/ADT/StringRef.h"
 
 #include <utility>
 #include <vector>
@@ -21,7 +22,22 @@ class Block;
 
 namespace clike {
 
+class DeclarationContext;
+class FunctionScope;
+class Namespace;
 class Type;
+
+/// The `using` directives and declarations that apply in a function body,
+/// each with the scope it is in (null for the global scope).
+struct UsingDecls {
+  /// The namespaces nominated by `using namespace` directives.
+  std::vector<std::pair<const DeclarationContext *, const Namespace *>>
+      directives;
+  /// The namespaces and types imported by `using` declarations.
+  std::vector<std::pair<const DeclarationContext *, const Namespace *>>
+      namespace_decls;
+  std::vector<std::pair<const DeclarationContext *, CompilerType>> type_decls;
+};
 
 /// The queries a TypeSystemClike forwards to the parser that fills it from
 /// the debug info of a symbol file. A parser registers itself with
@@ -48,6 +64,11 @@ public:
   /// The class owning the C++ member function (static or not) of
   /// \p function_block, or an invalid CompilerType.
   virtual CompilerType GetOwningClassForFunction(Block &function_block) = 0;
+
+  /// The `using` directives and the `using` declarations of \p name that
+  /// apply in the body of the function of \p function_scope.
+  virtual UsingDecls GetUsingDecls(const FunctionScope &function_scope,
+                                   llvm::StringRef name) = 0;
 };
 
 } // namespace clike
