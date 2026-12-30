@@ -59,6 +59,7 @@
 #include "llvm/Support/ErrorOr.h"
 #include "llvm/Support/MemoryBuffer.h"
 
+#include "Clike/PdbAstBuilderClike.h"
 #include "DWARFLocationExpression.h"
 #include "PdbAstBuilderClang.h"
 #include "PdbSymUid.h"
@@ -349,6 +350,7 @@ GetNestedTagDefinition(const NestedTypeRecord &Record,
 
 void SymbolFileNativePDB::Initialize() {
   PdbAstBuilder::RegisterPlugin(PdbAstBuilderClang::CreateInstance);
+  PdbAstBuilder::RegisterPlugin(PdbAstBuilderClike::CreateInstance);
   PluginManager::RegisterPlugin(GetPluginNameStatic(),
                                 GetPluginDescriptionStatic(), CreateInstance,
                                 DebuggerInitialize);
@@ -356,6 +358,7 @@ void SymbolFileNativePDB::Initialize() {
 
 void SymbolFileNativePDB::Terminate() {
   PluginManager::UnregisterPlugin(CreateInstance);
+  PdbAstBuilder::UnregisterPlugin(PdbAstBuilderClike::CreateInstance);
   PdbAstBuilder::UnregisterPlugin(PdbAstBuilderClang::CreateInstance);
 }
 

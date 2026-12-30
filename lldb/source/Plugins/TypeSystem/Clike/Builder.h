@@ -39,6 +39,9 @@ public:
   /// DW_AT_type, so the parser uses this to fill in the underlying type of a
   /// cv-qualified or typedef'd `void` (e.g. the pointee of a `const void *`).
   CompilerType GetVoidType();
+  /// The builtin type for \p basic_type, or an invalid type if it isn't one of
+  /// the modeled builtin kinds.
+  CompilerType GetBasicType(lldb::BasicType basic_type);
   /// Create a record type declared in \p decl_context, named \p name (without
   /// the enclosing scopes). Its members are added during completion. See
   /// Context::CreateRecordType.

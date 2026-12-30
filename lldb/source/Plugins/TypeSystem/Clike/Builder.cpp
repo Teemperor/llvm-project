@@ -45,6 +45,14 @@ CompilerType Builder::GetVoidType() {
       m_ts.m_context.GetBuiltinType(clike::BuiltinKind::Void));
 }
 
+CompilerType Builder::GetBasicType(lldb::BasicType basic_type) {
+  std::optional<BuiltinKind> kind =
+      KnownBuiltinTypes::KindForBasicType(basic_type);
+  if (!kind)
+    return CompilerType();
+  return m_ts.GetCompilerType(m_ts.m_context.GetBuiltinType(*kind));
+}
+
 CompilerType Builder::CreateRecordType(const DeclarationContext &decl_context,
                                        llvm::StringRef name,
                                        std::optional<uint64_t> byte_size,

@@ -1,4 +1,5 @@
 add_lldb_library(lldbPluginSymbolFileNativePDB PLUGIN
+  Clike/PdbAstBuilderClike.cpp
   CodeViewRegisterMapping.cpp
   CompileUnitIndex.cpp
   DWARFLocationExpression.cpp
@@ -22,6 +23,7 @@ add_lldb_library(lldbPluginSymbolFileNativePDB PLUGIN
     lldbSymbol
     lldbUtility
     lldbPluginTypeSystemClang
+    lldbPluginTypeSystemClike
     lldbPluginObjectFilePDB
     lldbPluginObjectFilePECOFF
   CLANG_LIBS
