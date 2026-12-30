@@ -148,17 +148,20 @@ ReferenceType &Context::CreateReferenceType(TypeRef pointee_type,
       pointee_type, is_rvalue, m_opts.GetBuiltinSizes().pointer_size));
 }
 
-MemberPointerType &Context::CreateMemberPointerType(TypeRef pointee_type,
-                                                    TypeRef containing_type) {
+MemberPointerType &
+Context::CreateMemberPointerType(TypeRef pointee_type, TypeRef containing_type,
+                                 std::optional<uint64_t> byte_size) {
   // Itanium ABI: a pointer to a non-static member function is two pointers
   // wide (the function pointer, or vtable-offset-tagged equivalent, plus the
   // `this` adjustment); a pointer to a non-static data member is one pointer
   // wide (the byte offset of the member).
-  uint64_t pointer_size = m_opts.GetBuiltinSizes().pointer_size;
-  uint64_t byte_size =
-      pointee_type.Get().IsFunction() ? 2 * pointer_size : pointer_size;
+  if (!byte_size) {
+    uint64_t pointer_size = m_opts.GetBuiltinSizes().pointer_size;
+    byte_size =
+        pointee_type.Get().IsFunction() ? 2 * pointer_size : pointer_size;
+  }
   return *Track(std::make_unique<MemberPointerType>(
-      pointee_type, containing_type, byte_size));
+      pointee_type, containing_type, *byte_size));
 }
 
 TypedefType &Context::CreateTypedefType(const DeclarationContext &decl_context,

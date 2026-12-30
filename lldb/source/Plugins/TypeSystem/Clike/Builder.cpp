@@ -107,14 +107,16 @@ CompilerType Builder::CreateReferenceType(CompilerType pointee_type,
       &m_ts.m_context.CreateReferenceType(*pointee, is_rvalue));
 }
 
-CompilerType Builder::CreateMemberPointerType(CompilerType pointee_type,
-                                              CompilerType containing_type) {
+CompilerType
+Builder::CreateMemberPointerType(CompilerType pointee_type,
+                                 CompilerType containing_type,
+                                 std::optional<uint64_t> byte_size) {
   std::optional<TypeRef> pointee = ToTypeRef(pointee_type);
   std::optional<TypeRef> containing = ToTypeRef(containing_type);
   if (!pointee || !containing)
     return CompilerType();
-  return m_ts.GetCompilerType(
-      &m_ts.m_context.CreateMemberPointerType(*pointee, *containing));
+  return m_ts.GetCompilerType(&m_ts.m_context.CreateMemberPointerType(
+      *pointee, *containing, byte_size));
 }
 
 CompilerType Builder::CreateTypedefType(const DeclarationContext &decl_context,
@@ -284,9 +286,10 @@ void Builder::AddField(clike::RecordType &record, clike::Identifier name,
 
 void Builder::AddBaseClass(clike::ClassType &record, clike::Type &type,
                            uint64_t byte_offset, bool is_virtual,
-                           std::optional<uint64_t> vbase_offset_offset) {
+                           std::optional<uint64_t> vbase_offset_offset,
+                           std::optional<MSVBaseLocation> ms_vbase_location) {
   m_ts.m_context.AddBaseClass(record, TypeRef(type), byte_offset, is_virtual,
-                              vbase_offset_offset);
+                              vbase_offset_offset, ms_vbase_location);
 }
 
 void Builder::SetRecordPolymorphic(clike::ClassType &record) {

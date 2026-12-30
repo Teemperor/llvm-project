@@ -106,7 +106,12 @@ bool ClikeExpressionDeclMap::LookupFunctions(
     if (!func_type)
       continue;
     CompilerType func_clike_type = func_type->GetFullCompilerType();
-    if (!func_clike_type || !func_clike_type.GetTypeSystem<TypeSystemClike>())
+    auto ts = func_clike_type.GetTypeSystem<TypeSystemClike>();
+    if (!ts)
+      continue;
+    // Some symbol files also index member functions by their base name. These
+    // are found via their class instead.
+    if (ts->GetOwningClassForFunction(function->GetBlock(true)))
       continue;
 
     if (!seen_signatures.insert(func_clike_type.GetTypeName()).second)
@@ -254,7 +259,12 @@ bool ClikeExpressionDeclMap::LookupOperatorFunctions(
     if (!func_type)
       continue;
     CompilerType func_clike_type = func_type->GetFullCompilerType();
-    if (!func_clike_type || !func_clike_type.GetTypeSystem<TypeSystemClike>())
+    auto ts = func_clike_type.GetTypeSystem<TypeSystemClike>();
+    if (!ts)
+      continue;
+    // Some symbol files also index member functions by their base name. These
+    // are found via their class instead.
+    if (ts->GetOwningClassForFunction(function->GetBlock(true)))
       continue;
 
     // A qualified lookup (`A::operator<`) must only surface operators that

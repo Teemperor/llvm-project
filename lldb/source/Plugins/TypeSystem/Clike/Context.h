@@ -155,11 +155,13 @@ public:
   ReferenceType &CreateReferenceType(TypeRef pointee_type, bool is_rvalue);
 
   /// Create a pointer-to-member of \p containing_type, pointing at a data
-  /// member/member function of type \p pointee_type. Its byte size follows
-  /// the Itanium ABI: one pointer for a data member, two for a member
-  /// function (the function pointer plus the `this` adjustment).
-  MemberPointerType &CreateMemberPointerType(TypeRef pointee_type,
-                                             TypeRef containing_type);
+  /// member/member function of type \p pointee_type. Without a
+  /// \p byte_size, the size follows the Itanium ABI: one pointer for a data
+  /// member, two for a member function (the function pointer plus the `this`
+  /// adjustment).
+  MemberPointerType &
+  CreateMemberPointerType(TypeRef pointee_type, TypeRef containing_type,
+                          std::optional<uint64_t> byte_size = std::nullopt);
 
   /// Create a typedef named \p name aliasing \p underlying_type, declared in
   /// \p decl_context.
@@ -232,12 +234,14 @@ public:
     record.AddField(name, type, byte_offset, bitfield_bit_size,
                     bitfield_bit_offset);
   }
-  void
-  AddBaseClass(ClassType &record, TypeRef type, uint64_t byte_offset,
-               bool is_virtual = false,
-               std::optional<uint64_t> vbase_offset_offset = std::nullopt) {
+  void AddBaseClass(
+      ClassType &record, TypeRef type, uint64_t byte_offset,
+      bool is_virtual = false,
+      std::optional<uint64_t> vbase_offset_offset = std::nullopt,
+      std::optional<MSVBaseLocation> ms_vbase_location = std::nullopt) {
     AssertOwnsType(record);
-    record.AddBaseClass(type, byte_offset, is_virtual, vbase_offset_offset);
+    record.AddBaseClass(type, byte_offset, is_virtual, vbase_offset_offset,
+                        ms_vbase_location);
   }
   void SetPolymorphic(ClassType &record) { record.SetPolymorphic(); }
   void SetObjCSuperClass(ObjCInterfaceType &record, TypeRef superclass) {

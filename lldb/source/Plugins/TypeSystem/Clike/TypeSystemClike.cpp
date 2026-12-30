@@ -65,6 +65,22 @@ ReadVirtualBaseOffset(TypeSystemClike &ts, clike::Type &derived,
   if (!obj_addr)
     return std::nullopt;
 
+  Status err;
+  // Microsoft ABI: the vbtable entry is the offset of the base from the vbptr.
+  if (std::optional<clike::MSVBaseLocation> loc = base.GetMSVBaseLocation()) {
+    llvm::Expected<lldb::addr_t> vbtable_or_err =
+        process->ReadPointerFromMemory(*obj_addr + loc->vbptr_offset);
+    if (!vbtable_or_err) {
+      llvm::consumeError(vbtable_or_err.takeError());
+      return std::nullopt;
+    }
+    int64_t offset = process->ReadSignedIntegerFromMemory(
+        *vbtable_or_err + 4 * loc->vbtable_index, 4, INT64_MAX, err);
+    if (err.Fail() || offset == INT64_MAX)
+      return std::nullopt;
+    return loc->vbptr_offset + offset;
+  }
+
   // The vbase-offset-offset normally comes from the DWARF location expression
   // of the inheritance DIE, but dsymutil strips it. In that case compute it
   // from a Clang vtable layout of the derived record, like TypeSystemClang.
@@ -87,7 +103,6 @@ ReadVirtualBaseOffset(TypeSystemClike &ts, clike::Type &derived,
   if (vtable_ptr == LLDB_INVALID_ADDRESS)
     return std::nullopt;
 
-  Status err;
   const uint32_t addr_size = process->GetAddressByteSize();
   int64_t offset = process->ReadSignedIntegerFromMemory(
       vtable_ptr - *vbase_offset_offset, addr_size, INT64_MAX, err);

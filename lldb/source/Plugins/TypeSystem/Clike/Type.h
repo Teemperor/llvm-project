@@ -130,17 +130,28 @@ private:
   uint32_t m_bitfield_bit_offset;
 };
 
+/// Where the Microsoft C++ ABI stores the offset of a virtual base: the
+/// object has a vbptr at \c vbptr_offset, which points to a table of 32-bit
+/// offsets of the virtual bases from the vbptr. The offset of this base is
+/// entry \c vbtable_index.
+struct MSVBaseLocation {
+  uint64_t vbptr_offset;
+  uint32_t vbtable_index;
+};
+
 /// A direct base class of a C++ class or Objective-C interface.
 class BaseClass {
 public:
-  /// \p vbase_offset_offset may only be given for a virtual base (see
-  /// GetVBaseOffsetOffset).
+  /// \p vbase_offset_offset and \p ms_vbase_location may only be given for a
+  /// virtual base (see GetVBaseOffsetOffset and GetMSVBaseLocation).
   BaseClass(TypeRef type, uint64_t byte_offset, bool is_virtual = false,
-            std::optional<uint64_t> vbase_offset_offset = std::nullopt)
+            std::optional<uint64_t> vbase_offset_offset = std::nullopt,
+            std::optional<MSVBaseLocation> ms_vbase_location = std::nullopt)
       : m_type(type), m_byte_offset(byte_offset), m_is_virtual(is_virtual),
-        m_vbase_offset_offset(vbase_offset_offset) {
-    assert((is_virtual || !vbase_offset_offset) &&
-           "vbase offset offset given for a non-virtual base");
+        m_vbase_offset_offset(vbase_offset_offset),
+        m_ms_vbase_location(ms_vbase_location) {
+    assert((is_virtual || (!vbase_offset_offset && !ms_vbase_location)) &&
+           "vbase location given for a non-virtual base");
   }
 
   /// The base class type.
@@ -161,11 +172,18 @@ public:
     return m_vbase_offset_offset;
   }
 
+  /// The Microsoft ABI location of the offset of a virtual base, or
+  /// std::nullopt if this is not a virtual base or the location is unknown.
+  std::optional<MSVBaseLocation> GetMSVBaseLocation() const {
+    return m_ms_vbase_location;
+  }
+
 private:
   TypeRef m_type;
   uint64_t m_byte_offset;
   bool m_is_virtual;
   std::optional<uint64_t> m_vbase_offset_offset;
+  std::optional<MSVBaseLocation> m_ms_vbase_location;
 };
 
 /// A single constant of an enumeration.

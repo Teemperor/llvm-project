@@ -72,9 +72,12 @@ public:
   /// Create an lvalue or rvalue reference to \p pointee_type.
   CompilerType CreateReferenceType(CompilerType pointee_type, bool is_rvalue);
   /// Create a pointer-to-member of \p containing_type, pointing at a data
-  /// member/member function of type \p pointee_type.
-  CompilerType CreateMemberPointerType(CompilerType pointee_type,
-                                       CompilerType containing_type);
+  /// member/member function of type \p pointee_type. See
+  /// Context::CreateMemberPointerType for the default \p byte_size.
+  CompilerType
+  CreateMemberPointerType(CompilerType pointee_type,
+                          CompilerType containing_type,
+                          std::optional<uint64_t> byte_size = std::nullopt);
   /// Create a typedef named \p name aliasing \p underlying_type, declared in
   /// \p decl_context. Returns an invalid type if \p name is empty.
   CompilerType CreateTypedefType(const DeclarationContext &decl_context,
@@ -173,9 +176,11 @@ public:
   void AddField(RecordType &record, Identifier name, Type *type,
                 uint64_t byte_offset, uint32_t bitfield_bit_size = 0,
                 uint32_t bitfield_bit_offset = 0);
-  void AddBaseClass(ClassType &record, Type &type, uint64_t byte_offset,
-                    bool is_virtual = false,
-                    std::optional<uint64_t> vbase_offset_offset = std::nullopt);
+  void
+  AddBaseClass(ClassType &record, Type &type, uint64_t byte_offset,
+               bool is_virtual = false,
+               std::optional<uint64_t> vbase_offset_offset = std::nullopt,
+               std::optional<MSVBaseLocation> ms_vbase_location = std::nullopt);
   /// Mark \p record as a polymorphic C++ class (it -- or a base -- has a
   /// vtable). Recorded eagerly during completion so C++ dynamic-type detection
   /// need not force lazy member-function parsing.

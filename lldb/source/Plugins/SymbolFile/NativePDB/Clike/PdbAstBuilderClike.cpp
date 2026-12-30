@@ -241,10 +241,17 @@ PdbAstBuilderClike::CreatePointerType(const PointerRecord &pointer) {
   if (!pointee_type)
     return {};
 
-  if (pointer.isPointerToMember())
-    return {};
-
   clike::Builder builder(m_ts);
+  if (pointer.isPointerToMember()) {
+    CompilerType class_type =
+        GetOrCreateType(pointer.getMemberInfo().ContainingType);
+    if (!class_type)
+      return {};
+    // The size depends on the inheritance model of the class.
+    return builder.CreateMemberPointerType(pointee_type, class_type,
+                                           pointer.getSize());
+  }
+
   CompilerType pointer_type;
   switch (pointer.getMode()) {
   case PointerMode::LValueReference:
@@ -715,21 +722,47 @@ CompilerType PdbAstBuilderClike::GetOrCreateTypedefType(PdbGlobalSymId id) {
 }
 
 namespace {
-/// Fills in a record from its LF_FIELDLIST.
+/// Fills in a record from its LF_FIELDLIST. Member functions are parsed
+/// lazily by PdbAstBuilderClike::CompleteMemberFunctions.
 class RecordCompleter : public TypeVisitorCallbacks {
 public:
   RecordCompleter(TypeSystemClike &ts, clike::RecordType &record,
                   llvm::StringRef pdb_name, PdbIndex &index,
-                  llvm::function_ref<CompilerType(TypeIndex)> get_type)
+                  llvm::function_ref<CompilerType(TypeIndex)> get_type,
+                  llvm::function_ref<bool(clike::RecordType &)> complete_record)
       : m_record(record), m_class(llvm::dyn_cast<clike::ClassType>(&record)),
         m_pdb_name(pdb_name), m_index(index), m_get_type(get_type),
-        m_builder(ts) {
+        m_complete_record(complete_record), m_builder(ts) {
     m_layout.record.kind = record.IsUnion() ? PdbRecordLayout::Member::Union
                                             : PdbRecordLayout::Member::Struct;
   }
 
   llvm::Error visitMemberEnd(CVMemberRecord &cvr) override {
     ++m_member_index;
+    return llvm::Error::success();
+  }
+
+  llvm::Error visitKnownMember(CVMemberRecord &cvr,
+                               BaseClassRecord &base) override {
+    AddBase(base.Type, base.getBaseOffset(), /*vbase_location=*/std::nullopt);
+    return llvm::Error::success();
+  }
+
+  llvm::Error visitKnownMember(CVMemberRecord &cvr,
+                               VirtualBaseClassRecord &base) override {
+    m_is_dynamic = true;
+    // An LF_IVBCLASS is an indirect virtual base, which a direct base
+    // describes as LF_VBCLASS.
+    if (cvr.Kind == LF_VBCLASS)
+      AddBase(base.BaseType, /*byte_offset=*/0,
+              clike::MSVBaseLocation{base.VBPtrOffset,
+                                     static_cast<uint32_t>(base.VTableIndex)});
+    return llvm::Error::success();
+  }
+
+  llvm::Error visitKnownMember(CVMemberRecord &cvr,
+                               VFPtrRecord &vfptr) override {
+    m_is_dynamic = true;
     return llvm::Error::success();
   }
 
@@ -742,13 +775,22 @@ public:
   llvm::Error visitKnownMember(CVMemberRecord &cvr,
                                DataMemberRecord &member) override;
 
-  /// Add the collected fields to the record.
-  void Finish();
+  /// Add the collected bases and fields to the record.
+  void Finish(bool has_vtable);
 
 private:
+  void AddBase(TypeIndex ti, uint64_t byte_offset,
+               std::optional<clike::MSVBaseLocation> vbase_location);
   uint64_t AddMember(clike::RecordType &parent,
                      const PdbRecordLayout::Member &member,
                      uint64_t bit_offset);
+
+  struct Base {
+    clike::RecordType *type;
+    uint64_t byte_offset;
+    /// Only set for a virtual base.
+    std::optional<clike::MSVBaseLocation> vbase_location;
+  };
 
   clike::RecordType &m_record;
   clike::ClassType *m_class;
@@ -756,12 +798,30 @@ private:
   llvm::StringRef m_pdb_name;
   PdbIndex &m_index;
   llvm::function_ref<CompilerType(TypeIndex)> m_get_type;
+  llvm::function_ref<bool(clike::RecordType &)> m_complete_record;
   clike::Builder m_builder;
+  std::vector<Base> m_bases;
   PdbRecordLayout m_layout;
   std::vector<PdbRecordLayout::MemberUP> m_zero_size_members;
   uint32_t m_member_index = 0;
+  bool m_is_dynamic = false;
 };
 } // namespace
+
+void RecordCompleter::AddBase(
+    TypeIndex ti, uint64_t byte_offset,
+    std::optional<clike::MSVBaseLocation> vbase_location) {
+  CompilerType base_ct = m_get_type(ti);
+  auto *base = base_ct
+                   ? llvm::dyn_cast<clike::RecordType>(GetClikeType(base_ct))
+                   : nullptr;
+  if (!base) {
+    LLDB_LOG(GetLog(LLDBLog::Symbols), "base ({0}) of {1} is not a record", ti,
+             m_record.GetName());
+    return;
+  }
+  m_bases.push_back({base, byte_offset, vbase_location});
+}
 
 llvm::Error RecordCompleter::visitKnownMember(CVMemberRecord &cvr,
                                               StaticDataMemberRecord &member) {
@@ -903,7 +963,28 @@ uint64_t RecordCompleter::AddMember(clike::RecordType &parent,
   return bit_size;
 }
 
-void RecordCompleter::Finish() {
+void RecordCompleter::Finish(bool has_vtable) {
+  if (m_class) {
+    // Virtual bases come after the direct ones, ordered by vbtable index.
+    auto vbtable_index = [](const Base &base) {
+      return base.vbase_location ? base.vbase_location->vbtable_index : 0;
+    };
+    llvm::stable_sort(m_bases, [&](const Base &lhs, const Base &rhs) {
+      return vbtable_index(lhs) < vbtable_index(rhs);
+    });
+    for (const Base &base : m_bases) {
+      m_builder.AddBaseClass(*m_class, *base.type, base.byte_offset,
+                             base.vbase_location.has_value(),
+                             /*vbase_offset_offset=*/std::nullopt,
+                             base.vbase_location);
+      if (!has_vtable && m_complete_record(*base.type) &&
+          base.type->IsPolymorphic())
+        has_vtable = true;
+    }
+    if (has_vtable || m_is_dynamic)
+      m_builder.SetRecordPolymorphic(*m_class);
+  }
+
   m_layout.ConstructRecord();
   uint64_t end_offset = 0;
   for (const PdbRecordLayout::MemberUP &field : m_layout.record.fields) {
@@ -959,12 +1040,150 @@ bool PdbAstBuilderClike::CompleteRecord(clike::RecordType &record) {
 
   CVTagRecord tag = CVTagRecord::create(cvt);
   auto get_type = [&](TypeIndex ti) { return GetOrCreateType(ti); };
-  RecordCompleter completer(m_ts, record, tag.name(), index, get_type);
+  auto complete_record = [&](clike::RecordType &base) {
+    return CompleteRecord(base);
+  };
+  RecordCompleter completer(m_ts, record, tag.name(), index, get_type,
+                            complete_record);
   if (llvm::Error err = visitMemberRecordStream(field_list->Data, completer))
     LLDB_LOG_ERROR(GetLog(LLDBLog::Symbols), std::move(err),
                    "Failed to parse the members of {1}: {0}", id.index);
-  completer.Finish();
+  bool has_vtable = tag.contextKind() == CompilerContextKind::ClassOrStruct &&
+                    !tag.asClass().getVTableShape().isNoneType();
+  completer.Finish(has_vtable);
   return true;
+}
+
+void PdbAstBuilderClike::CompleteMemberFunctions(clike::Type &type) {
+  auto *cls = llvm::dyn_cast<clike::ClassType>(&type);
+  if (!cls || cls->AreMemberFunctionsParsed())
+    return;
+
+  SymbolFileNativePDB &pdb = GetPdb();
+  std::lock_guard<std::recursive_mutex> guard(pdb.GetModuleMutex());
+  clike::Builder builder(m_ts);
+  builder.SetRecordMemberFunctionsParsed(*cls);
+
+  auto it = m_record_to_id.find(cls);
+  if (it == m_record_to_id.end())
+    return;
+  PdbIndex &index = GetIndex();
+  CVType cvt = index.tpi().getType(it->second.index);
+  if (IsForwardRefUdt(cvt))
+    return;
+  CVType field_list_cvt = index.tpi().getType(GetFieldListIndex(cvt));
+  auto field_list =
+      Deserialize<FieldListRecord>(field_list_cvt, it->second.index);
+  if (!field_list)
+    return;
+
+  // A method with the name of the class is a constructor.
+  std::string class_name = CVTagRecord::create(cvt).name().str();
+  llvm::StringRef base_name = cls->GetUnqualifiedName().GetName();
+  base_name = base_name.take_until([](char c) { return c == '<'; });
+
+  auto add_method = [&](llvm::StringRef name, TypeIndex method_type,
+                        MethodOptions options, MemberAttributes attrs) {
+    // Like for DWARF, skip implicit special members except destructors, which
+    // take part in overriding.
+    bool is_artificial = (options & MethodOptions::CompilerGenerated) ==
+                         MethodOptions::CompilerGenerated;
+    if (is_artificial && !name.starts_with("~"))
+      return;
+    CompilerType function_type = GetOrCreateType(method_type);
+    if (!function_type)
+      return;
+
+    std::string asm_label =
+        pdb.GetMethodCallLabel(method_type, class_name + "::" + name.str());
+    clike::Builder::MemberFunctionInfo info;
+    info.name = name;
+    info.function_type = function_type;
+    info.asm_label = asm_label;
+    info.is_virtual = attrs.isVirtual();
+    info.is_static = attrs.isStatic();
+    if (name.starts_with("~"))
+      info.kind = clike::MemberFunctionKind::Destructor;
+    else if (name == base_name)
+      info.kind = clike::MemberFunctionKind::Constructor;
+
+    // The qualifiers of the method are those of the `this` pointer.
+    std::optional<CVType> method_cvt = index.tpi().tryGetType(method_type);
+    std::optional<MemberFunctionRecord> mfr;
+    if (method_cvt && method_cvt->kind() == LF_MFUNCTION)
+      mfr = Deserialize<MemberFunctionRecord>(*method_cvt, method_type);
+    std::optional<CVType> this_cvt;
+    if (mfr && !mfr->ThisType.isNoneType() && !mfr->ThisType.isSimple())
+      this_cvt = index.tpi().tryGetType(mfr->ThisType);
+    std::optional<PointerRecord> this_ptr;
+    if (this_cvt && this_cvt->kind() == LF_POINTER)
+      this_ptr = Deserialize<PointerRecord>(*this_cvt, mfr->ThisType);
+    if (this_ptr) {
+      if (this_ptr->isLValueReferenceThisPtr())
+        info.ref_qualifier = clike::RefQualifier::LValue;
+      else if (this_ptr->isRValueReferenceThisPtr())
+        info.ref_qualifier = clike::RefQualifier::RValue;
+      TypeIndex pointee = this_ptr->ReferentType;
+      std::optional<CVType> pointee_cvt =
+          pointee.isSimple() ? std::nullopt : index.tpi().tryGetType(pointee);
+      if (pointee_cvt && pointee_cvt->kind() == LF_MODIFIER) {
+        if (auto modifier =
+                Deserialize<ModifierRecord>(*pointee_cvt, pointee)) {
+          info.is_const = (modifier->Modifiers & ModifierOptions::Const) !=
+                          ModifierOptions::None;
+          info.is_volatile =
+              (modifier->Modifiers & ModifierOptions::Volatile) !=
+              ModifierOptions::None;
+        }
+      }
+    }
+    builder.AddMemberFunction(*cls, info);
+  };
+
+  struct Visitor : public TypeVisitorCallbacks {
+    Visitor(PdbIndex &index, decltype(add_method) &add_method)
+        : index(index), add_method(add_method) {}
+
+    llvm::Error visitKnownMember(CVMemberRecord &cvr,
+                                 OneMethodRecord &method) override {
+      add_method(method.Name, method.Type, method.getOptions(), method.Attrs);
+      return llvm::Error::success();
+    }
+
+    llvm::Error visitKnownMember(CVMemberRecord &cvr,
+                                 OverloadedMethodRecord &overloaded) override {
+      TypeIndex list_ti = overloaded.MethodList;
+      auto list = Deserialize<MethodOverloadListRecord>(
+          index.tpi().getType(list_ti), list_ti);
+      if (!list)
+        return llvm::Error::success();
+      for (const OneMethodRecord &method : list->Methods)
+        add_method(overloaded.Name, method.Type, method.getOptions(),
+                   method.Attrs);
+      return llvm::Error::success();
+    }
+
+    PdbIndex &index;
+    decltype(add_method) &add_method;
+  };
+
+  Visitor visitor(index, add_method);
+  if (llvm::Error err = visitMemberRecordStream(field_list->Data, visitor))
+    LLDB_LOG_ERROR(GetLog(LLDBLog::Symbols), std::move(err),
+                   "Failed to parse the methods of {1}: {0}", it->second.index);
+}
+
+CompilerType
+PdbAstBuilderClike::GetOwningClassForFunction(Block &function_block) {
+  PdbSymUid uid(function_block.GetID());
+  if (uid.kind() != PdbSymUidKind::CompilandSym)
+    return {};
+  std::lock_guard<std::recursive_mutex> guard(GetPdb().GetModuleMutex());
+  auto *cls = llvm::dyn_cast_or_null<clike::RecordType>(
+      GetDeclContextForFunction(uid.asCompilandSym()));
+  if (!cls)
+    return {};
+  return m_ts.GetCompilerType(cls);
 }
 
 CompilerDeclContext

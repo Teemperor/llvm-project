@@ -86,7 +86,7 @@ public:
   void Dump(Stream &stream, llvm::StringRef filter, bool show_color) override;
 
   // clike::SymbolFileParser interface.
-  void CompleteMemberFunctions(clike::Type &type) override {}
+  void CompleteMemberFunctions(clike::Type &type) override;
   /// CodeView doesn't describe using-directives and declarations.
   std::vector<CompilerDeclContext>
   GetUsingDirectiveNamespaces(Block &block) override {
@@ -100,9 +100,7 @@ public:
                                   llvm::StringRef name) override {
     return {};
   }
-  CompilerType GetOwningClassForFunction(Block &function_block) override {
-    return {};
-  }
+  CompilerType GetOwningClassForFunction(Block &function_block) override;
 
 private:
   using DeclInfo = std::pair<const clike::DeclarationContext *, std::string>;

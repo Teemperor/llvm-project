@@ -203,11 +203,12 @@ private:
   // Gated like RecordType's mutators (see there): only Context, reached through
   // a Builder, may mutate a class.
   friend class Context;
-  void
-  AddBaseClass(TypeRef type, uint64_t byte_offset, bool is_virtual = false,
-               std::optional<uint64_t> vbase_offset_offset = std::nullopt) {
-    m_bases.push_back(
-        BaseClass{type, byte_offset, is_virtual, vbase_offset_offset});
+  void AddBaseClass(
+      TypeRef type, uint64_t byte_offset, bool is_virtual = false,
+      std::optional<uint64_t> vbase_offset_offset = std::nullopt,
+      std::optional<MSVBaseLocation> ms_vbase_location = std::nullopt) {
+    m_bases.push_back(BaseClass{type, byte_offset, is_virtual,
+                                vbase_offset_offset, ms_vbase_location});
   }
   void SetPolymorphic() { m_is_polymorphic = true; }
   void SetIsTemplateInstantiation(bool is_template) {
