@@ -26,6 +26,20 @@
 namespace lldb_private {
 namespace clike {
 
+/// The calling convention of a function type. \c C is the default convention
+/// of the target.
+enum class CallingConvention : uint8_t {
+  C,
+  X86StdCall,
+  X86FastCall,
+  X86ThisCall,
+  X86VectorCall,
+  X86Pascal,
+  X86RegCall,
+  Win64,
+  X86_64SysV,
+};
+
 /// A function type: a return type plus parameter types. For a member function
 /// the parameters exclude the implicit object (`this`) parameter.
 class FunctionType : public llvm::RTTIExtends<FunctionType, Type> {
@@ -38,10 +52,12 @@ public:
   /// \p use_void_for_empty_params: see UseVoidForEmptyParams.
   FunctionType(TypeRef return_type, std::vector<TypeRef> params,
                std::vector<Identifier> param_names, bool is_variadic,
-               bool use_void_for_empty_params)
+               bool use_void_for_empty_params,
+               CallingConvention calling_convention = CallingConvention::C)
       : m_return_type(return_type), m_params(std::move(params)),
         m_param_names(std::move(param_names)), m_is_variadic(is_variadic),
-        m_use_void_for_empty_params(use_void_for_empty_params) {
+        m_use_void_for_empty_params(use_void_for_empty_params),
+        m_calling_convention(calling_convention) {
     assert(m_param_names.size() <= m_params.size() &&
            "more parameter names than parameters");
     m_param_names.resize(m_params.size());
@@ -76,6 +92,10 @@ public:
   /// from DW_AT_prototyped and the compile unit's language.
   bool UseVoidForEmptyParams() const { return m_use_void_for_empty_params; }
 
+  CallingConvention GetCallingConvention() const {
+    return m_calling_convention;
+  }
+
   lldb::TypeClass GetTypeClass() const override {
     return lldb::eTypeClassFunction;
   }
@@ -106,6 +126,7 @@ private:
   std::vector<Identifier> m_param_names;
   bool m_is_variadic;
   bool m_use_void_for_empty_params;
+  CallingConvention m_calling_convention;
 };
 
 } // namespace clike

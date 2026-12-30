@@ -262,6 +262,30 @@ ClangASTGenerator::GenerateEnumType(TypeSystemClike &ts, ct::EnumType &en,
   return ast.getCanonicalTagType(decl);
 }
 
+static clang::CallingConv ToClangCallingConv(ct::CallingConvention cc) {
+  switch (cc) {
+  case ct::CallingConvention::C:
+    return clang::CC_C;
+  case ct::CallingConvention::X86StdCall:
+    return clang::CC_X86StdCall;
+  case ct::CallingConvention::X86FastCall:
+    return clang::CC_X86FastCall;
+  case ct::CallingConvention::X86ThisCall:
+    return clang::CC_X86ThisCall;
+  case ct::CallingConvention::X86VectorCall:
+    return clang::CC_X86VectorCall;
+  case ct::CallingConvention::X86Pascal:
+    return clang::CC_X86Pascal;
+  case ct::CallingConvention::X86RegCall:
+    return clang::CC_X86RegCall;
+  case ct::CallingConvention::Win64:
+    return clang::CC_Win64;
+  case ct::CallingConvention::X86_64SysV:
+    return clang::CC_X86_64SysV;
+  }
+  llvm_unreachable("unknown calling convention");
+}
+
 clang::QualType ClangASTGenerator::GenerateFunctionType(TypeSystemClike &ts,
                                                         ct::FunctionType &fn) {
   clang::ASTContext &ast = m_ast;
@@ -277,6 +301,8 @@ clang::QualType ClangASTGenerator::GenerateFunctionType(TypeSystemClike &ts,
   }
   clang::FunctionProtoType::ExtProtoInfo epi;
   epi.Variadic = fn.IsVariadic();
+  epi.ExtInfo = epi.ExtInfo.withCallingConv(
+      ToClangCallingConv(fn.GetCallingConvention()));
   return ast.getFunctionType(ret, params, epi);
 }
 

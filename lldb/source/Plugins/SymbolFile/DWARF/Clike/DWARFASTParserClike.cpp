@@ -1032,6 +1032,29 @@ TypeSP DWARFASTParserClike::ParseEnum(const DWARFDIE &die) {
                          enum_type, Type::ResolveState::Full);
 }
 
+static clike::CallingConvention GetCallingConvention(uint64_t dw_cc) {
+  switch (dw_cc) {
+  case DW_CC_BORLAND_stdcall:
+    return clike::CallingConvention::X86StdCall;
+  case DW_CC_BORLAND_msfastcall:
+    return clike::CallingConvention::X86FastCall;
+  case DW_CC_BORLAND_thiscall:
+    return clike::CallingConvention::X86ThisCall;
+  case DW_CC_LLVM_vectorcall:
+    return clike::CallingConvention::X86VectorCall;
+  case DW_CC_BORLAND_pascal:
+    return clike::CallingConvention::X86Pascal;
+  case DW_CC_LLVM_X86RegCall:
+    return clike::CallingConvention::X86RegCall;
+  case DW_CC_LLVM_Win64:
+    return clike::CallingConvention::Win64;
+  case DW_CC_LLVM_X86_64SysV:
+    return clike::CallingConvention::X86_64SysV;
+  default:
+    return clike::CallingConvention::C;
+  }
+}
+
 TypeSP DWARFASTParserClike::ParseFunctionType(const DWARFDIE &die) {
   SymbolFileDWARF *dwarf = die.GetDWARF();
 
@@ -1081,9 +1104,11 @@ TypeSP DWARFASTParserClike::ParseFunctionType(const DWARFDIE &die) {
   {
     // An absent return type is `void` -- CreateFunctionType fills that in.
     clike::Builder builder(m_ts);
-    function_type =
-        builder.CreateFunctionType(return_type, params, is_variadic,
-                                   use_void_for_empty_params, param_names);
+    function_type = builder.CreateFunctionType(
+        return_type, params, is_variadic, use_void_for_empty_params,
+        param_names,
+        GetCallingConvention(die.GetAttributeValueAsUnsigned(
+            DW_AT_calling_convention, DW_CC_normal)));
     // A parameter type that can't be referenced would leave the function
     // with a silently shortened signature, which is worse than having no
     // function type at all (a caller would type-check a call against it).

@@ -428,6 +428,29 @@ CompilerType ClangTypeConverter::ConvertDerived(clang::QualType qt) {
   return {};
 }
 
+static clike::CallingConvention FromClangCallingConv(clang::CallingConv cc) {
+  switch (cc) {
+  case clang::CC_X86StdCall:
+    return clike::CallingConvention::X86StdCall;
+  case clang::CC_X86FastCall:
+    return clike::CallingConvention::X86FastCall;
+  case clang::CC_X86ThisCall:
+    return clike::CallingConvention::X86ThisCall;
+  case clang::CC_X86VectorCall:
+    return clike::CallingConvention::X86VectorCall;
+  case clang::CC_X86Pascal:
+    return clike::CallingConvention::X86Pascal;
+  case clang::CC_X86RegCall:
+    return clike::CallingConvention::X86RegCall;
+  case clang::CC_Win64:
+    return clike::CallingConvention::Win64;
+  case clang::CC_X86_64SysV:
+    return clike::CallingConvention::X86_64SysV;
+  default:
+    return clike::CallingConvention::C;
+  }
+}
+
 CompilerType
 ClangTypeConverter::ConvertFunctionProto(const clang::FunctionProtoType *fpt) {
   CompilerType ret = Convert(fpt->getReturnType());
@@ -440,8 +463,9 @@ ClangTypeConverter::ConvertFunctionProto(const clang::FunctionProtoType *fpt) {
       return {};
     params.push_back(clike_param);
   }
-  return clike::Builder(m_target).CreateFunctionType(ret, params,
-                                                     fpt->isVariadic());
+  return clike::Builder(m_target).CreateFunctionType(
+      ret, params, fpt->isVariadic(), /*use_void_for_empty_params=*/false,
+      /*param_names=*/{}, FromClangCallingConv(fpt->getCallConv()));
 }
 
 CompilerType

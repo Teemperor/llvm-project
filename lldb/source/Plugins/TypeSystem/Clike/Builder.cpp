@@ -173,7 +173,8 @@ CompilerType
 Builder::CreateFunctionType(CompilerType return_type,
                             llvm::ArrayRef<CompilerType> param_types,
                             bool is_variadic, bool use_void_for_empty_params,
-                            llvm::ArrayRef<llvm::StringRef> param_names) {
+                            llvm::ArrayRef<llvm::StringRef> param_names,
+                            CallingConvention calling_convention) {
   std::vector<TypeRef> params;
   params.reserve(param_types.size());
   for (const CompilerType &param_type : param_types) {
@@ -190,7 +191,7 @@ Builder::CreateFunctionType(CompilerType return_type,
   // missing DW_AT_type.
   return m_ts.GetCompilerType(&m_ts.m_context.CreateFunctionType(
       ToTypeRefOrVoid(return_type), params, is_variadic,
-      use_void_for_empty_params, names));
+      use_void_for_empty_params, names, calling_convention));
 }
 
 CompilerType Builder::CreateComplexType(CompilerType element_type) {

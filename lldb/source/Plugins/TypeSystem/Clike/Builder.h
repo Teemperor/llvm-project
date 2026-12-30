@@ -100,11 +100,11 @@ public:
   /// \p param_names may be shorter than \p param_types. Returns an invalid
   /// CompilerType if a parameter type can't be referenced, as the signature
   /// can't be modeled faithfully then.
-  CompilerType
-  CreateFunctionType(CompilerType return_type,
-                     llvm::ArrayRef<CompilerType> param_types, bool is_variadic,
-                     bool use_void_for_empty_params = false,
-                     llvm::ArrayRef<llvm::StringRef> param_names = {});
+  CompilerType CreateFunctionType(
+      CompilerType return_type, llvm::ArrayRef<CompilerType> param_types,
+      bool is_variadic, bool use_void_for_empty_params = false,
+      llvm::ArrayRef<llvm::StringRef> param_names = {},
+      CallingConvention calling_convention = CallingConvention::C);
   /// Create a `_Complex` type over \p element_type.
   CompilerType CreateComplexType(CompilerType element_type);
   /// Describes a C++ member function for AddMemberFunction.

@@ -195,11 +195,11 @@ public:
   /// Create a function type. \p param_names may be shorter than \p params,
   /// leaving the rest unnamed. See FunctionType::UseVoidForEmptyParams for
   /// \p use_void_for_empty_params.
-  FunctionType &CreateFunctionType(TypeRef return_type,
-                                   llvm::ArrayRef<TypeRef> params,
-                                   bool is_variadic,
-                                   bool use_void_for_empty_params = false,
-                                   llvm::ArrayRef<Identifier> param_names = {});
+  FunctionType &CreateFunctionType(
+      TypeRef return_type, llvm::ArrayRef<TypeRef> params, bool is_variadic,
+      bool use_void_for_empty_params = false,
+      llvm::ArrayRef<Identifier> param_names = {},
+      CallingConvention calling_convention = CallingConvention::C);
 
   /// Create a `_Complex` type over \p element_type. Its byte size is twice the
   /// element's.

@@ -54,6 +54,7 @@ class TestCase(TestBase):
 
     @skipIf(compiler="clang", compiler_version=["<", "17.0"], archs=["arm64"])
     @skipIf(compiler="clang", compiler_version=["<", "9.0"])
+    @add_test_categories(["typesystem-clike"])
     def test_ms_abi(self):
         if not self.build_and_run("ms_abi.c"):
             return

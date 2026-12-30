@@ -204,11 +204,12 @@ EnumType &Context::CreateEnumType(const DeclarationContext &decl_context,
 FunctionType &
 Context::CreateFunctionType(TypeRef return_type, llvm::ArrayRef<TypeRef> params,
                             bool is_variadic, bool use_void_for_empty_params,
-                            llvm::ArrayRef<Identifier> param_names) {
+                            llvm::ArrayRef<Identifier> param_names,
+                            CallingConvention calling_convention) {
   return *Track(std::make_unique<FunctionType>(
       return_type, std::vector<TypeRef>(params.begin(), params.end()),
       std::vector<Identifier>(param_names.begin(), param_names.end()),
-      is_variadic, use_void_for_empty_params));
+      is_variadic, use_void_for_empty_params, calling_convention));
 }
 
 ComplexType &Context::CreateComplexType(TypeRef element_type) {
