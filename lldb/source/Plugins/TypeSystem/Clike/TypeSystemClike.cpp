@@ -40,6 +40,18 @@ using namespace lldb_private;
 using clike::Desugar;
 using clike::Field;
 
+/// The address of the object \p valobj refers to. If a base is reached
+/// transparently through a pointer, \p valobj is that pointer and the object is
+/// its pointee.
+static std::optional<lldb::addr_t> GetObjectAddress(ValueObject &valobj) {
+  ValueObject::AddrAndType addr =
+      valobj.IsPointerType() ? valobj.GetPointerValue() : valobj.GetAddressOf();
+  if (addr.type != eAddressTypeLoad || addr.address == LLDB_INVALID_ADDRESS ||
+      addr.address == 0)
+    return std::nullopt;
+  return addr.address;
+}
+
 static std::optional<int64_t>
 ReadVirtualBaseOffset(TypeSystemClike &ts, clike::Type &derived,
                       const clike::BaseClass &base, ValueObject *valobj) {
@@ -48,6 +60,9 @@ ReadVirtualBaseOffset(TypeSystemClike &ts, clike::Type &derived,
   ExecutionContext exe_ctx(valobj->GetExecutionContextRef());
   Process *process = exe_ctx.GetProcessPtr();
   if (!process)
+    return std::nullopt;
+  std::optional<lldb::addr_t> obj_addr = GetObjectAddress(*valobj);
+  if (!obj_addr)
     return std::nullopt;
 
   // The vbase-offset-offset normally comes from the DWARF location expression
@@ -61,26 +76,9 @@ ReadVirtualBaseOffset(TypeSystemClike &ts, clike::Type &derived,
   if (!vbase_offset_offset)
     return std::nullopt;
 
-  // The vtable pointer sits at the start of the derived object. If the vbase
-  // is reached transparently through a pointer, `valobj` is that pointer and
-  // the object is its pointee.
-  lldb::addr_t obj_addr = LLDB_INVALID_ADDRESS;
-  if (valobj->IsPointerType()) {
-    ValueObject::AddrAndType ptr = valobj->GetPointerValue();
-    if (ptr.type != eAddressTypeLoad)
-      return std::nullopt;
-    obj_addr = ptr.address;
-  } else {
-    ValueObject::AddrAndType addr = valobj->GetAddressOf();
-    if (addr.type != eAddressTypeLoad)
-      return std::nullopt;
-    obj_addr = addr.address;
-  }
-  if (obj_addr == LLDB_INVALID_ADDRESS || obj_addr == 0)
-    return std::nullopt;
-
+  // The vtable pointer sits at the start of the derived object.
   llvm::Expected<lldb::addr_t> vtable_ptr_or_err =
-      process->ReadPointerFromMemory(obj_addr);
+      process->ReadPointerFromMemory(*obj_addr);
   if (!vtable_ptr_or_err) {
     llvm::consumeError(vtable_ptr_or_err.takeError());
     return std::nullopt;
