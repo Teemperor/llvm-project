@@ -13,7 +13,6 @@
 #include "Plugins/Language/CPlusPlus/MSVCUndecoratedNameParser.h"
 #include "Plugins/ObjectFile/PDB/ObjectFilePDB.h"
 #include "Plugins/ObjectFile/PECOFF/ObjectFilePECOFF.h"
-#include "Plugins/TypeSystem/Clang/TypeSystemClang.h"
 #include "lldb/Core/Module.h"
 #include "lldb/Core/PluginManager.h"
 #include "lldb/Expression/Expression.h"
@@ -2169,10 +2168,9 @@ void SymbolFileNativePDB::DumpClangAST(Stream &s, llvm::StringRef filter,
     return;
   }
   auto ts = *ts_or_err;
-  TypeSystemClang *clang = llvm::dyn_cast_or_null<TypeSystemClang>(ts.get());
-  if (!clang)
+  if (!ts)
     return;
-  PdbAstBuilder *ast_builder = PdbAstBuilder::GetBuilder(*clang);
+  PdbAstBuilder *ast_builder = PdbAstBuilder::GetBuilder(*ts);
   if (!ast_builder)
     return;
   ast_builder->Dump(s, filter, show_color);
@@ -3302,11 +3300,7 @@ SymbolFileNativePDB::FindNamespace(ConstString name,
   auto ts = *ts_or_err;
   if (!ts)
     return {};
-  auto *clang = llvm::dyn_cast_or_null<TypeSystemClang>(ts.get());
-  if (!clang)
-    return {};
-
-  PdbAstBuilder *ast_builder = PdbAstBuilder::GetBuilder(*clang);
+  PdbAstBuilder *ast_builder = PdbAstBuilder::GetBuilder(*ts);
   if (!ast_builder)
     return {};
 
