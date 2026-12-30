@@ -20,6 +20,7 @@
 
 #include "PdbSymUid.h"
 
+#include <string>
 #include <tuple>
 #include <utility>
 
@@ -148,6 +149,13 @@ llvm::codeview::TypeIndex
 LookThroughModifierRecord(llvm::codeview::CVType modifier);
 
 llvm::StringRef DropNameScope(llvm::StringRef name);
+
+/// True if \p name is how MSVC spells an anonymous namespace.
+bool IsAnonymousNamespaceName(llvm::StringRef name);
+
+/// Respell the anonymous namespaces in the CodeView qualified name \p name the
+/// way C++ type systems print them ("(anonymous namespace)").
+std::string GetCppQualifiedName(llvm::StringRef name);
 
 VariableInfo GetVariableNameInfo(llvm::codeview::CVSymbol symbol);
 VariableInfo GetVariableLocationInfo(PdbIndex &index, PdbCompilandSymId var_id,

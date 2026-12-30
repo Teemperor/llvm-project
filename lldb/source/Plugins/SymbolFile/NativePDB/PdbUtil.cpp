@@ -603,6 +603,29 @@ llvm::StringRef lldb_private::npdb::DropNameScope(llvm::StringRef name) {
   return MSVCUndecoratedNameParser::DropScope(name);
 }
 
+bool lldb_private::npdb::IsAnonymousNamespaceName(llvm::StringRef name) {
+  return name == "`anonymous namespace'" || name == "`anonymous-namespace'";
+}
+
+std::string lldb_private::npdb::GetCppQualifiedName(llvm::StringRef name) {
+  std::string result;
+  while (!name.empty()) {
+    size_t pos = name.find('`');
+    result += name.take_front(pos);
+    if (pos == llvm::StringRef::npos)
+      break;
+    name = name.drop_front(pos);
+    if (name.consume_front("`anonymous namespace'") ||
+        name.consume_front("`anonymous-namespace'")) {
+      result += "(anonymous namespace)";
+    } else {
+      result += name.front();
+      name = name.drop_front();
+    }
+  }
+  return result;
+}
+
 VariableInfo lldb_private::npdb::GetVariableNameInfo(CVSymbol sym) {
   VariableInfo result = {};
 

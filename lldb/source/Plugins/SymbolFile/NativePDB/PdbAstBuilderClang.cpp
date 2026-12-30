@@ -161,10 +161,6 @@ TranslateCallingConvention(llvm::codeview::CallingConvention conv) {
   }
 }
 
-static bool IsAnonymousNamespaceName(llvm::StringRef name) {
-  return name == "`anonymous namespace'" || name == "`anonymous-namespace'";
-}
-
 char PdbAstBuilderClang::ID;
 
 std::unique_ptr<PdbAstBuilder>
@@ -1809,22 +1805,7 @@ PdbAstBuilderClang::FromCompilerDeclContext(CompilerDeclContext context) {
 }
 
 std::string PdbAstBuilderClang::GetQualifiedName(llvm::StringRef name) {
-  std::string result;
-  while (!name.empty()) {
-    size_t pos = name.find('`');
-    result += name.take_front(pos);
-    if (pos == llvm::StringRef::npos)
-      break;
-    name = name.drop_front(pos);
-    if (name.consume_front("`anonymous namespace'") ||
-        name.consume_front("`anonymous-namespace'")) {
-      result += "(anonymous namespace)";
-    } else {
-      result += name.front();
-      name = name.drop_front();
-    }
-  }
-  return result;
+  return GetCppQualifiedName(name);
 }
 
 void PdbAstBuilderClang::Dump(Stream &stream, llvm::StringRef filter,
