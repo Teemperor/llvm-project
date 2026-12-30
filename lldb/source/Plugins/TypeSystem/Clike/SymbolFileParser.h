@@ -9,7 +9,15 @@
 #ifndef LLDB_SOURCE_PLUGINS_TYPESYSTEM_CLIKE_SYMBOLFILEPARSER_H
 #define LLDB_SOURCE_PLUGINS_TYPESYSTEM_CLIKE_SYMBOLFILEPARSER_H
 
+#include "lldb/Symbol/CompilerDeclContext.h"
+#include "lldb/Utility/ConstString.h"
+
+#include <utility>
+#include <vector>
+
 namespace lldb_private {
+class Block;
+
 namespace clike {
 
 class Type;
@@ -25,6 +33,16 @@ public:
   /// Member functions are parsed lazily, separate from record completion.
   /// Does nothing for non-record types.
   virtual void CompleteMemberFunctions(Type &type) = 0;
+
+  /// The target namespaces of the `using namespace` directives lexically in
+  /// scope at \p block, innermost first.
+  virtual std::vector<CompilerDeclContext>
+  GetUsingDirectiveNamespaces(Block &block) = 0;
+
+  /// The `using` declarations lexically in scope at \p block, innermost first,
+  /// as pairs of the imported name and the namespace declaring it.
+  virtual std::vector<std::pair<ConstString, CompilerDeclContext>>
+  GetUsingDeclarations(Block &block) = 0;
 };
 
 } // namespace clike

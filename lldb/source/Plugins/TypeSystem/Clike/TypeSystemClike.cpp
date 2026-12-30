@@ -753,6 +753,20 @@ void TypeSystemClike::CompleteMemberFunctionsAssumingWriteLocked(
     parser->CompleteMemberFunctions(record);
 }
 
+std::vector<CompilerDeclContext>
+TypeSystemClike::GetUsingDirectiveNamespaces(Block &block) {
+  if (clike::SymbolFileParser *parser = m_parser)
+    return parser->GetUsingDirectiveNamespaces(block);
+  return {};
+}
+
+std::vector<std::pair<ConstString, CompilerDeclContext>>
+TypeSystemClike::GetUsingDeclarations(Block &block) {
+  if (clike::SymbolFileParser *parser = m_parser)
+    return parser->GetUsingDeclarations(block);
+  return {};
+}
+
 uint32_t TypeSystemClike::GetPointerByteSize() {
   return m_context.GetLanguageOpts().GetBuiltinSizes().pointer_size;
 }

@@ -54,6 +54,15 @@ public:
   /// one parser.
   void SetParser(clike::SymbolFileParser &parser);
 
+  /// The target namespaces of the `using namespace` directives lexically in
+  /// scope at \p block (innermost first).
+  std::vector<CompilerDeclContext> GetUsingDirectiveNamespaces(Block &block);
+
+  /// The `using` declarations lexically in scope at \p block (innermost
+  /// first), as pairs of the imported name and the namespace declaring it.
+  std::vector<std::pair<ConstString, CompilerDeclContext>>
+  GetUsingDeclarations(Block &block);
+
   /// Wrap one of our own Type nodes into a CompilerType owned by this system.
   CompilerType GetCompilerType(clike::Type *type);
   /// Constness of Type pointers is only a lock-scope safety net, so wrapping a

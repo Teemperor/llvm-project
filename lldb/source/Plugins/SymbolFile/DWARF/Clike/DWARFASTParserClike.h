@@ -19,6 +19,8 @@
 
 #include <memory>
 #include <mutex>
+#include <utility>
+#include <vector>
 
 namespace lldb_private {
 class TypeSystemClike;
@@ -67,6 +69,15 @@ public:
 
   // clike::SymbolFileParser interface.
   void CompleteMemberFunctions(lldb_private::clike::Type &type) override;
+  /// The namespaces of the using-directives (DW_TAG_imported_module) in the
+  /// scopes enclosing \p block up to the compile unit.
+  std::vector<lldb_private::CompilerDeclContext>
+  GetUsingDirectiveNamespaces(lldb_private::Block &block) override;
+  /// The using-declarations (DW_TAG_imported_declaration) in the scopes
+  /// enclosing \p block up to the compile unit.
+  std::vector<
+      std::pair<lldb_private::ConstString, lldb_private::CompilerDeclContext>>
+  GetUsingDeclarations(lldb_private::Block &block) override;
 
   lldb_private::CompilerDecl GetDeclForUIDFromDWARF(
       const lldb_private::plugin::dwarf::DWARFDIE &die) override {
@@ -112,6 +123,12 @@ public:
 
 private:
   friend class ClikeRecordParser;
+
+  /// The DIE backing \p block, looking through a debug map to the owning
+  /// object file if needed. Returns an invalid DIE if \p block isn't backed by
+  /// DWARF.
+  static lldb_private::plugin::dwarf::DWARFDIE
+  GetDIEForBlock(lldb_private::Block &block);
 
   bool
   IsSupportedDWARFVersion(const lldb_private::plugin::dwarf::DWARFDIE &die);
