@@ -2,7 +2,7 @@ add_lldb_unittest(SymbolFileNativePDBTests
   PDBFactoryTests.cpp
   PdbAstBuilderTests.cpp
   PdbFPOProgramToDWARFExpressionTests.cpp
-  UdtRecordCompleterTests.cpp
+  PdbRecordLayoutTests.cpp
 
   LINK_COMPONENTS
     Support

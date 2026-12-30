@@ -6,6 +6,7 @@ add_lldb_library(lldbPluginSymbolFileNativePDB PLUGIN
   PdbAstBuilderClang.cpp
   PdbFPOProgramToDWARFExpression.cpp
   PdbIndex.cpp
+  PdbRecordLayout.cpp
   PdbSymUid.cpp
   PdbUtil.cpp
   SymbolFileNativePDB.cpp

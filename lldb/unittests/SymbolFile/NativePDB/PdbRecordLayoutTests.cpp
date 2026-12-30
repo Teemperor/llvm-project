@@ -1,4 +1,4 @@
-//===-- UdtRecordCompleterTests.cpp ---------------------------------------===//
+//===----------------------------------------------------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "Plugins/SymbolFile/NativePDB/UdtRecordCompleter.h"
+#include "Plugins/SymbolFile/NativePDB/PdbRecordLayout.h"
 #include "llvm/ADT/StringExtras.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -15,9 +15,9 @@ using namespace lldb_private::npdb;
 using namespace llvm;
 
 namespace {
-using Member = UdtRecordCompleter::Member;
-using MemberUP = std::unique_ptr<Member>;
-using Record = UdtRecordCompleter::Record;
+using Member = PdbRecordLayout::Member;
+using MemberUP = PdbRecordLayout::MemberUP;
+using Record = PdbRecordLayout;
 
 class WrappedMember {
 public:
@@ -81,7 +81,7 @@ private:
   }
 };
 
-class UdtRecordCompleterRecordTests : public testing::Test {
+class PdbRecordLayoutTests : public testing::Test {
 protected:
   Record record;
   uint32_t field_index = 0;
@@ -90,7 +90,7 @@ public:
   void SetKind(Member::Kind kind) { record.record.kind = kind; }
   void CollectMember(StringRef name, uint64_t byte_offset, uint64_t byte_size) {
     record.CollectMember(name, byte_offset * 8, byte_size * 8,
-                         clang::QualType(), lldb::eAccessPublic, 0,
+                         lldb_private::CompilerType(), lldb::eAccessPublic, 0,
                          ++field_index);
   }
   void ConstructRecord() {
@@ -103,7 +103,7 @@ Member *AddField(Member *member, StringRef name, uint64_t byte_offset,
                  uint64_t byte_size, Member::Kind kind,
                  uint64_t base_offset = 0) {
   auto field = std::make_unique<Member>(
-      name, byte_offset * 8, byte_size * 8, clang::QualType(),
+      name, byte_offset * 8, byte_size * 8, lldb_private::CompilerType(),
       lldb::eAccessPublic, /*bitfield_width=*/0, /*original_index=*/0);
   field->kind = kind;
   field->base_offset = base_offset * 8;
@@ -112,7 +112,7 @@ Member *AddField(Member *member, StringRef name, uint64_t byte_offset,
 }
 } // namespace
 
-TEST_F(UdtRecordCompleterRecordTests, TestAnonymousUnionInStruct) {
+TEST_F(PdbRecordLayoutTests, TestAnonymousUnionInStruct) {
   SetKind(Member::Kind::Struct);
   CollectMember("m1", 0, 4);
   CollectMember("m2", 0, 4);
@@ -150,7 +150,7 @@ TEST_F(UdtRecordCompleterRecordTests, TestAnonymousUnionInStruct) {
   EXPECT_EQ(WrappedRecord(this->record), WrappedRecord(record));
 }
 
-TEST_F(UdtRecordCompleterRecordTests, TestAnonymousUnionInUnion) {
+TEST_F(PdbRecordLayoutTests, TestAnonymousUnionInUnion) {
   SetKind(Member::Kind::Union);
   CollectMember("m1", 0, 4);
   CollectMember("m2", 0, 4);
@@ -173,7 +173,7 @@ TEST_F(UdtRecordCompleterRecordTests, TestAnonymousUnionInUnion) {
   EXPECT_EQ(WrappedRecord(this->record), WrappedRecord(record));
 }
 
-TEST_F(UdtRecordCompleterRecordTests, TestAnonymousStructInUnion) {
+TEST_F(PdbRecordLayoutTests, TestAnonymousStructInUnion) {
   SetKind(Member::Kind::Union);
   CollectMember("m1", 0, 4);
   CollectMember("m2", 4, 4);
@@ -196,7 +196,7 @@ TEST_F(UdtRecordCompleterRecordTests, TestAnonymousStructInUnion) {
   EXPECT_EQ(WrappedRecord(this->record), WrappedRecord(record));
 }
 
-TEST_F(UdtRecordCompleterRecordTests, TestNestedUnionStructInStruct) {
+TEST_F(PdbRecordLayoutTests, TestNestedUnionStructInStruct) {
   SetKind(Member::Kind::Struct);
   CollectMember("m1", 0, 4);
   CollectMember("m2", 0, 2);
@@ -231,7 +231,7 @@ TEST_F(UdtRecordCompleterRecordTests, TestNestedUnionStructInStruct) {
   EXPECT_EQ(WrappedRecord(this->record), WrappedRecord(record));
 }
 
-TEST_F(UdtRecordCompleterRecordTests, TestNestedUnionStructInUnion) {
+TEST_F(PdbRecordLayoutTests, TestNestedUnionStructInUnion) {
   SetKind(Member::Kind::Union);
   CollectMember("m1", 0, 4);
   CollectMember("m2", 0, 2);
@@ -263,7 +263,7 @@ TEST_F(UdtRecordCompleterRecordTests, TestNestedUnionStructInUnion) {
   EXPECT_EQ(WrappedRecord(this->record), WrappedRecord(record));
 }
 
-TEST_F(UdtRecordCompleterRecordTests, TestNestedStructInUnionInStructInUnion) {
+TEST_F(PdbRecordLayoutTests, TestNestedStructInUnionInStructInUnion) {
   SetKind(Member::Kind::Union);
   CollectMember("m1", 0, 4);
   CollectMember("m2", 0, 2);
@@ -301,7 +301,7 @@ TEST_F(UdtRecordCompleterRecordTests, TestNestedStructInUnionInStructInUnion) {
   EXPECT_EQ(WrappedRecord(this->record), WrappedRecord(record));
 }
 
-TEST_F(UdtRecordCompleterRecordTests, TestReorderedStuctFields) {
+TEST_F(PdbRecordLayoutTests, TestReorderedStuctFields) {
   SetKind(Member::Kind::Struct);
   CollectMember("__0", 12, 2);
   CollectMember("__1", 14, 2);
