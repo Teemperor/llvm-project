@@ -767,6 +767,12 @@ TypeSystemClike::GetUsingDeclarations(Block &block) {
   return {};
 }
 
+CompilerType TypeSystemClike::GetOwningClassForFunction(Block &function_block) {
+  if (clike::SymbolFileParser *parser = m_parser)
+    return parser->GetOwningClassForFunction(function_block);
+  return CompilerType();
+}
+
 uint32_t TypeSystemClike::GetPointerByteSize() {
   return m_context.GetLanguageOpts().GetBuiltinSizes().pointer_size;
 }

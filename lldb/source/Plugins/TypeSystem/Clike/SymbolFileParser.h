@@ -10,6 +10,7 @@
 #define LLDB_SOURCE_PLUGINS_TYPESYSTEM_CLIKE_SYMBOLFILEPARSER_H
 
 #include "lldb/Symbol/CompilerDeclContext.h"
+#include "lldb/Symbol/CompilerType.h"
 #include "lldb/Utility/ConstString.h"
 
 #include <utility>
@@ -43,6 +44,10 @@ public:
   /// as pairs of the imported name and the namespace declaring it.
   virtual std::vector<std::pair<ConstString, CompilerDeclContext>>
   GetUsingDeclarations(Block &block) = 0;
+
+  /// The class owning the C++ member function (static or not) of
+  /// \p function_block, or an invalid CompilerType.
+  virtual CompilerType GetOwningClassForFunction(Block &function_block) = 0;
 };
 
 } // namespace clike

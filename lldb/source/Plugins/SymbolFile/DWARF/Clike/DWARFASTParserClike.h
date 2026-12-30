@@ -78,6 +78,9 @@ public:
   std::vector<
       std::pair<lldb_private::ConstString, lldb_private::CompilerDeclContext>>
   GetUsingDeclarations(lldb_private::Block &block) override;
+  /// The class of the semantic parent of the DIE of \p function_block.
+  lldb_private::CompilerType
+  GetOwningClassForFunction(lldb_private::Block &function_block) override;
 
   lldb_private::CompilerDecl GetDeclForUIDFromDWARF(
       const lldb_private::plugin::dwarf::DWARFDIE &die) override {
